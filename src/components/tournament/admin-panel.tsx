@@ -292,10 +292,10 @@ export function AdminPanel({
     <div className="grid gap-4 lg:grid-cols-5">
       {/* ---------- Kolom kiri: input match ---------- */}
       <div className="space-y-4 lg:col-span-3">
-        <Card className="border-zinc-800 bg-zinc-900/60">
+        <Card className="glass rounded-2xl border-white/10">
           <CardHeader className="pb-4">
             <CardTitle className="flex items-center gap-2 text-lg">
-              <Camera className="h-5 w-5 text-orange-400" />
+              <Camera className="h-5 w-5 text-amber-300" />
               Input Hasil Match
             </CardTitle>
             <CardDescription className="text-zinc-400">
@@ -316,10 +316,10 @@ export function AdminPanel({
                   max={50}
                   value={matchNumber}
                   onChange={(e) => setMatchNumber(e.target.value)}
-                  className="border-zinc-700 bg-zinc-950 text-center text-lg font-bold"
+                  className="border-white/10 bg-black/40 text-center text-lg font-bold text-amber-100 focus-visible:ring-amber-300/40"
                 />
                 {existingNumbers.includes(Number(matchNumber)) && (
-                  <p className="text-xs text-amber-400">
+                  <p className="text-xs text-amber-300">
                     Match {matchNumber} sudah ada — akan ditimpa saat disimpan.
                   </p>
                 )}
@@ -349,7 +349,7 @@ export function AdminPanel({
               <Button
                 onClick={parseWithAI}
                 disabled={parsing}
-                className="flex-1 bg-orange-600 font-bold text-white hover:bg-orange-500 sm:flex-none"
+                className="btn-gold flex-1 rounded-full border-0 font-black sm:flex-none"
               >
                 {parsing ? (
                   <>
@@ -366,14 +366,14 @@ export function AdminPanel({
               <Button
                 variant="outline"
                 onClick={startManual}
-                className="border-zinc-700 text-zinc-300 hover:bg-zinc-800"
+                className="rounded-full border-white/15 bg-white/[0.03] text-zinc-200 hover:bg-white/10 hover:text-white"
               >
                 Input Manual (12 Tim)
               </Button>
               <Button
                 variant="ghost"
                 onClick={resetDraft}
-                className="text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200"
+                className="rounded-full text-zinc-400 hover:bg-white/5 hover:text-zinc-100"
               >
                 Reset
               </Button>
@@ -383,12 +383,12 @@ export function AdminPanel({
 
         {/* ---------- Tabel draft hasil ---------- */}
         {rows.length > 0 && (
-          <Card className="border-zinc-800 bg-zinc-900/60">
+          <Card className="glass rounded-2xl border-white/10">
             <CardHeader className="pb-3">
               <CardTitle className="flex items-center gap-2 text-lg">
-                <Calculator className="h-5 w-5 text-orange-400" />
+                <Calculator className="h-5 w-5 text-amber-300" />
                 Review Hasil Match {matchNumber}
-                <Badge variant="secondary" className="bg-zinc-800 text-zinc-300">
+                <Badge variant="secondary" className="border border-amber-300/25 bg-amber-400/10 text-amber-200">
                   {rows.length} tim
                 </Badge>
               </CardTitle>
@@ -398,16 +398,16 @@ export function AdminPanel({
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-3">
-              <div className="max-h-96 overflow-y-auto rounded-lg border border-zinc-800">
+              <div className="lux-scroll max-h-96 overflow-y-auto rounded-xl border border-white/10 bg-black/20">
                 <table className="w-full text-sm">
-                  <thead className="sticky top-0 bg-zinc-900 text-xs uppercase tracking-wide text-zinc-400">
+                  <thead className="sticky top-0 bg-[#0b0d14] text-xs uppercase tracking-wide text-zinc-400">
                     <tr>
                       <th className="w-16 px-2 py-2 text-center font-semibold">Rank</th>
                       <th className="px-2 py-2 text-left font-semibold">Nama Tim</th>
                       <th className="w-20 px-2 py-2 text-center font-semibold">Kill</th>
                       <th className="w-14 px-2 py-2 text-center font-semibold">PP</th>
                       <th className="w-14 px-2 py-2 text-center font-semibold">KP</th>
-                      <th className="w-16 px-2 py-2 text-center font-semibold text-amber-400">TP</th>
+                      <th className="w-16 px-2 py-2 text-center font-semibold text-amber-300">TP</th>
                       <th className="w-10 px-2 py-2" />
                     </tr>
                   </thead>
@@ -420,7 +420,7 @@ export function AdminPanel({
                       return (
                         <tr
                           key={i}
-                          className="border-t border-zinc-800/70 [&_input]:h-8 [&_input]:rounded-md [&_input]:border [&_input]:border-zinc-700 [&_input]:bg-zinc-950 [&_input]:px-2 [&_input]:text-sm"
+                          className="border-t border-white/5 [&_input]:h-8 [&_input]:rounded-md [&_input]:border [&_input]:border-white/10 [&_input]:bg-black/40 [&_input]:px-2 [&_input]:text-sm [&_input]:text-zinc-100"
                         >
                           <td className="px-2 py-1.5 text-center">
                             <input
@@ -463,14 +463,14 @@ export function AdminPanel({
                           <td className="px-2 py-1.5 text-center tabular-nums text-zinc-400">
                             {kills}
                           </td>
-                          <td className="px-2 py-1.5 text-center font-bold tabular-nums text-amber-400">
+                          <td className="px-2 py-1.5 text-center font-bold tabular-nums text-amber-300">
                             {tp}
                           </td>
                           <td className="px-2 py-1.5 text-center">
                             <button
                               type="button"
                               onClick={() => removeRow(i)}
-                              className="rounded p-1 text-zinc-500 hover:bg-zinc-800 hover:text-red-400"
+                              className="rounded p-1 text-zinc-500 hover:bg-white/5 hover:text-red-400"
                               aria-label={`Hapus baris ${i + 1}`}
                             >
                               <X className="h-4 w-4" />
@@ -488,7 +488,7 @@ export function AdminPanel({
                   variant="outline"
                   size="sm"
                   onClick={addRow}
-                  className="border-zinc-700 text-zinc-300 hover:bg-zinc-800"
+                  className="rounded-full border-white/15 bg-white/[0.03] text-zinc-200 hover:bg-white/10 hover:text-white"
                 >
                   <Plus className="mr-1 h-4 w-4" /> Tambah Tim
                 </Button>
@@ -496,7 +496,7 @@ export function AdminPanel({
                 <Button
                   onClick={saveMatch}
                   disabled={saving}
-                  className="bg-orange-600 font-bold text-white hover:bg-orange-500"
+                  className="btn-gold rounded-full border-0 font-black"
                 >
                   {saving ? (
                     <>
@@ -518,7 +518,7 @@ export function AdminPanel({
 
       {/* ---------- Kolom kanan: pengaturan & kelola match ---------- */}
       <div className="space-y-4 lg:col-span-2">
-        <Card className="border-zinc-800 bg-zinc-900/60">
+        <Card className="glass rounded-2xl border-white/10">
           <CardHeader className="pb-3">
             <CardTitle className="text-base">Nama Turnamen</CardTitle>
             <CardDescription className="text-zinc-400">
@@ -530,20 +530,20 @@ export function AdminPanel({
               value={nameInput}
               onChange={(e) => setNameInput(e.target.value)}
               placeholder="Contoh: FF ESPORT CHAMPIONSHIP"
-              className="border-zinc-700 bg-zinc-950"
+              className="border-white/10 bg-black/40 text-zinc-100 placeholder:text-zinc-600 focus-visible:ring-amber-300/40"
             />
             <Button
               onClick={saveName}
               disabled={savingName || nameInput.trim() === tournamentName}
               size="sm"
-              className="bg-orange-600 text-white hover:bg-orange-500"
+              className="btn-gold rounded-full border-0 font-black"
             >
               Simpan
             </Button>
           </CardContent>
         </Card>
 
-        <Card className="border-zinc-800 bg-zinc-900/60">
+        <Card className="glass rounded-2xl border-white/10">
           <CardHeader className="pb-3">
             <CardTitle className="text-base">Match Tersimpan</CardTitle>
             <CardDescription className="text-zinc-400">
@@ -560,7 +560,7 @@ export function AdminPanel({
                 {matches.map((m) => (
                   <div
                     key={m.matchNumber}
-                    className="flex items-center justify-between rounded-lg border border-zinc-800 bg-zinc-950/60 px-3 py-2"
+                    className="rounded-lg border border-white/10 bg-black/30 px-3 py-2"
                   >
                     <div>
                       <p className="text-sm font-bold text-zinc-100">
@@ -582,7 +582,7 @@ export function AdminPanel({
                           <Trash2 className="h-4 w-4" />
                         </Button>
                       </AlertDialogTrigger>
-                      <AlertDialogContent className="border-zinc-800 bg-zinc-900">
+                      <AlertDialogContent className="border-white/10 bg-[#0d0f16] backdrop-blur-xl">
                         <AlertDialogHeader>
                           <AlertDialogTitle>
                             Hapus Match {m.matchNumber}?
@@ -594,7 +594,7 @@ export function AdminPanel({
                           </AlertDialogDescription>
                         </AlertDialogHeader>
                         <AlertDialogFooter>
-                          <AlertDialogCancel className="border-zinc-700 bg-transparent text-zinc-300 hover:bg-zinc-800 hover:text-zinc-100">
+                          <AlertDialogCancel className="border-white/15 bg-transparent text-zinc-300 hover:bg-white/10 hover:text-white">
                             Batal
                           </AlertDialogCancel>
                           <AlertDialogAction
@@ -610,7 +610,7 @@ export function AdminPanel({
                 ))}
               </div>
             )}
-            <Separator className="my-4 bg-zinc-800" />
+            <Separator className="my-4 bg-white/10" />
             <p className="text-xs leading-relaxed text-zinc-500">
               <span className="font-semibold text-zinc-400">Tips:</span> Screenshot
               paling jelas diambil dari layar hasil match (peringkat 1–12). Jika hanya
@@ -644,10 +644,10 @@ function ImageSlot({
   return (
     <div className="space-y-1.5">
       <Label htmlFor={id} className="text-zinc-300">
-        {label} {required && <span className="text-orange-400">*</span>}
+        {label} {required && <span className="text-amber-300">*</span>}
       </Label>
       {preview ? (
-        <div className="relative overflow-hidden rounded-lg border border-orange-600/50">
+        <div className="relative overflow-hidden rounded-lg border border-amber-300/50">
           <img
             src={preview}
             alt={label}
@@ -666,7 +666,7 @@ function ImageSlot({
         <button
           type="button"
           onClick={() => fileRef.current?.click()}
-          className="flex h-20 w-full flex-col items-center justify-center gap-1 rounded-lg border border-dashed border-zinc-700 bg-zinc-950/60 text-zinc-500 transition-colors hover:border-orange-500/60 hover:text-orange-400"
+          className="flex h-20 w-full flex-col items-center justify-center gap-1 rounded-lg border border-dashed border-white/15 bg-black/30 text-zinc-500 transition-colors hover:border-amber-300/50 hover:text-amber-300"
         >
           <ImagePlus className="h-5 w-5" />
           <span className="text-xs">Pilih gambar</span>

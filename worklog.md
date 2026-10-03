@@ -39,3 +39,24 @@ Stage Summary:
 - State data: 2 match demo tersimpan (Match 1 & 2, 12 tim) — dapat dihapus via Admin
 - Script uji tersimpan di /home/z/my-project/scripts/ (make_test_screenshot.py, test_parse_api.py)
 - Key decisions: poin dihitung server-side deterministik (AI hanya ekstrak data), polling 5s dipilih untuk live update (lebih tahan gangguan gateway daripada websocket untuk use case dashboard), html2canvas dengan onclone stylesheet-strip
+
+---
+Task ID: 2
+Agent: Super Z (main agent)
+Task: Redesign website klasemen Free Fire menjadi modern-mewah (luxury) dengan background gambar — permintaan user: "webnya terlalu polos buat webnya modern mewah dan ada background gambar"
+
+Work Log:
+- Generate 3 background AI (z-ai CLI image): public/bg-hero.jpg (arena kejuaraan emas 1344x768), public/bg-page.jpg (asap emas gelap, retry karena versi pertama mengandung teks "GAMING"), public/bg-poster.jpg (bingkai art-deco emas portrait 864x1152). Catatan: CLI menolak 1440x768 (bukan kelipatan 32) → pakai 1344x768
+- globals.css: tambah token tema emas (--color-gold/gold-light/gold-deep/ember, --font-display), utility .text-gold (gradasi teks), .glass/.glass-deep (glassmorphism), .gold-line, .btn-gold, keyframes shimmer/glow-pulse/ember-rise, scrollbar emas .lux-scroll, selection emas
+- layout.tsx: import font Cinzel (display mewah, weight 700-900) sebagai --font-cinzel; favicon lokal /logo.svg
+- page.tsx: hero sinematik dengan bg-hero.jpg + overlay gradasi, judul font-display gradasi emas, chip "Sistem Skoring Resmi", badge LIVE berkedip, strip 4 stat kaca (Match/Tim/Kill/Puncak), background full-page fixed bg-page.jpg opacity 45% + overlay, tab pill kaca dengan state aktif gradasi emas, riwayat match kartu kaca dengan nomor match bergaya badge emas, footer kaca + gold-line
+- podium.tsx: restrukturisasi wrapper luar (mahkota di luar kartu agar tidak terpotong overflow-hidden) + kartu kaca dalam; champion dengan animate-glow + shimmer sweep + crown emas; badge 1/2/3 gradasi emas/perak/perunggu
+- standings-table.tsx: container glass lux-scroll, header sticky gelap, badge posisi gradasi metalik, kolom TP amber glow, highlight 3 besar
+- admin-panel.tsx: semua Card → glass rounded-2xl, tombol aksi → btn-gold rounded-full, input → bg-black/40 border-white/10 ring emas, badge jumlah tim amber, slot upload & dialog konfirmasi di-restyle (bug fix: artefak ">" ganda pada AlertDialogCancel dari edit parsial sebelumnya)
+- poster.tsx: background bg-poster.jpg via inline backgroundImage (backgroundSize 100% 100%, html2canvas-safe same-origin), padding dinaikkan agar konten berada di dalam bingkai emas, palet orange → emas, header tabel gradasi emas teks gelap, panel semi-transparan
+- Verifikasi Agent Browser: desktop hero/podium/tabel/riwayat/footer ✓, dialog poster + export PNG (toast "berhasil diunduh" — html2canvas tetap cepat dengan bg image) ✓, tab admin ✓, mobile 375px (podium stack, tabel fit, footer sticky) ✓, tanpa error console/dev.log, lint bersih
+
+Stage Summary:
+- Tema baru "Booyah Royale Gold": hitam pekat + emas champagne + aksen bara, font display Cinzel, glassmorphism di seluruh panel
+- 3 aset baru di public/: bg-hero.jpg, bg-page.jpg, bg-poster.jpg (dibuat via AI)
+- Fungsionalitas tidak berubah: API, perhitungan poin, polling 5s, export poster tetap bekerja (diverifikasi end-to-end)

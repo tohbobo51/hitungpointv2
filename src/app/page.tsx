@@ -20,13 +20,18 @@ import { RecapPoster } from '@/components/tournament/poster'
 import type { MatchWithResults, StandingRow } from '@/lib/tournament'
 import {
   ChevronDown,
+  Crown,
   Download,
   Flame,
   History,
   ImageDown,
   Radio,
   Settings2,
+  Shield,
+  Swords,
+  Timer,
   Trophy,
+  Users,
 } from 'lucide-react'
 
 interface StandingsResponse {
@@ -118,7 +123,7 @@ export default function Home() {
       // style hex, jadi kita buang semua stylesheet dari klon dokumen agar aman.
       const capture = html2canvas(posterRef.current, {
         scale: 2,
-        backgroundColor: '#0c0e13',
+        backgroundColor: '#0a0b0f',
         useCORS: true,
         logging: false,
         onclone: (doc) => {
@@ -152,102 +157,145 @@ export default function Home() {
   }
 
   const top3 = standings.slice(0, 3)
+  const totalKills = standings.reduce((acc, r) => acc + r.kills, 0)
 
   return (
-    <div className="dark flex min-h-screen flex-col bg-[#0a0c11] text-zinc-100">
-      {/* ================= Header ================= */}
-      <header className="border-b border-zinc-800/80 bg-gradient-to-r from-[#160f09] via-[#0d0e13] to-[#160f09]">
-        <div className="mx-auto flex w-full max-w-6xl flex-wrap items-center gap-3 px-4 py-5 sm:px-6">
-          <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-gradient-to-br from-orange-500 to-orange-700 text-xl font-black text-white shadow-lg shadow-orange-900/40">
-            FF
-          </div>
-          <div className="min-w-0 flex-1">
-            <h1 className="text-lg font-black uppercase leading-tight tracking-wide sm:text-2xl">
-              {tournamentName}
-            </h1>
-            <p className="text-xs text-zinc-400">
-              Sistem Skoring Resmi · PP Rank 1 = 12 poin · 1 Kill = 1 Poin
-            </p>
-          </div>
-          <div className="flex items-center gap-3">
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-orange-500/40 bg-orange-500/10 px-3 py-1 text-xs font-bold text-orange-300">
-              <Radio className="h-3.5 w-3.5 animate-pulse" />
-              LIVE{totalMatches > 0 ? ` · ${totalMatches} Match` : ''}
-            </span>
-            {timeStr && (
-              <span className="hidden text-xs text-zinc-500 sm:inline">
-                Diperbarui {timeStr}
+    <div className="dark relative flex min-h-screen flex-col bg-[#06070b] text-zinc-100">
+      {/* ================= Background gambar full-page ================= */}
+      <div aria-hidden className="pointer-events-none fixed inset-0 z-0">
+        <img
+          src="/bg-page.jpg"
+          alt=""
+          className="h-full w-full object-cover opacity-45"
+        />
+        <div className="absolute inset-0 bg-gradient-to-b from-[#06070b]/55 via-[#06070b]/82 to-[#06070b]" />
+        <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_top,rgba(240,199,94,0.07),transparent_55%)]" />
+      </div>
+
+      {/* ================= Hero Header ================= */}
+      <header className="relative z-10 overflow-hidden">
+        <img
+          src="/bg-hero.jpg"
+          alt=""
+          className="absolute inset-0 h-full w-full object-cover"
+        />
+        {/* Overlay gradasi agar teks terbaca & transisi mulus ke konten */}
+        <div className="absolute inset-0 bg-gradient-to-r from-[#06070b]/92 via-[#06070b]/55 to-[#06070b]/85" />
+        <div className="absolute inset-0 bg-gradient-to-b from-transparent via-transparent to-[#06070b]" />
+
+        <div className="relative mx-auto w-full max-w-6xl px-4 pb-12 pt-10 sm:px-6 sm:pb-14 sm:pt-14">
+          <div className="flex flex-wrap items-start justify-between gap-4">
+            <div className="min-w-0 flex-1">
+              <span className="inline-flex items-center gap-2 whitespace-nowrap rounded-full border border-amber-300/30 bg-black/40 px-3.5 py-1.5 text-[10px] font-black uppercase tracking-[0.28em] text-amber-200 backdrop-blur-md">
+                <Shield className="h-3 w-3" />
+                Sistem Skoring Resmi
               </span>
-            )}
+              <h1 className="text-gold mt-4 font-display text-3xl font-black uppercase leading-[1.08] tracking-wide drop-shadow-[0_4px_24px_rgba(0,0,0,0.8)] sm:text-5xl sm:leading-[1.05]">
+                {tournamentName}
+              </h1>
+              <p className="mt-3 max-w-xl text-sm text-zinc-300/90 sm:text-base">
+                Parsing papan skor otomatis via AI Vision · akumulasi poin lintas
+                match secara real-time untuk penonton.
+              </p>
+            </div>
+
+            <div className="flex flex-col items-end gap-3">
+              <span className="glass-deep inline-flex items-center gap-2 rounded-full px-4 py-2 text-xs font-black tracking-widest text-red-300">
+                <span className="relative flex h-2.5 w-2.5">
+                  <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-red-400 opacity-70" />
+                  <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-red-500" />
+                </span>
+                LIVE
+                {totalMatches > 0 && (
+                  <span className="text-amber-200">· {totalMatches} MATCH</span>
+                )}
+              </span>
+              {timeStr && (
+                <span className="text-[11px] tracking-wider text-zinc-400">
+                  Diperbarui {timeStr}
+                </span>
+              )}
+            </div>
+          </div>
+
+          {/* Stat strip */}
+          <div className="mt-9 grid grid-cols-2 gap-3 sm:grid-cols-4">
+            <HeroStat icon={<Trophy className="h-4 w-4" />} label="Match Selesai" value={totalMatches > 0 ? String(totalMatches) : '—'} />
+            <HeroStat icon={<Users className="h-4 w-4" />} label="Tim Bertanding" value={standings.length > 0 ? String(standings.length) : '—'} />
+            <HeroStat icon={<Swords className="h-4 w-4" />} label="Total Kill" value={totalKills > 0 ? String(totalKills) : '—'} />
+            <HeroStat icon={<Crown className="h-4 w-4" />} label="Puncak Klasemen" value={top3[0]?.teamName ?? '—'} small />
           </div>
         </div>
       </header>
 
       {/* ================= Konten ================= */}
-      <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-6 sm:px-6">
+      <main className="relative z-10 mx-auto w-full max-w-6xl flex-1 px-4 py-8 sm:px-6">
         <Tabs defaultValue="klasemen">
-          <TabsList className="mb-5 grid w-full max-w-md grid-cols-2 bg-zinc-900 p-1">
+          <TabsList className="glass-deep mb-7 grid w-full max-w-md grid-cols-2 gap-1 rounded-full border-white/10 p-1.5">
             <TabsTrigger
               value="klasemen"
-              className="gap-1.5 font-semibold text-zinc-400 data-[state=active]:bg-orange-600 data-[state=active]:text-white"
+              className="gap-2 rounded-full font-bold tracking-wide text-zinc-400 transition-all data-[state=active]:bg-gradient-to-r data-[state=active]:from-amber-200 data-[state=active]:via-amber-400 data-[state=active]:to-yellow-600 data-[state=active]:text-[#241703] data-[state=active]:shadow-[0_2px_18px_rgba(240,199,94,0.4)]"
             >
               <Trophy className="h-4 w-4" /> Klasemen
             </TabsTrigger>
             <TabsTrigger
               value="admin"
-              className="gap-1.5 font-semibold text-zinc-400 data-[state=active]:bg-orange-600 data-[state=active]:text-white"
+              className="gap-2 rounded-full font-bold tracking-wide text-zinc-400 transition-all data-[state=active]:bg-gradient-to-r data-[state=active]:from-amber-200 data-[state=active]:via-amber-400 data-[state=active]:to-yellow-600 data-[state=active]:text-[#241703] data-[state=active]:shadow-[0_2px_18px_rgba(240,199,94,0.4)]"
             >
               <Settings2 className="h-4 w-4" /> Admin
             </TabsTrigger>
           </TabsList>
 
           {/* ---------- TAB KLASMEN (PUBLIK) ---------- */}
-          <TabsContent value="klasemen" className="space-y-5">
+          <TabsContent value="klasemen" className="space-y-8">
             {loading ? (
               <div className="space-y-4">
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                  <Skeleton className="h-36 bg-zinc-900" />
-                  <Skeleton className="h-36 bg-zinc-900" />
-                  <Skeleton className="h-36 bg-zinc-900" />
+                  <Skeleton className="glass h-40 rounded-2xl" />
+                  <Skeleton className="glass h-40 rounded-2xl" />
+                  <Skeleton className="glass h-40 rounded-2xl" />
                 </div>
-                <Skeleton className="h-80 bg-zinc-900" />
+                <Skeleton className="glass h-96 rounded-2xl" />
               </div>
             ) : (
               <>
                 <section aria-label="Podium 3 besar">
                   <SectionTitle
-                    icon={<Flame className="h-4 w-4 text-orange-400" />}
+                    icon={<Flame className="h-4 w-4 text-amber-300" />}
                     title="3 Besar Sementara"
                   />
                   <Podium top3={top3} />
                 </section>
 
                 <section aria-label="Tabel klasemen lengkap">
-                  <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                  <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
                     <SectionTitle
-                      icon={<Trophy className="h-4 w-4 text-amber-400" />}
+                      icon={<Trophy className="h-4 w-4 text-amber-300" />}
                       title="Klasemen Lengkap"
+                      noLine
                     />
                     {/* Export poster */}
                     <Dialog>
                       <DialogTrigger asChild>
                         <Button
                           size="sm"
-                          className="bg-orange-600 font-bold text-white hover:bg-orange-500"
+                          className="btn-gold rounded-full border-0 font-black tracking-wide"
                           disabled={standings.length === 0}
                         >
                           <ImageDown className="mr-1.5 h-4 w-4" />
                           Download Gambar Rekap
                         </Button>
                       </DialogTrigger>
-                      <DialogContent className="max-h-[90vh] overflow-y-auto border-zinc-800 bg-zinc-900 sm:max-w-[860px]">
+                      <DialogContent className="max-h-[90vh] overflow-y-auto border-white/10 bg-[#0b0d13]/95 backdrop-blur-xl sm:max-w-[860px]">
                         <DialogHeader>
-                          <DialogTitle>Poster Rekap Hasil Turnamen</DialogTitle>
-                          <DialogDescription>
+                          <DialogTitle className="text-gold font-display uppercase tracking-wide">
+                            Poster Rekap Hasil Turnamen
+                          </DialogTitle>
+                          <DialogDescription className="text-zinc-400">
                             Pratinjau poster yang akan diunduh (PNG, kualitas 2x).
                           </DialogDescription>
                         </DialogHeader>
-                        <div className="overflow-x-auto rounded-lg border border-zinc-800">
+                        <div className="overflow-x-auto rounded-xl border border-white/10">
                           <RecapPoster
                             ref={posterRef}
                             tournamentName={tournamentName}
@@ -258,7 +306,7 @@ export default function Home() {
                         <Button
                           onClick={downloadPoster}
                           disabled={exporting || standings.length === 0}
-                          className="w-full bg-orange-600 font-bold text-white hover:bg-orange-500"
+                          className="btn-gold w-full rounded-full border-0 font-black tracking-wide"
                         >
                           <Download className="mr-2 h-4 w-4" />
                           {exporting ? 'Membuat gambar...' : 'Download PNG'}
@@ -267,7 +315,7 @@ export default function Home() {
                     </Dialog>
                   </div>
                   <StandingsTable standings={standings} />
-                  <p className="mt-2 text-xs text-zinc-500">
+                  <p className="mt-3 text-xs leading-relaxed text-zinc-500">
                     R = Match dimainkan · K = Total Kill · TP = Total Poin (PP + KP).
                     Tiebreaker: TP → Kill → Rank terbaik.
                   </p>
@@ -277,43 +325,46 @@ export default function Home() {
                 {matches.length > 0 && (
                   <section aria-label="Riwayat match">
                     <SectionTitle
-                      icon={<History className="h-4 w-4 text-orange-400" />}
+                      icon={<History className="h-4 w-4 text-amber-300" />}
                       title="Riwayat Match"
                     />
-                    <div className="space-y-2">
+                    <div className="space-y-3">
                       {matches.map((m) => (
                         <details
                           key={m.matchNumber}
-                          className="group rounded-xl border border-zinc-800 bg-zinc-900/60"
+                          className="glass group rounded-2xl transition-colors hover:border-amber-300/25"
                         >
-                          <summary className="flex cursor-pointer list-none items-center justify-between px-4 py-3 text-sm font-bold text-zinc-200 [&::-webkit-details-marker]:hidden">
-                            <span>
+                          <summary className="flex cursor-pointer list-none items-center justify-between px-5 py-4 text-sm font-bold text-zinc-100 [&::-webkit-details-marker]:hidden">
+                            <span className="flex items-center gap-3">
+                              <span className="flex h-8 w-8 items-center justify-center rounded-lg border border-amber-300/30 bg-amber-400/10 text-xs font-black text-amber-200">
+                                {m.matchNumber}
+                              </span>
                               Match {m.matchNumber}
-                              <span className="ml-2 text-xs font-normal text-zinc-500">
+                              <span className="text-xs font-normal text-zinc-500">
                                 {m.results.length} tim ·{' '}
                                 {m.results.reduce((a, r) => a + r.kills, 0)} kill
                               </span>
                             </span>
                             <ChevronDown className="h-4 w-4 text-zinc-500 transition-transform group-open:rotate-180" />
                           </summary>
-                          <div className="max-h-72 overflow-y-auto border-t border-zinc-800 px-2 pb-2">
+                          <div className="lux-scroll max-h-72 overflow-y-auto border-t border-white/8 px-3 pb-3">
                             <table className="w-full text-xs">
                               <tbody>
                                 {m.results.map((r) => (
                                   <tr
                                     key={r.id}
-                                    className="border-b border-zinc-800/50 last:border-0"
+                                    className="border-b border-white/5 last:border-0"
                                   >
-                                    <td className="w-10 py-1.5 pl-2 text-center font-black text-zinc-500">
+                                    <td className="w-10 py-2 pl-2 text-center font-black text-zinc-500">
                                       {r.rank}
                                     </td>
-                                    <td className="py-1.5 font-semibold text-zinc-200">
+                                    <td className="py-2 font-semibold text-zinc-200">
                                       {r.teamName}
                                     </td>
-                                    <td className="w-14 py-1.5 text-center tabular-nums text-zinc-400">
+                                    <td className="w-14 py-2 text-center tabular-nums text-zinc-400">
                                       {r.kills} K
                                     </td>
-                                    <td className="w-16 py-1.5 text-center font-bold tabular-nums text-amber-400">
+                                    <td className="w-16 py-2 text-center font-bold tabular-nums text-amber-300">
                                       {r.totalPoint} TP
                                     </td>
                                   </tr>
@@ -343,11 +394,17 @@ export default function Home() {
       </main>
 
       {/* ================= Footer (sticky bottom) ================= */}
-      <footer className="mt-auto border-t border-zinc-800/80 bg-[#0c0e13] py-4">
-        <p className="px-4 text-center text-xs text-zinc-600">
-          Sistem Klasemen Turnamen Free Fire · Parsing screenshot via AI Vision ·
-          Klasemen diperbarui otomatis setiap 5 detik
-        </p>
+      <footer className="relative z-10 mt-auto border-t border-white/8 bg-black/40 py-5 backdrop-blur-md">
+        <div className="mx-auto flex w-full max-w-6xl flex-col items-center gap-2 px-4 sm:px-6">
+          <span className="gold-line w-40" aria-hidden />
+          <p className="text-center text-xs leading-relaxed text-zinc-500">
+            Sistem Klasemen Turnamen Free Fire · Parsing screenshot via AI Vision ·
+            Klasemen diperbarui otomatis setiap 5 detik
+          </p>
+          <p className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-[0.3em] text-amber-200/60">
+            <Timer className="h-3 w-3" /> Booyah Royale Scoring
+          </p>
+        </div>
       </footer>
     </div>
   )
@@ -356,14 +413,48 @@ export default function Home() {
 function SectionTitle({
   icon,
   title,
+  noLine,
 }: {
   icon: React.ReactNode
   title: string
+  noLine?: boolean
 }) {
   return (
-    <h2 className="mb-3 flex items-center gap-2 text-sm font-black uppercase tracking-[0.2em] text-zinc-300">
-      {icon}
+    <h2 className="mb-4 flex items-center gap-3 font-display text-sm font-black uppercase tracking-[0.22em] text-amber-200">
+      <span className="flex h-8 w-8 items-center justify-center rounded-lg border border-amber-300/30 bg-amber-400/10">
+        {icon}
+      </span>
       {title}
+      {!noLine && <span className="gold-line ml-2 flex-1" aria-hidden />}
     </h2>
+  )
+}
+
+function HeroStat({
+  icon,
+  label,
+  value,
+  small,
+}: {
+  icon: React.ReactNode
+  label: string
+  value: string
+  small?: boolean
+}) {
+  return (
+    <div className="glass-deep rounded-2xl px-4 py-3.5">
+      <p className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-[0.2em] text-zinc-400">
+        <span className="text-amber-300">{icon}</span>
+        {label}
+      </p>
+      <p
+        className={`mt-1.5 truncate font-black tabular-nums text-amber-100 ${
+          small ? 'text-sm tracking-wide' : 'text-2xl'
+        }`}
+        title={value}
+      >
+        {value}
+      </p>
+    </div>
   )
 }

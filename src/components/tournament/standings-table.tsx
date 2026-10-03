@@ -13,9 +13,9 @@ import type { StandingRow } from '@/lib/tournament'
 import { cn } from '@/lib/utils'
 
 const POS_BADGE = [
-  'bg-amber-400 text-amber-950',
-  'bg-zinc-300 text-zinc-900',
-  'bg-orange-600 text-orange-50',
+  'bg-gradient-to-b from-amber-200 via-amber-400 to-amber-600 text-[#241703] shadow-[0_0_14px_rgba(240,199,94,0.5)]',
+  'bg-gradient-to-b from-white via-zinc-300 to-zinc-500 text-zinc-900',
+  'bg-gradient-to-b from-orange-400 via-orange-600 to-orange-800 text-orange-50',
 ] as const
 
 export function StandingsTable({
@@ -29,8 +29,8 @@ export function StandingsTable({
 
   if (rows.length === 0) {
     return (
-      <div className="flex flex-col items-center gap-2 rounded-xl border border-dashed border-zinc-700 bg-zinc-900/40 p-10 text-center">
-        <Trophy className="h-8 w-8 text-zinc-600" />
+      <div className="glass flex flex-col items-center gap-3 rounded-2xl border-dashed p-12 text-center">
+        <Trophy className="h-9 w-9 text-zinc-600" />
         <p className="text-sm text-zinc-400">
           Belum ada data klasemen. Match belum dimulai.
         </p>
@@ -39,23 +39,23 @@ export function StandingsTable({
   }
 
   return (
-    <div className="max-h-[480px] overflow-y-auto rounded-xl border border-zinc-800 [scrollbar-width:thin]">
+    <div className="lux-scroll glass max-h-[520px] overflow-y-auto rounded-2xl">
       <Table>
-        <TableHeader className="sticky top-0 z-10 bg-zinc-900/95 backdrop-blur">
-          <TableRow className="border-zinc-800 hover:bg-transparent">
-            <TableHead className="w-14 text-center text-[11px] font-bold uppercase tracking-wider text-zinc-400">
+        <TableHeader className="sticky top-0 z-10 bg-[#0a0c12]/92 backdrop-blur-md">
+          <TableRow className="border-white/10 hover:bg-transparent">
+            <TableHead className="w-14 text-center text-[11px] font-black uppercase tracking-[0.18em] text-zinc-400">
               Pos
             </TableHead>
-            <TableHead className="text-[11px] font-bold uppercase tracking-wider text-zinc-400">
+            <TableHead className="text-[11px] font-black uppercase tracking-[0.18em] text-zinc-400">
               Tim
             </TableHead>
-            <TableHead className="w-14 text-center text-[11px] font-bold uppercase tracking-wider text-zinc-400">
+            <TableHead className="w-14 text-center text-[11px] font-black uppercase tracking-[0.18em] text-zinc-400">
               R
             </TableHead>
-            <TableHead className="w-16 text-center text-[11px] font-bold uppercase tracking-wider text-zinc-400">
+            <TableHead className="w-16 text-center text-[11px] font-black uppercase tracking-[0.18em] text-zinc-400">
               K
             </TableHead>
-            <TableHead className="w-16 text-center text-[11px] font-bold uppercase tracking-wider text-amber-400">
+            <TableHead className="w-16 text-center text-[11px] font-black uppercase tracking-[0.18em] text-amber-300">
               TP
             </TableHead>
           </TableRow>
@@ -65,8 +65,8 @@ export function StandingsTable({
             <TableRow
               key={row.teamName}
               className={cn(
-                'border-zinc-800/80',
-                row.position <= 3 && 'bg-zinc-900/60',
+                'border-white/5 transition-colors hover:bg-white/[0.04]',
+                row.position <= 3 && 'bg-amber-400/[0.05]',
                 row.position <= 3 ? 'font-semibold' : ''
               )}
             >
@@ -76,7 +76,7 @@ export function StandingsTable({
                     'inline-flex h-7 w-7 items-center justify-center rounded-full text-xs font-black',
                     row.position <= 3
                       ? POS_BADGE[row.position - 1]
-                      : 'bg-zinc-800 text-zinc-300'
+                      : 'border border-white/10 bg-white/[0.06] text-zinc-300'
                   )}
                 >
                   {row.position === 1 ? (
@@ -86,16 +86,19 @@ export function StandingsTable({
                   )}
                 </span>
               </TableCell>
-              <TableCell className="max-w-[180px] truncate text-sm text-zinc-100" title={row.teamName}>
+              <TableCell
+                className="max-w-[180px] truncate text-sm text-zinc-100"
+                title={row.teamName}
+              >
                 {row.teamName}
               </TableCell>
-              <TableCell className="text-center text-sm tabular-nums text-zinc-300">
+              <TableCell className="text-center text-sm tabular-nums text-zinc-400">
                 {row.matchesPlayed}
               </TableCell>
               <TableCell className="text-center text-sm tabular-nums text-zinc-300">
                 {row.kills}
               </TableCell>
-              <TableCell className="text-center text-sm font-black tabular-nums text-amber-400">
+              <TableCell className="text-center text-sm font-black tabular-nums text-amber-300 [text-shadow:0_0_12px_rgba(240,199,94,0.35)]">
                 {row.totalPoints}
               </TableCell>
             </TableRow>

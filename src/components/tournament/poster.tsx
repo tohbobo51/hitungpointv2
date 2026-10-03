@@ -4,27 +4,27 @@ import { forwardRef } from 'react'
 import type { StandingRow } from '@/lib/tournament'
 
 // ============================================================
-// Poster Rekap Hasil Turnamen
+// Poster Rekap Hasil Turnamen — edisi "Booyah Royale Gold"
 // CATATAN: Semua styling memakai inline style dengan warna HEX
 // murni + layout flex agar 100% kompatibel dengan html2canvas
 // (tidak mendukung oklch / CSS grid / box-shadow).
+// Background memakai url(/bg-poster.jpg) same-origin — aman.
 // ============================================================
 
 const C = {
-  bg: '#0c0e13',
-  panel: '#14171f',
-  panelBorder: '#2a2f3d',
-  orange: '#f97316',
-  orangeDeep: '#c2410c',
-  amber: '#fbbf24',
-  gold: '#f59e0b',
-  goldLight: '#fde68a',
+  bg: '#0a0b0f',
+  panel: 'rgba(10, 12, 18, 0.72)',
+  panelBorder: '#8a5a13',
+  gold: '#f0c75e',
+  goldLight: '#f7e3ae',
+  goldDeep: '#8a5a13',
+  goldDark: '#241703',
   silver: '#d4d4d8',
   bronze: '#ea580c',
   white: '#fafafa',
-  muted: '#9ca3af',
-  rowAlt: '#181c26',
-  rowTop: '#2a2113',
+  muted: '#b9a77a',
+  rowAlt: 'rgba(255, 255, 255, 0.03)',
+  rowTop: 'rgba(240, 199, 94, 0.10)',
 }
 
 function formatTanggalID(d: Date): string {
@@ -52,10 +52,10 @@ export const RecapPoster = forwardRef<
     const isFirst = row.position === 1
     const colors =
       row.position === 1
-        ? { accent: C.gold, light: C.goldLight, plate: '#3a2c0e' }
+        ? { accent: C.gold, light: C.goldLight, plate: 'rgba(138, 90, 19, 0.4)' }
         : row.position === 2
-          ? { accent: C.silver, light: '#f4f4f5', plate: '#2b2d33' }
-          : { accent: C.bronze, light: '#fdba74', plate: '#331c0d' }
+          ? { accent: C.silver, light: '#f4f4f5', plate: 'rgba(90, 92, 100, 0.35)' }
+          : { accent: C.bronze, light: '#fdba74', plate: 'rgba(120, 40, 8, 0.4)' }
     const height = isFirst ? 96 : row.position === 2 ? 76 : 64
 
     return (
@@ -72,10 +72,10 @@ export const RecapPoster = forwardRef<
           <div
             style={{
               fontSize: 22,
-              color: C.amber,
+              color: C.gold,
               marginBottom: 2,
               fontWeight: 900,
-              letterSpacing: 2,
+              letterSpacing: 3,
             }}
           >
             ★ CHAMPION ★
@@ -84,7 +84,7 @@ export const RecapPoster = forwardRef<
         <div
           style={{
             width: '100%',
-            background: `linear-gradient(180deg, ${colors.plate} 0%, #14171f 100%)`,
+            background: `linear-gradient(180deg, ${colors.plate} 0%, rgba(8, 9, 14, 0.9) 100%)`,
             border: `2px solid ${colors.accent}`,
             borderRadius: 12,
             padding: '10px 8px',
@@ -99,7 +99,7 @@ export const RecapPoster = forwardRef<
               height: 44,
               borderRadius: '50%',
               background: colors.accent,
-              color: '#1c1917',
+              color: C.goldDark,
               fontWeight: 900,
               fontSize: 22,
               display: 'flex',
@@ -130,7 +130,7 @@ export const RecapPoster = forwardRef<
           style={{
             width: '86%',
             height,
-            background: `linear-gradient(180deg, ${colors.accent}33 0%, #0c0e13 100%)`,
+            background: `linear-gradient(180deg, ${colors.accent}44 0%, rgba(8, 9, 14, 0) 100%)`,
             borderTop: `3px solid ${colors.accent}`,
             borderRadius: '0 0 8px 8px',
           }}
@@ -144,50 +144,32 @@ export const RecapPoster = forwardRef<
       ref={ref}
       style={{
         width: 800,
-        background: `linear-gradient(160deg, #17131f 0%, ${C.bg} 34%, #14100c 100%)`,
+        backgroundColor: C.bg,
+        backgroundImage: 'url(/bg-poster.jpg)',
+        backgroundSize: '100% 100%',
+        backgroundPosition: 'center',
+        backgroundRepeat: 'no-repeat',
         fontFamily: 'Arial, Helvetica, sans-serif',
         color: C.white,
-        padding: '36px 40px 28px',
+        padding: '56px 64px 48px',
         position: 'relative',
       }}
     >
-      {/* Aksen dekoratif atas */}
-      <div
-        style={{
-          position: 'absolute',
-          top: 0,
-          left: 0,
-          right: 0,
-          height: 6,
-          background: `linear-gradient(90deg, ${C.orange} 0%, ${C.amber} 50%, ${C.orangeDeep} 100%)`,
-        }}
-      />
-      <div
-        style={{
-          position: 'absolute',
-          top: 18,
-          right: 28,
-          width: 150,
-          height: 150,
-          borderRadius: '50%',
-          border: `2px solid ${C.orange}22`,
-        }}
-      />
-
       {/* Header */}
-      <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 16 }}>
         <div
           style={{
-            width: 58,
-            height: 58,
+            width: 60,
+            height: 60,
             borderRadius: 14,
-            background: `linear-gradient(135deg, ${C.orange} 0%, ${C.orangeDeep} 100%)`,
+            background:
+              'linear-gradient(135deg, #f7e3ae 0%, #f0c75e 45%, #8a5a13 100%)',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
-            fontSize: 28,
+            fontSize: 26,
             fontWeight: 900,
-            color: '#fff',
+            color: C.goldDark,
           }}
         >
           FF
@@ -197,8 +179,8 @@ export const RecapPoster = forwardRef<
             style={{
               fontSize: 13,
               fontWeight: 800,
-              letterSpacing: 4,
-              color: C.orange,
+              letterSpacing: 5,
+              color: C.gold,
               textTransform: 'uppercase',
             }}
           >
@@ -206,11 +188,12 @@ export const RecapPoster = forwardRef<
           </span>
           <span
             style={{
-              fontSize: 30,
+              fontSize: 29,
               fontWeight: 900,
               letterSpacing: 0.5,
               textTransform: 'uppercase',
               lineHeight: 1.3,
+              color: C.goldLight,
             }}
           >
             {trunc(tournamentName.toUpperCase(), 26)}
@@ -220,14 +203,14 @@ export const RecapPoster = forwardRef<
 
       <div
         style={{
-          marginTop: 18,
+          marginTop: 20,
           display: 'flex',
           justifyContent: 'space-between',
           alignItems: 'center',
           background: C.panel,
-          border: `1px solid ${C.panelBorder}`,
+          border: '1px solid rgba(240, 199, 94, 0.35)',
           borderRadius: 10,
-          padding: '8px 14px',
+          padding: '9px 14px',
         }}
       >
         <span style={{ fontSize: 12, color: C.muted, fontWeight: 700, letterSpacing: 1 }}>
@@ -241,7 +224,7 @@ export const RecapPoster = forwardRef<
       {/* Podium */}
       <div
         style={{
-          marginTop: 26,
+          marginTop: 28,
           display: 'flex',
           alignItems: 'flex-end',
           gap: 12,
@@ -258,22 +241,24 @@ export const RecapPoster = forwardRef<
       {/* Tabel Klasemen */}
       <div
         style={{
-          marginTop: 26,
-          border: `1px solid ${C.panelBorder}`,
+          marginTop: 28,
+          border: '1px solid rgba(240, 199, 94, 0.4)',
           borderRadius: 12,
           overflow: 'hidden',
+          background: C.panel,
         }}
       >
-        {/* Header tabel */}
+        {/* Header tabel — gradasi emas */}
         <div
           style={{
             display: 'flex',
-            background: `linear-gradient(90deg, ${C.orangeDeep} 0%, ${C.orange} 100%)`,
-            padding: '9px 14px',
-            fontWeight: 800,
+            background:
+              'linear-gradient(90deg, #8a5a13 0%, #f0c75e 50%, #8a5a13 100%)',
+            padding: '10px 14px',
+            fontWeight: 900,
             fontSize: 12,
             letterSpacing: 1.5,
-            color: '#fff',
+            color: C.goldDark,
           }}
         >
           <div style={{ width: 64, textAlign: 'center' }}>POS</div>
@@ -288,7 +273,7 @@ export const RecapPoster = forwardRef<
           const bg = isTop3
             ? C.rowTop
             : i % 2 === 0
-              ? C.panel
+              ? 'rgba(8, 9, 14, 0.55)'
               : C.rowAlt
           return (
             <div
@@ -298,7 +283,7 @@ export const RecapPoster = forwardRef<
                 alignItems: 'center',
                 padding: '8px 14px',
                 background: bg,
-                borderTop: `1px solid ${C.panelBorder}`,
+                borderTop: '1px solid rgba(240, 199, 94, 0.14)',
                 fontSize: 14,
               }}
             >
@@ -316,8 +301,8 @@ export const RecapPoster = forwardRef<
                         : row.position === 2
                           ? C.silver
                           : C.bronze
-                      : '#232838',
-                    color: isTop3 ? '#1c1917' : C.muted,
+                      : 'rgba(255, 255, 255, 0.08)',
+                    color: isTop3 ? C.goldDark : C.muted,
                     fontWeight: 900,
                     fontSize: 12,
                   }}
@@ -363,7 +348,7 @@ export const RecapPoster = forwardRef<
                 style={{
                   width: 90,
                   textAlign: 'center',
-                  color: C.amber,
+                  color: C.gold,
                   fontVariantNumeric: 'tabular-nums',
                   fontWeight: 900,
                   fontSize: 15,
@@ -379,12 +364,12 @@ export const RecapPoster = forwardRef<
       {/* Footer */}
       <div
         style={{
-          marginTop: 20,
+          marginTop: 22,
           display: 'flex',
           justifyContent: 'space-between',
           alignItems: 'center',
-          borderTop: `1px solid ${C.panelBorder}`,
-          paddingTop: 12,
+          borderTop: '1px solid rgba(240, 199, 94, 0.3)',
+          paddingTop: 14,
         }}
       >
         <span style={{ fontSize: 11, color: C.muted, letterSpacing: 1 }}>
@@ -395,11 +380,11 @@ export const RecapPoster = forwardRef<
             fontSize: 11,
             fontWeight: 800,
             letterSpacing: 2,
-            color: C.orange,
+            color: C.gold,
             textTransform: 'uppercase',
           }}
         >
-          AI Scoring System
+          ★ AI Scoring System
         </span>
       </div>
     </div>
