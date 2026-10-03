@@ -7,11 +7,22 @@ datasource db {
   url      = env("DATABASE_URL")
 }
 
+model Tournament {
+  id        String   @id @default(cuid())
+  name      String   @unique
+  createdAt DateTime @default(now())
+  matches   Match[]
+}
+
 model Match {
-  id          Int          @id @default(autoincrement())
-  matchNumber Int          @unique
-  createdAt   DateTime     @default(now())
-  results     TeamResult[]
+  id           Int          @id @default(autoincrement())
+  matchNumber  Int
+  tournamentId String
+  tournament   Tournament   @relation(fields: [tournamentId], references: [id], onDelete: Cascade)
+  createdAt    DateTime     @default(now())
+  results      TeamResult[]
+
+  @@unique([tournamentId, matchNumber])
 }
 
 model TeamResult {

@@ -1,11 +1,15 @@
-import { NextResponse } from 'next/server'
+import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { computeStandings, type MatchWithResults } from '@/lib/tournament'
 
-// GET /api/standings — klasemen akumulasi seluruh match (untuk halaman publik)
-export async function GET() {
+export const dynamic = 'force-dynamic'
+
+// GET /api/standings?tournamentId=xxx — klasemen akumulasi (untuk halaman publik)
+export async function GET(request: NextRequest) {
   try {
+    const tournamentId = request.nextUrl.searchParams.get('tournamentId') ?? undefined
     const matches = await db.match.findMany({
+      where: tournamentId ? { tournamentId } : undefined,
       orderBy: { matchNumber: 'asc' },
       include: { results: { orderBy: { rank: 'asc' } } },
     })

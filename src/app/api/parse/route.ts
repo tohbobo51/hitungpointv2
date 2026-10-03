@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import ZAI from 'z-ai-web-dev-sdk'
+import { getAdminSession } from '@/lib/auth'
 
 export const maxDuration = 120
 
@@ -47,6 +48,15 @@ function extractJson(text: string): ParsedTeam[] | null {
 }
 
 export async function POST(request: NextRequest) {
+  // Hanya admin yang boleh memanggil AI parser
+  const session = await getAdminSession()
+  if (!session) {
+    return NextResponse.json(
+      { error: 'Akses ditolak. Silakan login sebagai admin.' },
+      { status: 401 }
+    )
+  }
+
   try {
     const body = await request.json()
     const images: string[] = Array.isArray(body?.images) ? body.images : []

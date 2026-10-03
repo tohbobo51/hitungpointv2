@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Badge } from '@/components/ui/badge'
+import { Textarea } from '@/components/ui/textarea'
 import {
   Card,
   CardContent,
@@ -28,7 +29,10 @@ import { useToast } from '@/hooks/use-toast'
 import {
   Calculator,
   Camera,
+  Check,
   ImagePlus,
+  Layers,
+  Pencil,
   Plus,
   RefreshCcw,
   Save,
@@ -37,6 +41,7 @@ import {
   X,
 } from 'lucide-react'
 import { placementPoint, type MatchWithResults } from '@/lib/tournament'
+import type { TournamentInfo } from '@/app/page'
 
 interface DraftRow {
   rank: string
@@ -46,9 +51,11 @@ interface DraftRow {
 
 interface AdminPanelProps {
   matches: MatchWithResults[]
+  tournamentId: string
+  tournaments: TournamentInfo[]
   tournamentName: string
+  onSelectTournament: (id: string) => void
   onDataChanged: () => Promise<void> | void
-  onSaveTournamentName: (name: string) => Promise<void>
 }
 
 const emptyRow = (rank: number): DraftRow => ({
@@ -59,9 +66,11 @@ const emptyRow = (rank: number): DraftRow => ({
 
 export function AdminPanel({
   matches,
+  tournamentId,
+  tournaments,
   tournamentName,
+  onSelectTournament,
   onDataChanged,
-  onSaveTournamentName,
 }: AdminPanelProps) {
   const { toast } = useToast()
 
@@ -73,8 +82,14 @@ export function AdminPanel({
   const [rows, setRows] = useState<DraftRow[]>([])
   const [parsing, setParsing] = useState(false)
   const [saving, setSaving] = useState(false)
-  const [nameInput, setNameInput] = useState(tournamentName)
-  const [savingName, setSavingName] = useState(false)
+
+  // Kelola turnamen
+  const [baseName, setBaseName] = useState('')
+  const [seriesCount, setSeriesCount] = useState('4')
+  const [manualNames, setManualNames] = useState('')
+  const [creating, setCreating] = useState(false)
+  const [renaming, setRenaming] = useState(false)
+  const [renameValue, setRenameValue] = useState('')
 
   const file1Ref = useRef<HTMLInputElement>(null)
   const file2Ref = useRef<HTMLInputElement>(null)
@@ -149,6 +164,9 @@ export function AdminPanel({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ images: active }),
       })
+      if (res.status === 401) {
+        throw new Error('Sesi admin habis. Muat ulang halaman lalu login kembali.')
+      }
       const data = await res.json()
       if (!res.ok) {
         throw new Error(data?.error || 'Gagal memproses screenshot.')
@@ -202,6 +220,14 @@ export function AdminPanel({
 
   // ---------------- Save match ----------------
   const saveMatch = async () => {
+    if (!tournamentId) {
+      toast({
+        title: 'Pilih turnamen dulu',
+        description: 'Klik salah satu seri di daftar turnamen sebelum menyimpan.',
+        variant: 'destructive',
+      })
+      return
+    }
     const num = Number(matchNumber)
     if (!Number.isFinite(num) || num < 1) {
       toast({
@@ -224,6 +250,7 @@ export function AdminPanel({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          tournamentId,
           matchNumber: num,
           results: rows.map((r) => ({
             rank: Number(r.rank),
@@ -257,7 +284,10 @@ export function AdminPanel({
   // ---------------- Delete match ----------------
   const deleteMatch = async (num: number) => {
     try {
-      const res = await fetch(`/api/matches/${num}`, { method: 'DELETE' })
+      const res = await fetch(
+        `/api/matches/${num}?tournamentId=${encodeURIComponent(tournamentId)}`,
+        { method: 'DELETE' }
+      )
       const data = await res.json()
       if (!res.ok) throw new Error(data?.error || 'Gagal menghapus match.')
       toast({
@@ -274,15 +304,128 @@ export function AdminPanel({
     }
   }
 
-  // ---------------- Save tournament name ----------------
-  const saveName = async () => {
-    if (!nameInput.trim()) return
-    setSavingName(true)
+  // ---------------- Kelola turnamen ----------------
+  const createTournaments = async (names: string[]) => {
+    if (names.length === 0) {
+      toast({
+        title: 'Nama masih kosong',
+        description: 'Isi nama dasar + jumlah seri, atau tulis nama manual.',
+        variant: 'destructive',
+      })
+      return
+    }
+    setCreating(true)
     try {
-      await onSaveTournamentName(nameInput.trim())
-      toast({ title: 'Nama turnamen disimpan' })
+      const res = await fetch('/api/tournaments', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ names }),
+      })
+      const data = await res.json()
+      if (!res.ok) throw new Error(data?.error || 'Gagal membuat turnamen.')
+
+      const created: TournamentInfo[] = data.created ?? []
+      const skipped: string[] = data.skipped ?? []
+
+      toast({
+        title: `${created.length} turnamen dibuat`,
+        description:
+          skipped.length > 0
+            ? `Dilewati (nama sudah ada): ${skipped.slice(0, 3).join(', ')}${skipped.length > 3 ? '…' : ''}`
+            : 'Chip seri baru sudah tampil di halaman klasemen.',
+      })
+      setBaseName('')
+      setManualNames('')
+      await onDataChanged()
+      if (created.length > 0) {
+        onSelectTournament(created[0].id)
+      }
+    } catch (e) {
+      toast({
+        title: 'Gagal membuat turnamen',
+        description: e instanceof Error ? e.message : 'Terjadi kesalahan.',
+        variant: 'destructive',
+      })
     } finally {
-      setSavingName(false)
+      setCreating(false)
+    }
+  }
+
+  const createSeries = () => {
+    const base = baseName.trim().replace(/\s+/g, ' ')
+    const count = Math.round(Number(seriesCount))
+    if (!base) {
+      toast({
+        title: 'Nama dasar kosong',
+        description: 'Contoh: tulis "Jam 18.00" lalu jumlah 4 → menghasilkan Jam 18.00 C1 s.d. C4.',
+        variant: 'destructive',
+      })
+      return
+    }
+    if (!Number.isFinite(count) || count < 1 || count > 30) {
+      toast({
+        title: 'Jumlah seri tidak valid',
+        description: 'Isi antara 1 sampai 30.',
+        variant: 'destructive',
+      })
+      return
+    }
+    const names = Array.from({ length: count }, (_, i) => `${base} C${i + 1}`)
+    createTournaments(names)
+  }
+
+  const createManual = () => {
+    const names = manualNames
+      .split('\n')
+      .map((s) => s.trim())
+      .filter(Boolean)
+    createTournaments(names)
+  }
+
+  const deleteTournament = async (id: string, name: string) => {
+    try {
+      const res = await fetch(`/api/tournaments/${id}`, { method: 'DELETE' })
+      const data = await res.json()
+      if (!res.ok) throw new Error(data?.error || 'Gagal menghapus turnamen.')
+      toast({
+        title: `Seri "${name}" dihapus`,
+        description: 'Seluruh match di dalamnya ikut terhapus.',
+      })
+      await onDataChanged()
+    } catch (e) {
+      toast({
+        title: 'Gagal menghapus',
+        description: e instanceof Error ? e.message : 'Terjadi kesalahan.',
+        variant: 'destructive',
+      })
+    }
+  }
+
+  const startRename = () => {
+    setRenameValue(tournamentName)
+    setRenaming(true)
+  }
+
+  const saveRename = async () => {
+    const name = renameValue.trim()
+    if (!name || !tournamentId) return
+    try {
+      const res = await fetch(`/api/tournaments/${tournamentId}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name }),
+      })
+      const data = await res.json()
+      if (!res.ok) throw new Error(data?.error || 'Gagal mengganti nama.')
+      toast({ title: 'Nama turnamen diperbarui' })
+      setRenaming(false)
+      await onDataChanged()
+    } catch (e) {
+      toast({
+        title: 'Gagal mengganti nama',
+        description: e instanceof Error ? e.message : 'Terjadi kesalahan.',
+        variant: 'destructive',
+      })
     }
   }
 
@@ -294,9 +437,12 @@ export function AdminPanel({
       <div className="space-y-4 lg:col-span-3">
         <Card className="glass rounded-2xl border-white/10">
           <CardHeader className="pb-4">
-            <CardTitle className="flex items-center gap-2 text-lg">
+            <CardTitle className="flex flex-wrap items-center gap-2 text-lg">
               <Camera className="h-5 w-5 text-amber-300" />
               Input Hasil Match
+              <Badge variant="secondary" className="border border-amber-300/25 bg-amber-400/10 text-amber-200">
+                {tournamentName || 'Belum ada seri'}
+              </Badge>
             </CardTitle>
             <CardDescription className="text-zinc-400">
               Upload 1–2 screenshot papan skor (screenshot 1: rank atas, screenshot 2:
@@ -516,25 +662,188 @@ export function AdminPanel({
         )}
       </div>
 
-      {/* ---------- Kolom kanan: pengaturan & kelola match ---------- */}
+      {/* ---------- Kolom kanan: kelola seri & match ---------- */}
       <div className="space-y-4 lg:col-span-2">
+        {/* Kelola seri turnamen */}
         <Card className="glass rounded-2xl border-white/10">
           <CardHeader className="pb-3">
-            <CardTitle className="text-base">Nama Turnamen</CardTitle>
+            <CardTitle className="flex items-center gap-2 text-base">
+              <Layers className="h-5 w-5 text-amber-300" />
+              Kelola Seri Turnamen
+            </CardTitle>
+            <CardDescription className="text-zinc-400">
+              Buat banyak seri sekaligus. Klik seri untuk membuka poinnya — chip seri
+              juga tampil di halaman publik.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            {/* Daftar seri */}
+            <div className="lux-scroll max-h-52 space-y-2 overflow-y-auto pr-1">
+              {tournaments.length === 0 && (
+                <p className="py-4 text-center text-sm text-zinc-500">
+                  Belum ada seri turnamen.
+                </p>
+              )}
+              {tournaments.map((t) => {
+                const active = t.id === tournamentId
+                return (
+                  <div
+                    key={t.id}
+                    className={`flex items-center justify-between gap-2 rounded-lg border px-3 py-2 transition-colors ${
+                      active
+                        ? 'border-amber-300/50 bg-amber-400/10'
+                        : 'border-white/10 bg-black/30'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => onSelectTournament(t.id)}
+                      className="min-w-0 flex-1 text-left"
+                      aria-pressed={active}
+                    >
+                      <p
+                        className={`truncate text-sm font-bold ${active ? 'text-amber-200' : 'text-zinc-100'}`}
+                        title={t.name}
+                      >
+                        {active && <Check className="mr-1 inline h-3.5 w-3.5" />}
+                        {t.name}
+                      </p>
+                      <p className="text-xs text-zinc-500">
+                        {t._count.matches} match
+                      </p>
+                    </button>
+                    <AlertDialog>
+                      <AlertDialogTrigger asChild>
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          className="h-8 w-8 shrink-0 text-zinc-500 hover:bg-red-950 hover:text-red-400"
+                          aria-label={`Hapus seri ${t.name}`}
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </Button>
+                      </AlertDialogTrigger>
+                      <AlertDialogContent className="border-white/10 bg-[#0d0f16] backdrop-blur-xl">
+                        <AlertDialogHeader>
+                          <AlertDialogTitle>
+                            Hapus seri "{t.name}"?
+                          </AlertDialogTitle>
+                          <AlertDialogDescription>
+                            Seluruh match dan poin di seri ini akan dihapus permanen
+                            dan klasemen akan dihitung ulang. Tindakan ini tidak bisa
+                            dibatalkan.
+                          </AlertDialogDescription>
+                        </AlertDialogHeader>
+                        <AlertDialogFooter>
+                          <AlertDialogCancel className="border-white/15 bg-transparent text-zinc-300 hover:bg-white/10 hover:text-white">
+                            Batal
+                          </AlertDialogCancel>
+                          <AlertDialogAction
+                            className="bg-red-600 text-white hover:bg-red-500"
+                            onClick={() => deleteTournament(t.id, t.name)}
+                          >
+                            Ya, Hapus Seri
+                          </AlertDialogAction>
+                        </AlertDialogFooter>
+                      </AlertDialogContent>
+                    </AlertDialog>
+                  </div>
+                )
+              })}
+            </div>
+
+            <Separator className="bg-white/10" />
+
+            {/* Buat seri cepat */}
+            <div className="space-y-2">
+              <Label className="text-zinc-300">Buat Seri Cepat</Label>
+              <div className="flex gap-2">
+                <Input
+                  value={baseName}
+                  onChange={(e) => setBaseName(e.target.value)}
+                  placeholder="Nama dasar, mis. Jam 18.00"
+                  className="border-white/10 bg-black/40 text-zinc-100 placeholder:text-zinc-600 focus-visible:ring-amber-300/40"
+                />
+                <Input
+                  type="number"
+                  min={1}
+                  max={30}
+                  value={seriesCount}
+                  onChange={(e) => setSeriesCount(e.target.value)}
+                  className="w-20 border-white/10 bg-black/40 text-center text-zinc-100 focus-visible:ring-amber-300/40"
+                  aria-label="Jumlah seri"
+                />
+                <Button
+                  onClick={createSeries}
+                  disabled={creating}
+                  size="sm"
+                  className="btn-gold shrink-0 rounded-full border-0 font-black"
+                >
+                  <Plus className="mr-1 h-4 w-4" />
+                  Buat
+                </Button>
+              </div>
+              <p className="text-xs leading-relaxed text-zinc-500">
+                Contoh: nama dasar <span className="text-amber-200">Jam 18.00</span> +
+                jumlah <span className="text-amber-200">4</span> → membuat Jam 18.00 C1,
+                C2, C3, C4 sekaligus.
+              </p>
+            </div>
+
+            {/* Buat manual multi-baris */}
+            <div className="space-y-2">
+              <Label htmlFor="manual-names" className="text-zinc-300">
+                Atau Tulis Manual (satu nama per baris)
+              </Label>
+              <Textarea
+                id="manual-names"
+                value={manualNames}
+                onChange={(e) => setManualNames(e.target.value)}
+                placeholder={'Jam 19.00 C1\nJam 19.00 C2\nFinal Grand'}
+                rows={3}
+                className="border-white/10 bg-black/40 text-zinc-100 placeholder:text-zinc-600 focus-visible:ring-amber-300/40"
+              />
+              <Button
+                onClick={createManual}
+                disabled={creating || manualNames.trim() === ''}
+                size="sm"
+                variant="outline"
+                className="w-full rounded-full border-white/15 bg-white/[0.03] text-zinc-200 hover:bg-white/10 hover:text-white"
+              >
+                <Plus className="mr-1 h-4 w-4" />
+                Buat dari Daftar
+              </Button>
+            </div>
+          </CardContent>
+        </Card>
+
+        {/* Ganti nama seri aktif */}
+        <Card className="glass rounded-2xl border-white/10">
+          <CardHeader className="pb-3">
+            <CardTitle className="flex items-center gap-2 text-base">
+              <Pencil className="h-5 w-5 text-amber-300" />
+              Nama Seri Aktif
+            </CardTitle>
             <CardDescription className="text-zinc-400">
               Tampil di header klasemen publik & poster rekap.
             </CardDescription>
           </CardHeader>
           <CardContent className="flex gap-2">
             <Input
-              value={nameInput}
-              onChange={(e) => setNameInput(e.target.value)}
-              placeholder="Contoh: FF ESPORT CHAMPIONSHIP"
+              value={renaming ? renameValue : tournamentName}
+              onChange={(e) => setRenameValue(e.target.value)}
+              onFocus={startRename}
+              placeholder="Contoh: Jam 18.00 C1"
               className="border-white/10 bg-black/40 text-zinc-100 placeholder:text-zinc-600 focus-visible:ring-amber-300/40"
             />
             <Button
-              onClick={saveName}
-              disabled={savingName || nameInput.trim() === tournamentName}
+              onClick={saveRename}
+              disabled={
+                !renaming ||
+                !renameValue.trim() ||
+                renameValue.trim() === tournamentName ||
+                !tournamentId
+              }
               size="sm"
               className="btn-gold rounded-full border-0 font-black"
             >
@@ -543,6 +852,7 @@ export function AdminPanel({
           </CardContent>
         </Card>
 
+        {/* Match tersimpan */}
         <Card className="glass rounded-2xl border-white/10">
           <CardHeader className="pb-3">
             <CardTitle className="text-base">Match Tersimpan</CardTitle>
@@ -553,14 +863,14 @@ export function AdminPanel({
           <CardContent>
             {matches.length === 0 ? (
               <p className="py-4 text-center text-sm text-zinc-500">
-                Belum ada match tersimpan.
+                Belum ada match tersimpan di seri ini.
               </p>
             ) : (
               <div className="space-y-2">
                 {matches.map((m) => (
                   <div
-                    key={m.matchNumber}
-                    className="rounded-lg border border-white/10 bg-black/30 px-3 py-2"
+                    key={m.id}
+                    className="flex items-center justify-between rounded-lg border border-white/10 bg-black/30 px-3 py-2"
                   >
                     <div>
                       <p className="text-sm font-bold text-zinc-100">

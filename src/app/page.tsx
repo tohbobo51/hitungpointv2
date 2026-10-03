@@ -3,6 +3,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
 import {
   Dialog,
   DialogContent,
@@ -25,6 +27,8 @@ import {
   Flame,
   History,
   ImageDown,
+  Layers,
+  LogOut,
   Radio,
   Settings2,
   Shield,
@@ -40,77 +44,182 @@ interface StandingsResponse {
   updatedAt: string
 }
 
+export interface TournamentInfo {
+  id: string
+  name: string
+  createdAt: string
+  _count: { matches: number }
+}
+
 export default function Home() {
   const { toast } = useToast()
 
+  const [tournaments, setTournaments] = useState<TournamentInfo[]>([])
+  const [selectedId, setSelectedId] = useState<string>('')
+
   const [standings, setStandings] = useState<StandingRow[]>([])
   const [totalMatches, setTotalMatches] = useState(0)
-  const [updatedAt, setUpdatedAt] = useState<string>('')
   const [matches, setMatches] = useState<MatchWithResults[]>([])
-  const [tournamentName, setTournamentName] = useState('TURNAMEN FREE FIRE')
   const [loading, setLoading] = useState(true)
   const [exporting, setExporting] = useState(false)
   const [timeStr, setTimeStr] = useState('')
 
+  // ---- Auth admin ----
+  const [authChecked, setAuthChecked] = useState(false)
+  const [isAdmin, setIsAdmin] = useState(false)
+  const [adminEmail, setAdminEmail] = useState('')
+  const [loginEmail, setLoginEmail] = useState('')
+  const [loginPassword, setLoginPassword] = useState('')
+  const [loggingIn, setLoggingIn] = useState(false)
+
   const posterRef = useRef<HTMLDivElement>(null)
 
-  const fetchData = useCallback(async () => {
+  const selected = tournaments.find((t) => t.id === selectedId)
+
+  // ---------------- Auth ----------------
+  const refreshAuth = useCallback(async () => {
     try {
-      const [standingsRes, matchesRes, settingsRes] = await Promise.all([
-        fetch('/api/standings'),
-        fetch('/api/matches'),
-        fetch('/api/settings'),
-      ])
-      if (standingsRes.ok) {
-        const data: StandingsResponse = await standingsRes.json()
-        setStandings(data.standings)
-        setTotalMatches(data.totalMatches)
-        setUpdatedAt(data.updatedAt)
-      }
-      if (matchesRes.ok) {
-        const data = await matchesRes.json()
-        setMatches(data.matches)
-      }
-      if (settingsRes.ok) {
-        const data = await settingsRes.json()
-        setTournamentName(data.tournamentName)
-      }
+      const res = await fetch('/api/auth')
+      const data = await res.json()
+      setIsAdmin(Boolean(data.authenticated))
+      setAdminEmail(data.email ?? '')
     } catch {
-      // senyap: polling akan mencoba lagi
+      setIsAdmin(false)
     } finally {
-      setLoading(false)
-      setTimeStr(
-        new Date().toLocaleTimeString('id-ID', {
-          hour: '2-digit',
-          minute: '2-digit',
-          second: '2-digit',
-        })
-      )
+      setAuthChecked(true)
     }
   }, [])
 
-  // Load awal + polling live setiap 5 detik
+  const login = async () => {
+    if (!loginEmail.trim() || !loginPassword) return
+    setLoggingIn(true)
+    try {
+      const res = await fetch('/api/auth', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: loginEmail, password: loginPassword }),
+      })
+      const data = await res.json()
+      if (!res.ok) throw new Error(data?.error || 'Login gagal.')
+      setIsAdmin(true)
+      setAdminEmail(data.email ?? loginEmail.toLowerCase())
+      setLoginPassword('')
+      toast({ title: 'Login berhasil', description: 'Selamat datang, Admin!' })
+    } catch (e) {
+      toast({
+        title: 'Login gagal',
+        description: e instanceof Error ? e.message : 'Terjadi kesalahan.',
+        variant: 'destructive',
+      })
+    } finally {
+      setLoggingIn(false)
+    }
+  }
+
+  const logout = async () => {
+    try {
+      await fetch('/api/auth', { method: 'DELETE' })
+    } finally {
+      setIsAdmin(false)
+      setAdminEmail('')
+      toast({ title: 'Telah keluar', description: 'Sesi admin diakhiri.' })
+    }
+  }
+
+  // ---------------- Data ----------------
+  const fetchTournaments = useCallback(async (): Promise<TournamentInfo[]> => {
+    try {
+      const res = await fetch('/api/tournaments')
+      if (res.ok) {
+        const data = await res.json()
+        setTournaments(data.tournaments)
+        return data.tournaments as TournamentInfo[]
+      }
+    } catch {
+      // senyap
+    }
+    return []
+  }, [])
+
+  const selectTournament = useCallback((id: string) => {
+    setSelectedId(id)
+    try {
+      localStorage.setItem('ff_active_tournament', id)
+    } catch {
+      // ignore
+    }
+  }, [])
+
+  const fetchData = useCallback(
+    async (tid: string) => {
+      if (!tid) return
+      try {
+        const [standingsRes, matchesRes] = await Promise.all([
+          fetch(`/api/standings?tournamentId=${encodeURIComponent(tid)}`),
+          fetch(`/api/matches?tournamentId=${encodeURIComponent(tid)}`),
+        ])
+        if (standingsRes.ok) {
+          const data: StandingsResponse = await standingsRes.json()
+          setStandings(data.standings)
+          setTotalMatches(data.totalMatches)
+        } else {
+          setStandings([])
+          setTotalMatches(0)
+        }
+        if (matchesRes.ok) {
+          const data = await matchesRes.json()
+          setMatches(data.matches)
+        } else {
+          setMatches([])
+        }
+      } catch {
+        // senyap: polling akan mencoba lagi
+      } finally {
+        setLoading(false)
+        setTimeStr(
+          new Date().toLocaleTimeString('id-ID', {
+            hour: '2-digit',
+            minute: '2-digit',
+            second: '2-digit',
+          })
+        )
+      }
+    },
+    []
+  )
+
+  // Load awal: auth + turnamen (pilih tersimpan / pertama)
   useEffect(() => {
-    fetchData()
+    refreshAuth()
+    fetchTournaments().then((list) => {
+      if (list.length > 0) {
+        let saved: string | null = null
+        try {
+          saved = localStorage.getItem('ff_active_tournament')
+        } catch {
+          // ignore
+        }
+        const valid = list.find((t) => t.id === saved)
+        setSelectedId(valid ? saved! : list[0].id)
+      }
+    })
+  }, [refreshAuth, fetchTournaments])
+
+  // Polling live setiap 5 detik
+  useEffect(() => {
+    fetchData(selectedId)
     const interval = setInterval(() => {
       if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
-        fetchData()
+        fetchData(selectedId)
       }
     }, 5000)
     return () => clearInterval(interval)
-  }, [fetchData])
+  }, [selectedId, fetchData])
 
-  const saveTournamentName = useCallback(async (name: string) => {
-    const res = await fetch('/api/settings', {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ tournamentName: name }),
-    })
-    if (res.ok) {
-      const data = await res.json()
-      setTournamentName(data.tournamentName)
-    }
-  }, [])
+  const refreshAll = useCallback(async () => {
+    await fetchTournaments()
+    await fetchData(selectedId)
+  }, [fetchTournaments, fetchData, selectedId])
 
   const downloadPoster = async () => {
     if (!posterRef.current) return
@@ -138,8 +247,9 @@ export default function Home() {
       const canvas = await Promise.race([capture, timeout])
       const url = canvas.toDataURL('image/png')
       const a = document.createElement('a')
+      const slug = (selected?.name ?? 'turnamen').toLowerCase().replace(/\s+/g, '-')
       a.href = url
-      a.download = `rekap-${tournamentName.toLowerCase().replace(/\s+/g, '-')}-match-${totalMatches}.png`
+      a.download = `rekap-${slug}-match-${totalMatches}.png`
       a.click()
       toast({
         title: 'Poster rekap berhasil diunduh',
@@ -158,6 +268,7 @@ export default function Home() {
 
   const top3 = standings.slice(0, 3)
   const totalKills = standings.reduce((acc, r) => acc + r.kills, 0)
+  const displayName = selected?.name ?? 'TURNAMEN FREE FIRE'
 
   return (
     <div className="dark relative flex min-h-screen flex-col bg-[#06070b] text-zinc-100">
@@ -179,7 +290,6 @@ export default function Home() {
           alt=""
           className="absolute inset-0 h-full w-full object-cover"
         />
-        {/* Overlay gradasi agar teks terbaca & transisi mulus ke konten */}
         <div className="absolute inset-0 bg-gradient-to-r from-[#06070b]/92 via-[#06070b]/55 to-[#06070b]/85" />
         <div className="absolute inset-0 bg-gradient-to-b from-transparent via-transparent to-[#06070b]" />
 
@@ -191,7 +301,7 @@ export default function Home() {
                 Sistem Skoring Resmi
               </span>
               <h1 className="text-gold mt-4 font-display text-3xl font-black uppercase leading-[1.08] tracking-wide drop-shadow-[0_4px_24px_rgba(0,0,0,0.8)] sm:text-5xl sm:leading-[1.05]">
-                {tournamentName}
+                {displayName}
               </h1>
               <p className="mt-3 max-w-xl text-sm text-zinc-300/90 sm:text-base">
                 Parsing papan skor otomatis via AI Vision · akumulasi poin lintas
@@ -227,6 +337,44 @@ export default function Home() {
           </div>
         </div>
       </header>
+
+      {/* ================= Pemilih Turnamen (chips) ================= */}
+      {tournaments.length > 0 && (
+        <nav
+          aria-label="Daftar seri turnamen"
+          className="relative z-10 border-b border-white/8 bg-black/30 backdrop-blur-md"
+        >
+          <div className="lux-scroll mx-auto flex w-full max-w-6xl items-center gap-2 overflow-x-auto px-4 py-3 sm:px-6">
+            <span className="mr-1 flex shrink-0 items-center gap-1.5 text-[10px] font-black uppercase tracking-[0.25em] text-zinc-500">
+              <Layers className="h-3.5 w-3.5 text-amber-300" />
+              Seri
+            </span>
+            {tournaments.map((t) => {
+              const active = t.id === selectedId
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => selectTournament(t.id)}
+                  aria-pressed={active}
+                  className={`shrink-0 whitespace-nowrap rounded-full border px-4 py-1.5 text-xs font-bold transition-all ${
+                    active
+                      ? 'btn-gold border-amber-200/50'
+                      : 'border-white/12 bg-white/[0.04] text-zinc-300 hover:border-amber-300/40 hover:text-amber-200'
+                  }`}
+                >
+                  {t.name}
+                  <span
+                    className={`ml-1.5 text-[10px] font-semibold ${active ? 'text-[#5a3d06]' : 'text-zinc-500'}`}
+                  >
+                    ({t._count.matches})
+                  </span>
+                </button>
+              )
+            })}
+          </div>
+        </nav>
+      )}
 
       {/* ================= Konten ================= */}
       <main className="relative z-10 mx-auto w-full max-w-6xl flex-1 px-4 py-8 sm:px-6">
@@ -298,7 +446,7 @@ export default function Home() {
                         <div className="overflow-x-auto rounded-xl border border-white/10">
                           <RecapPoster
                             ref={posterRef}
-                            tournamentName={tournamentName}
+                            tournamentName={displayName}
                             standings={standings}
                             totalMatches={totalMatches}
                           />
@@ -317,7 +465,7 @@ export default function Home() {
                   <StandingsTable standings={standings} />
                   <p className="mt-3 text-xs leading-relaxed text-zinc-500">
                     R = Match dimainkan · K = Total Kill · TP = Total Poin (PP + KP).
-                    Tiebreaker: TP → Kill → Rank terbaik.
+                    Tiebreaker: TP → Kill → Placement terbaik.
                   </p>
                 </section>
 
@@ -331,7 +479,7 @@ export default function Home() {
                     <div className="space-y-3">
                       {matches.map((m) => (
                         <details
-                          key={m.matchNumber}
+                          key={m.id}
                           className="glass group rounded-2xl transition-colors hover:border-amber-300/25"
                         >
                           <summary className="flex cursor-pointer list-none items-center justify-between px-5 py-4 text-sm font-bold text-zinc-100 [&::-webkit-details-marker]:hidden">
@@ -383,12 +531,50 @@ export default function Home() {
 
           {/* ---------- TAB ADMIN ---------- */}
           <TabsContent value="admin">
-            <AdminPanel
-              matches={matches}
-              tournamentName={tournamentName}
-              onDataChanged={fetchData}
-              onSaveTournamentName={saveTournamentName}
-            />
+            {!authChecked ? (
+              <div className="glass mx-auto max-w-md rounded-2xl p-8">
+                <Skeleton className="mx-auto h-8 w-48 bg-white/10" />
+                <Skeleton className="mx-auto mt-4 h-10 w-full bg-white/10" />
+                <Skeleton className="mx-auto mt-3 h-10 w-full bg-white/10" />
+              </div>
+            ) : isAdmin ? (
+              <div className="space-y-4">
+                {/* Bar status admin */}
+                <div className="glass-deep flex flex-wrap items-center justify-between gap-3 rounded-2xl px-5 py-3">
+                  <p className="flex items-center gap-2 text-xs font-bold tracking-wide text-amber-200">
+                    <Shield className="h-4 w-4" />
+                    Mode Admin Aktif
+                    <span className="text-zinc-400">· {adminEmail}</span>
+                  </p>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={logout}
+                    className="rounded-full border-white/15 bg-white/[0.03] text-zinc-300 hover:bg-red-950/60 hover:text-red-300"
+                  >
+                    <LogOut className="mr-1.5 h-4 w-4" />
+                    Keluar
+                  </Button>
+                </div>
+                <AdminPanel
+                  matches={matches}
+                  tournamentId={selectedId}
+                  tournaments={tournaments}
+                  tournamentName={displayName}
+                  onSelectTournament={selectTournament}
+                  onDataChanged={refreshAll}
+                />
+              </div>
+            ) : (
+              <LoginForm
+                email={loginEmail}
+                password={loginPassword}
+                loggingIn={loggingIn}
+                onEmailChange={setLoginEmail}
+                onPasswordChange={setLoginPassword}
+                onSubmit={login}
+              />
+            )}
           </TabsContent>
         </Tabs>
       </main>
@@ -398,8 +584,8 @@ export default function Home() {
         <div className="mx-auto flex w-full max-w-6xl flex-col items-center gap-2 px-4 sm:px-6">
           <span className="gold-line w-40" aria-hidden />
           <p className="text-center text-xs leading-relaxed text-zinc-500">
-            Sistem Klasemen Turnamen Free Fire · Parsing screenshot via AI Vision ·
-            Klasemen diperbarui otomatis setiap 5 detik
+            Sistem Klasemen Turnamen Free Fire · Parsing screenshot via AI Vision
+            (z.ai) · Klasemen diperbarui otomatis setiap 5 detik
           </p>
           <p className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-[0.3em] text-amber-200/60">
             <Timer className="h-3 w-3" /> Booyah Royale Scoring
@@ -409,6 +595,8 @@ export default function Home() {
     </div>
   )
 }
+
+// ---------------- Komponen kecil ----------------
 
 function SectionTitle({
   icon,
@@ -456,5 +644,81 @@ function HeroStat({
         {value}
       </p>
     </div>
+  )
+}
+
+function LoginForm({
+  email,
+  password,
+  loggingIn,
+  onEmailChange,
+  onPasswordChange,
+  onSubmit,
+}: {
+  email: string
+  password: string
+  loggingIn: boolean
+  onEmailChange: (v: string) => void
+  onPasswordChange: (v: string) => void
+  onSubmit: () => void
+}) {
+  return (
+    <form
+      onSubmit={(e) => {
+        e.preventDefault()
+        onSubmit()
+      }}
+      className="glass mx-auto max-w-md rounded-2xl p-8"
+    >
+      <div className="mb-6 text-center">
+        <span className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-gradient-to-b from-amber-200 via-amber-400 to-amber-600 text-[#241703] shadow-[0_0_30px_rgba(240,199,94,0.4)]">
+          <Shield className="h-7 w-7" />
+        </span>
+        <h2 className="text-gold mt-4 font-display text-xl font-black uppercase tracking-wider">
+          Login Admin
+        </h2>
+        <p className="mt-1 text-xs text-zinc-400">
+          Masukkan email & sandi untuk mengelola turnamen.
+        </p>
+      </div>
+
+      <div className="space-y-4">
+        <div className="space-y-1.5">
+          <Label htmlFor="admin-email" className="text-zinc-300">
+            Email
+          </Label>
+          <Input
+            id="admin-email"
+            type="email"
+            autoComplete="username"
+            value={email}
+            onChange={(e) => onEmailChange(e.target.value)}
+            placeholder="admin@email.com"
+            className="border-white/10 bg-black/40 text-zinc-100 placeholder:text-zinc-600 focus-visible:ring-amber-300/40"
+          />
+        </div>
+        <div className="space-y-1.5">
+          <Label htmlFor="admin-password" className="text-zinc-300">
+            Sandi
+          </Label>
+          <Input
+            id="admin-password"
+            type="password"
+            autoComplete="current-password"
+            value={password}
+            onChange={(e) => onPasswordChange(e.target.value)}
+            placeholder="••••••••"
+            className="border-white/10 bg-black/40 text-zinc-100 placeholder:text-zinc-600 focus-visible:ring-amber-300/40"
+          />
+        </div>
+        <Button
+          type="submit"
+          disabled={loggingIn || !email.trim() || !password}
+          className="btn-gold w-full rounded-full border-0 font-black"
+        >
+          {loggingIn ? 'Memeriksa...' : 'Masuk'}
+        </Button>
+      </div>
+    </form>
   )
 }

@@ -60,3 +60,27 @@ Stage Summary:
 - Tema baru "Booyah Royale Gold": hitam pekat + emas champagne + aksen bara, font display Cinzel, glassmorphism di seluruh panel
 - 3 aset baru di public/: bg-hero.jpg, bg-page.jpg, bg-poster.jpg (dibuat via AI)
 - Fungsionalitas tidak berubah: API, perhitungan poin, polling 5s, export poster tetap bekerja (diverifikasi end-to-end)
+
+---
+Task ID: 3
+Agent: Super Z (main agent)
+Task: Fitur baru — login admin (email+sandi), konfirmasi tiebreaker, multi-seri turnamen dengan pembuatan batch cepat, konfirmasi API z.ai
+
+Work Log:
+- Schema Prisma: model Tournament baru (name unique); Match.tournamentId FK + @@unique([tournamentId, matchNumber]). Migrasi 3 langkah aman data: push (kolom opsional) → seed script (scripts/seed_tournament.ts: buat turnamen default dari Setting.tournamentName + pindahkan 2 match lama) → push (required + compound unique)
+- src/lib/auth.ts: kredensial tunggal tohbobo51@gmail.com/Admin123 (perbandingan sha256 timing-safe), token sesi HMAC-SHA256 base64url "email|exp", cookie httpOnly ff_admin_session 7 hari, getAdminSession() untuk route handler
+- API baru: /api/auth (GET=me, POST=login dengan delay anti-bruteforce, DELETE=logout), /api/tournaments (GET list + _count matches; POST batch ≤50 nama, skip duplikat), /api/tournaments/[id] (PATCH rename, DELETE cascade)
+- Proteksi admin di: POST /api/matches, DELETE /api/matches/[matchNumber], POST /api/tournaments, PATCH/DELETE /api/tournaments/[id], POST /api/parse (AI). GET publik tetap terbuka. Diverifikasi curl: 401 tanpa sesi
+- matches & standings: scope ?tournamentId=; upsert pakai compound key tournamentId_matchNumber; nomor match kini per-turnamen (tiap seri mulai dari Match 1)
+- Tiebreaker dipertahankan & diuji: computeStandings TP desc → kills desc → bestRank asc. Uji nyata: TIM A (rank1, 5 kill, TP17) vs TIM B (rank2, 8 kill, TP17) → TIM B posisi 1 (kill terbanyak menang saat TP sama)
+- page.tsx: state auth (refreshAuth/login/logout), chips bar "SERI" horizontal-scroll (nama + jumlah match, aktif btn-gold, localStorage ff_active_tournament), header menampilkan nama seri terpilih, tab Admin = gate LoginForm (glass, shield emas) jika belum login; bar "Mode Admin Aktif + email + Keluar" jika login
+- admin-panel.tsx: prop baru tournamentId/tournaments/onSelectTournament; card "Kelola Seri Turnamen" (daftar seri pilih/hapus via AlertDialog, Buat Seri Cepat: nama dasar + jumlah → "C1..CN", textarea manual multi-baris), card "Nama Seri Aktif" (rename via PATCH), save/delete match kirim tournamentId, badge seri aktif di card input
+- Infra: dev server yang dibunuh saat restart Prisma → dibuat daemon double-fork (scripts/dev_daemon.py) agar bertahan antar sesi tool
+- Verifikasi Agent Browser end-to-end: login salah → toast merah; login benar → panel + toast; buat seri "Jam 18.00" x3 → 4 chip muncul + auto-select; klik chip C2 → header & data berganti; match uji tiebreaker → podium benar; hapus match uji; logout → form kembali; mobile 375px OK; lint bersih
+
+Stage Summary:
+- Login admin: tohbobo51@gmail.com / Admin123 (cookie sesi 7 hari, semua mutasi terproteksi server-side)
+- Multi-seri: tiap seri punya klasemen/match/riwayat/poster sendiri; nomor match per-seri; publik pilih via chip
+- Tiebreaker resmi: TP → Total Kill → Placement terbaik (best rank lintas match)
+- AI parsing tetap z-ai-web-dev-sdk (GLM-4.5V vision) — gratis dalam environment ini
+- Data lama aman: 2 match demo pindah ke seri "TURNAMEN FREE FIRE"; seri contoh Jam 18.00 C1/C2/C3 tersisa sebagai demo
