@@ -1,6 +1,6 @@
 'use client'
 
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -27,6 +27,7 @@ import {
 import { Separator } from '@/components/ui/separator'
 import { useToast } from '@/hooks/use-toast'
 import {
+  AlertTriangle,
   Calculator,
   Camera,
   Check,
@@ -36,11 +37,13 @@ import {
   Plus,
   RefreshCcw,
   Save,
+  ShieldCheck,
   Sparkles,
   Trash2,
   X,
 } from 'lucide-react'
 import { placementPoint, type MatchWithResults } from '@/lib/tournament'
+import { matchRoster } from '@/lib/roster'
 import type { TournamentInfo } from '@/app/page'
 
 interface DraftRow {
@@ -83,6 +86,13 @@ export function AdminPanel({
   const [parsing, setParsing] = useState(false)
   const [saving, setSaving] = useState(false)
 
+  // Daftar tim resmi (roster) seri aktif
+  const [roster, setRoster] = useState<string[]>([])
+  const [rosterDraft, setRosterDraft] = useState('')
+  const [rosterLoading, setRosterLoading] = useState(false)
+  const [savingRoster, setSavingRoster] = useState(false)
+  const [confirmSaveOpen, setConfirmSaveOpen] = useState(false)
+
   // Kelola turnamen
   const [baseName, setBaseName] = useState('')
   const [seriesCount, setSeriesCount] = useState('4')
@@ -93,6 +103,42 @@ export function AdminPanel({
 
   const file1Ref = useRef<HTMLInputElement>(null)
   const file2Ref = useRef<HTMLInputElement>(null)
+
+  // ---------------- Muat roster saat seri berganti ----------------
+  useEffect(() => {
+    if (!tournamentId) {
+      setRoster([])
+      setRosterDraft('')
+      return
+    }
+    let cancelled = false
+    setRosterLoading(true)
+    fetch(`/api/tournaments/${tournamentId}/teams`)
+      .then((r) => r.json())
+      .then((data) => {
+        if (cancelled) return
+        const teams: Array<{ name: string }> = data?.teams ?? []
+        setRoster(teams.map((t) => t.name))
+        setRosterDraft(teams.map((t) => t.name).join('\n'))
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setRosterLoading(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [tournamentId])
+
+  // ---------------- Validasi roster ----------------
+  const flagFor = (name: string) => {
+    if (roster.length === 0 || !name.trim()) return null
+    return matchRoster(name, roster)
+  }
+  const unknownTeams = rows
+    .filter((r) => flagFor(r.teamName)?.status === 'unknown')
+    .map((r) => r.teamName.trim())
+  const unknownCount = unknownTeams.length
 
   // ---------------- Image handling ----------------
   const readImage = (file: File): Promise<string> =>
@@ -162,7 +208,7 @@ export function AdminPanel({
       const res = await fetch('/api/parse', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ images: active }),
+        body: JSON.stringify({ images: active, roster }),
       })
       if (res.status === 401) {
         throw new Error('Sesi admin habis. Muat ulang halaman lalu login kembali.')
@@ -179,9 +225,13 @@ export function AdminPanel({
         })
       )
       setRows(results)
+      const foreign = Number(data?.unknownCount ?? 0)
       toast({
         title: 'AI selesai membaca papan skor',
-        description: `${results.length} tim terdeteksi. Periksa dan edit bila perlu sebelum menyimpan.`,
+        description:
+          foreign > 0
+            ? `${results.length} tim terdeteksi — ${foreign} tim TIDAK ada di daftar resmi seri ini (tanda merah).`
+            : `${results.length} tim terdeteksi. Periksa dan edit bila perlu sebelum menyimpan.`,
       })
     } catch (e) {
       toast({
@@ -244,6 +294,15 @@ export function AdminPanel({
       })
       return
     }
+    // Pengaman: ada tim yang tidak terdaftar di roster seri ini → minta konfirmasi
+    if (unknownCount > 0) {
+      setConfirmSaveOpen(true)
+      return
+    }
+    await persistMatch(num)
+  }
+
+  const persistMatch = async (num: number) => {
     setSaving(true)
     try {
       const res = await fetch('/api/matches', {
@@ -429,6 +488,47 @@ export function AdminPanel({
     }
   }
 
+  // ---------------- Daftar tim resmi ----------------
+  const saveRoster = async () => {
+    if (!tournamentId) {
+      toast({
+        title: 'Pilih seri dulu',
+        description: 'Klik salah satu chip seri sebelum mengisi daftar tim.',
+        variant: 'destructive',
+      })
+      return
+    }
+    const names = rosterDraft
+      .split('\n')
+      .map((s) => s.trim())
+      .filter(Boolean)
+    setSavingRoster(true)
+    try {
+      const res = await fetch(`/api/tournaments/${tournamentId}/teams`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ names }),
+      })
+      const data = await res.json()
+      if (!res.ok) throw new Error(data?.error || 'Gagal menyimpan daftar tim.')
+      const teams: Array<{ name: string }> = data?.teams ?? []
+      setRoster(teams.map((t) => t.name))
+      setRosterDraft(teams.map((t) => t.name).join('\n'))
+      toast({
+        title: 'Daftar tim resmi tersimpan',
+        description: `${teams.length} tim terdaftar untuk ${tournamentName}. AI hanya menerima tim dari daftar ini.`,
+      })
+    } catch (e) {
+      toast({
+        title: 'Gagal menyimpan daftar tim',
+        description: e instanceof Error ? e.message : 'Terjadi kesalahan.',
+        variant: 'destructive',
+      })
+    } finally {
+      setSavingRoster(false)
+    }
+  }
+
   const existingNumbers = matches.map((m) => m.matchNumber)
 
   return (
@@ -448,6 +548,24 @@ export function AdminPanel({
               Upload 1–2 screenshot papan skor (screenshot 1: rank atas, screenshot 2:
               rank sisanya). AI menggabungkan keduanya otomatis.
             </CardDescription>
+            {roster.length > 0 ? (
+              <p className="mt-2 flex items-start gap-1.5 text-xs leading-relaxed text-emerald-300">
+                <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                <span>
+                  <span className="font-semibold">{roster.length} tim resmi</span> terdaftar
+                  di seri ini — AI hanya menerima tim dari daftar; tim lain otomatis
+                  ditandai merah sebelum disimpan.
+                </span>
+              </p>
+            ) : (
+              <p className="mt-2 flex items-start gap-1.5 text-xs leading-relaxed text-amber-300">
+                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                <span>
+                  Daftar tim belum diisi — isi di kartu <b>Daftar Tim Resmi</b> (panel
+                  kanan) supaya tim dari seri lain (mis. C2) tidak ikut terhitung di sini.
+                </span>
+              </p>
+            )}
           </CardHeader>
           <CardContent className="space-y-4">
             <div className="grid gap-3 sm:grid-cols-[140px_1fr]">
@@ -531,12 +649,18 @@ export function AdminPanel({
         {rows.length > 0 && (
           <Card className="glass rounded-2xl border-white/10">
             <CardHeader className="pb-3">
-              <CardTitle className="flex items-center gap-2 text-lg">
+              <CardTitle className="flex flex-wrap items-center gap-2 text-lg">
                 <Calculator className="h-5 w-5 text-amber-300" />
                 Review Hasil Match {matchNumber}
                 <Badge variant="secondary" className="border border-amber-300/25 bg-amber-400/10 text-amber-200">
                   {rows.length} tim
                 </Badge>
+                {unknownCount > 0 && (
+                  <Badge className="gap-1 border border-red-400/30 bg-red-500/15 text-red-300 hover:bg-red-500/15">
+                    <AlertTriangle className="h-3 w-3" />
+                    {unknownCount} tim asing
+                  </Badge>
+                )}
               </CardTitle>
               <CardDescription className="text-zinc-400">
                 Poin dihitung otomatis: PP sesuai rank + 1 poin per kill. Perbaiki data
@@ -586,10 +710,39 @@ export function AdminPanel({
                               onChange={(e) =>
                                 updateRow(i, { teamName: e.target.value })
                               }
-                              className="w-full"
+                              className={`w-full ${
+                                flagFor(row.teamName)?.status === 'unknown'
+                                  ? 'border-red-400/60'
+                                  : ''
+                              }`}
                               placeholder="Nama tim..."
                               aria-label={`Nama tim baris ${i + 1}`}
                             />
+                            {(() => {
+                              const f = flagFor(row.teamName)
+                              if (!f) return null
+                              if (f.status === 'unknown') {
+                                return (
+                                  <span className="mt-1 flex items-start gap-1 text-[10px] font-semibold leading-tight text-red-400">
+                                    <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" />
+                                    Tidak ada di daftar {tournamentName}
+                                  </span>
+                                )
+                              }
+                              if (f.status === 'similar' && f.officialName) {
+                                const suggestion = f.officialName
+                                return (
+                                  <button
+                                    type="button"
+                                    onClick={() => updateRow(i, { teamName: suggestion })}
+                                    className="mt-1 block text-left text-[10px] font-semibold leading-tight text-amber-300 underline decoration-dotted underline-offset-2"
+                                  >
+                                    Mirip &quot;{suggestion}&quot;? Klik untuk ganti
+                                  </button>
+                                )
+                              }
+                              return null
+                            })()}
                           </td>
                           <td className="px-2 py-1.5 text-center">
                             <input
@@ -660,6 +813,42 @@ export function AdminPanel({
             </CardContent>
           </Card>
         )}
+
+        {/* ---------- Konfirmasi simpan saat ada tim asing ---------- */}
+        <AlertDialog open={confirmSaveOpen} onOpenChange={setConfirmSaveOpen}>
+          <AlertDialogContent className="border-white/10 bg-[#0d0f16] backdrop-blur-xl">
+            <AlertDialogHeader>
+              <AlertDialogTitle className="flex items-center gap-2">
+                <AlertTriangle className="h-5 w-5 text-amber-300" />
+                {unknownCount} tim tidak ada di daftar resmi
+              </AlertDialogTitle>
+              <AlertDialogDescription asChild>
+                <div className="space-y-2 text-sm leading-relaxed text-zinc-300">
+                  <p>
+                    Tim berikut tidak ditemukan di Daftar Tim Resmi{' '}
+                    <span className="font-semibold text-amber-200">{tournamentName}</span>:
+                  </p>
+                  <p className="font-semibold text-amber-200">{unknownTeams.join(', ')}</p>
+                  <p>
+                    Kemungkinan ini tim dari seri lain (mis. C2) atau namanya belum
+                    didaftarkan. Periksa dulu, atau tetap simpan jika datanya memang benar.
+                  </p>
+                </div>
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel className="border-white/15 bg-transparent text-zinc-300 hover:bg-white/10 hover:text-white">
+                Periksa Dulu
+              </AlertDialogCancel>
+              <AlertDialogAction
+                className="btn-gold border-0 font-black"
+                onClick={() => persistMatch(Number(matchNumber))}
+              >
+                Tetap Simpan
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
       </div>
 
       {/* ---------- Kolom kanan: kelola seri & match ---------- */}
@@ -849,6 +1038,59 @@ export function AdminPanel({
             >
               Simpan
             </Button>
+          </CardContent>
+        </Card>
+
+        {/* Daftar tim resmi */}
+        <Card className="glass rounded-2xl border-white/10">
+          <CardHeader className="pb-3">
+            <CardTitle className="flex items-center gap-2 text-base">
+              <ShieldCheck className="h-5 w-5 text-amber-300" />
+              Daftar Tim Resmi
+              <Badge variant="secondary" className="border border-amber-300/25 bg-amber-400/10 text-amber-200">
+                {roster.length} tim
+              </Badge>
+            </CardTitle>
+            <CardDescription className="text-zinc-400">
+              Tulis nama tim asli{' '}
+              <span className="font-semibold text-amber-200">
+                {tournamentName || 'seri ini'}
+              </span>
+              , satu nama per baris. Saat screenshot diproses AI, tim yang tidak ada di
+              daftar ini (mis. tim dari C2) otomatis ditandai dan tidak langsung tersimpan.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-2">
+            <Textarea
+              value={rosterDraft}
+              onChange={(e) => setRosterDraft(e.target.value)}
+              placeholder={'TIM ALFA ESPORTS\nTIM BRAVO\nTIM CHARLIE\n...'}
+              rows={7}
+              className="border-white/10 bg-black/40 font-mono text-sm text-zinc-100 placeholder:text-zinc-600 focus-visible:ring-amber-300/40"
+              aria-label="Daftar tim resmi"
+            />
+            <Button
+              onClick={saveRoster}
+              disabled={savingRoster || rosterLoading || !tournamentId}
+              size="sm"
+              className="btn-gold w-full rounded-full border-0 font-black"
+            >
+              {savingRoster ? (
+                <>
+                  <RefreshCcw className="mr-2 h-4 w-4 animate-spin" />
+                  Menyimpan...
+                </>
+              ) : (
+                <>
+                  <Check className="mr-2 h-4 w-4" />
+                  Simpan Daftar Tim
+                </>
+              )}
+            </Button>
+            <p className="text-xs leading-relaxed text-zinc-500">
+              Cukup diisi sekali per seri. Nama di daftar ini juga dipakai AI sebagai
+              ejaan baku, jadi klasemen tidak terpecah karena beda ejaan/typo.
+            </p>
           </CardContent>
         </Card>
 

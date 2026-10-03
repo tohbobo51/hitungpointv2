@@ -59,7 +59,7 @@ export async function POST(request: NextRequest) {
     const existingSet = new Set(existing.map((t) => t.name))
     const toCreate = unique.filter((n) => !existingSet.has(n))
 
-    const created = []
+    const created: Array<{ id: string; name: string; createdAt: Date }> = []
     for (const name of toCreate) {
       created.push(await db.tournament.create({ data: { name } }))
     }

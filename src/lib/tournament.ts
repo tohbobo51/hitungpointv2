@@ -35,6 +35,8 @@ export interface CalculatedResult extends RawTeamResult {
   placementPoint: number
   killPoint: number
   totalPoint: number
+  /** ID baris dari database (ada pada data hasil fetch API) */
+  id?: string
 }
 
 /** Hitung PP, KP, dan TP untuk satu tim (deterministik, bukan dari AI) */

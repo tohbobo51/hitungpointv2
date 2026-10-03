@@ -84,3 +84,24 @@ Stage Summary:
 - Tiebreaker resmi: TP → Total Kill → Placement terbaik (best rank lintas match)
 - AI parsing tetap z-ai-web-dev-sdk (GLM-4.5V vision) — gratis dalam environment ini
 - Data lama aman: 2 match demo pindah ke seri "TURNAMEN FREE FIRE"; seri contoh Jam 18.00 C1/C2/C3 tersisa sebagai demo
+
+---
+Task ID: 4
+Agent: Super Z (main agent)
+Task: Pertanyaan user — cara input screenshot Jam 18.00 C1 supaya tim C2 tidak ikut terhitung (beda screenshot/pemain antar lobby). Solusi: fitur "Daftar Tim Resmi" per seri + validasi roster 2 lapis.
+
+Work Log:
+- Prisma schema: model Team baru (tournamentId FK cascade, name, @@unique([tournamentId, name])) → db push, tabel Team terverifikasi di SQLite
+- src/lib/roster.ts: normalizeName (lowercase/buang tanda baca), levenshtein, similarity, matchRoster — status 'ok' (>=0.8 atau containment → ejaan dikoreksi otomatis ke ejaan resmi), 'similar' (0.6-0.8 → saran klik-ganti), 'unknown' (<0.6 → tim asing). Unit test scripts/test_roster.ts: 12/12 lulus (typo, kapital, partial, tim asing terdeteksi)
+- API baru /api/tournaments/[id]/teams: GET publik + PUT admin (transaksi deleteMany+create, dedupe case-insensitive, maks 50 nama). Verifikasi curl: PUT tanpa sesi 401, PUT bersesi tersimpan 12 tim
+- /api/parse: terima roster[] → prompt AI dapat aturan "DAFTAR TIM RESMI" (ejaan baku wajib dari daftar) + validasi server-side pasca-parse (matchRoster per tim) → respons baru {results:[{...,rosterStatus,rosterName}], unknownCount}
+- admin-panel.tsx: state roster+fetch per tournamentId; kartu "Daftar Tim Resmi" (textarea satu nama per baris, badge jumlah, tombol simpan); indikator hijau "N tim resmi" / amber peringatan belum isi di kartu Input; parseWithAI kirim roster, toast menyebut jumlah tim asing; tabel review: badge merah "N tim asing", input merah + label "Tidak ada di daftar {seri}" per baris, tombol saran 'Mirip "X"? Klik untuk ganti'; saveMatch dipisah persistMatch — unknownCount>0 → AlertDialog konfirmasi (Periksa Dulu / Tetap Simpan)
+- Fix sampingan (pre-existing): created[] tanpa tipe di api/tournaments/route.ts; CalculatedResult.id? untuk key r.id di page.tsx — tsc src kini bersih
+- Restart dev server (daemon) agar Prisma client baru ter-load — sebelumnya db.team undefined
+- Uji end-to-end /api/parse + roster nyata (scripts/test_parse_roster.py, 2 screenshot uji): 12 tim terbaca, 10 tim roster → ok ejaan resmi, FANGZ & SUZURAN (disimulasikan tim C2) → unknown, unknownCount=2
+- Verifikasi agent-browser: login → pilih chip Jam 18.00 C1 → kartu roster tampil 12 tim; Input Manual: "TIM ALFA ESPORTS" & "tim bravo" → tidak ditandai, "TIM C2 NGACO" → merah "Tidak ada di daftar Jam 18.00 C1", "TIM BRV" → saran klik-ganti → jadi "TIM BRAVO"; Simpan → AlertDialog "1 tim tidak ada di daftar resmi" muncul; Periksa Dulu batal; mobile 375px OK; console bersih; eslint bersih
+
+Stage Summary:
+- Alur aman C1 vs C2: (1) klik chip seri → data tersimpan per seri (sudah ada), (2) roster tim resmi per seri → AI dikunci ke ejaan resmi + tim di luar daftar ditandai merah + dialog konfirmasi sebelum simpan
+- Roster opsional: tanpa roster sistem tetap jalan seperti sebelumnya; dengan roster, salah pilih chip saat upload akan langsung kelihatan (semua tim merah)
+- File baru: src/lib/roster.ts, src/app/api/tournaments/[id]/teams/route.ts, scripts/test_roster.ts, scripts/test_parse_roster.py

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import ZAI from 'z-ai-web-dev-sdk'
 import { getAdminSession } from '@/lib/auth'
+import { matchRoster } from '@/lib/roster'
 
 export const maxDuration = 120
 
@@ -15,10 +16,19 @@ ATURAN EKSTRAKSI:
 6. Jika nama tim tidak terbaca sama sekali, gunakan tulisan "TIM ?" sebagai nama.
 7. JANGAN menghitung placement point / kill point / total point — sistem akan menghitungnya otomatis. Kamu HANYA mengekstrak rank, nama tim, dan kill.
 
+ATURAN DAFTAR TIM RESMI (hanya jika daftar diberikan di bawah):
+8. Jika user memberikan DAFTAR TIM RESMI, maka nama tim yang terbaca di screenshot WAJIB dicocokkan ke daftar tersebut: jika sama atau mirip (beda huruf besar/kecil, spasi, tanda baca, atau typo ringan), gunakan EJAAN PERSIS seperti yang tertera di daftar.
+9. Jika ada baris di screenshot yang jelas BUKAN bagian dari daftar tim resmi, tetap ekstrak apa adanya — sistem akan menandainya untuk diperiksa admin.
+
 FORMAT OUTPUT (WAJIB):
 Kembalikan HANYA objek JSON murni tanpa teks pengantar, tanpa markdown, tanpa code block. Struktur:
 {"results": [{"rank": 1, "team_name": "Nama Tim", "kills": 15}]}
 Urutkan "results" berdasarkan rank dari kecil ke besar.`
+
+function buildRosterPrompt(roster: string[]): string {
+  const list = roster.map((n, i) => `${i + 1}. ${n}`).join('\n')
+  return `\n\nDAFTAR TIM RESMI untuk match ini (wajib dipakai sebagai ejaan baku):\n${list}`
+}
 
 interface ParsedTeam {
   rank: number
@@ -60,6 +70,9 @@ export async function POST(request: NextRequest) {
   try {
     const body = await request.json()
     const images: string[] = Array.isArray(body?.images) ? body.images : []
+    const roster: string[] = Array.isArray(body?.roster)
+      ? body.roster.map((n: unknown) => String(n ?? '').trim()).filter(Boolean).slice(0, 50)
+      : []
 
     if (images.length === 0) {
       return NextResponse.json(
@@ -85,16 +98,19 @@ export async function POST(request: NextRequest) {
 
     const zai = await ZAI.create()
 
+    const introText =
+      (images.length === 2
+        ? 'Berikut 2 screenshot papan skor untuk 1 match Free Fire (gambar 1 lalu gambar 2). Gabungkan keduanya menjadi 1 daftar lengkap tim sesuai aturan, lalu kembalikan JSON murni.'
+        : 'Berikut screenshot papan skor match Free Fire. Ekstrak semua tim sesuai aturan, lalu kembalikan JSON murni.') +
+      (roster.length > 0 ? buildRosterPrompt(roster) : '')
+
     const content: Array<
       | { type: 'text'; text: string }
       | { type: 'image_url'; image_url: { url: string } }
     > = [
       {
         type: 'text',
-        text:
-          images.length === 2
-            ? 'Berikut 2 screenshot papan skor untuk 1 match Free Fire (gambar 1 lalu gambar 2). Gabungkan keduanya menjadi 1 daftar lengkap tim sesuai aturan, lalu kembalikan JSON murni.'
-            : 'Berikut screenshot papan skor match Free Fire. Ekstrak semua tim sesuai aturan, lalu kembalikan JSON murni.',
+        text: introText,
       },
       ...images.map((url) => ({
         type: 'image_url' as const,
@@ -143,7 +159,24 @@ export async function POST(request: NextRequest) {
       return true
     })
 
-    return NextResponse.json({ results: deduped, raw: messageContent })
+    // Lapisan validasi kedua (server-side): cocokkan ke roster resmi seri.
+    // 'ok' = tim terdaftar (ejaan dikoreksi ke ejaan resmi bila perlu),
+    // 'similar' = mirip tapi perlu konfirmasi admin, 'unknown' = tidak ada di daftar.
+    const validated = roster.length > 0
+      ? deduped.map((t) => {
+          const m = matchRoster(t.teamName, roster)
+          return {
+            ...t,
+            teamName: m.status === 'ok' && m.officialName ? m.officialName : t.teamName,
+            rosterStatus: m.status,
+            rosterName: m.officialName ?? null,
+          }
+        })
+      : deduped.map((t) => ({ ...t, rosterStatus: 'none' as const, rosterName: null }))
+
+    const unknownCount = validated.filter((t) => t.rosterStatus === 'unknown').length
+
+    return NextResponse.json({ results: validated, unknownCount, raw: messageContent })
   } catch (error) {
     console.error('Parse error:', error)
     return NextResponse.json(

@@ -12,6 +12,18 @@ model Tournament {
   name      String   @unique
   createdAt DateTime @default(now())
   matches   Match[]
+  teams     Team[]
+}
+
+// Roster tim resmi per seri — dipakai untuk memvalidasi hasil AI
+// agar tim dari seri lain (mis. C2) tidak ikut terhitung di C1
+model Team {
+  id           String     @id @default(cuid())
+  tournamentId String
+  tournament   Tournament @relation(fields: [tournamentId], references: [id], onDelete: Cascade)
+  name         String
+
+  @@unique([tournamentId, name])
 }
 
 model Match {
