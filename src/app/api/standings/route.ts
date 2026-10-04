@@ -33,7 +33,8 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({
       standings,
       totalMatches: matches.length,
-      updatedAt: new Date().toISOString(),
+      // Waktu data terakhir berubah = createdAt match terbaru (null jika kosong)
+      updatedAt: matches.length > 0 ? matches[matches.length - 1].createdAt.toISOString() : null,
     })
   } catch (error) {
     console.error('GET /api/standings error:', error)

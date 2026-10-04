@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import ZAI from 'z-ai-web-dev-sdk'
-import { getAdminSession } from '@/lib/auth'
+import { getActor } from '@/lib/access'
 import { matchRoster } from '@/lib/roster'
 
 export const maxDuration = 120
@@ -58,11 +58,11 @@ function extractJson(text: string): ParsedTeam[] | null {
 }
 
 export async function POST(request: NextRequest) {
-  // Hanya admin yang boleh memanggil AI parser
-  const session = await getAdminSession()
-  if (!session) {
+  // Admin login ATAU panitia dengan kode akses boleh memanggil AI parser
+  const actor = await getActor(request)
+  if (!actor) {
     return NextResponse.json(
-      { error: 'Akses ditolak. Silakan login sebagai admin.' },
+      { error: 'Akses ditolak. Silakan login sebagai admin atau masukkan kode akses panitia.' },
       { status: 401 }
     )
   }

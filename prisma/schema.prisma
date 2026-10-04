@@ -52,5 +52,32 @@ model TeamResult {
 model Setting {
   id             String @id @default("main")
   tournamentName String @default("TURNAMEN FREE FIRE")
+  // Kode akses untuk halaman input panitia (/scorer) — hanya admin yang bisa melihat/mengganti
+  scorerCode     String @default("BOOYAH26")
   updatedAt      DateTime @updatedAt
+}
+
+// Riwayat versi match: siapa mengubah apa, kapan (untuk protes tim)
+model MatchLog {
+  id           String   @id @default(cuid())
+  tournamentId String
+  matchNumber  Int
+  action       String // CREATE | UPDATE | DELETE
+  actor        String // "admin:email" atau "panitia"
+  before       String? // JSON snapshot hasil sebelum perubahan
+  after        String? // JSON snapshot hasil sesudah perubahan
+  createdAt    DateTime @default(now())
+
+  @@index([tournamentId, matchNumber])
+}
+
+// Alias nama tim per seri: "EVOS" -> "EVOS Legends"
+// supaya akumulasi poin tidak terpecah karena beda ejaan di screenshot
+model TeamAlias {
+  id           String @id @default(cuid())
+  tournamentId String
+  alias        String
+  officialName String
+
+  @@unique([tournamentId, alias])
 }

@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -28,10 +28,14 @@ import { Separator } from '@/components/ui/separator'
 import { useToast } from '@/hooks/use-toast'
 import {
   AlertTriangle,
+  ArrowLeftRight,
   Calculator,
   Camera,
   Check,
+  Copy,
+  FileDown,
   ImagePlus,
+  KeyRound,
   Layers,
   Pencil,
   Plus,
@@ -50,6 +54,16 @@ interface DraftRow {
   rank: string
   teamName: string
   kills: string
+}
+
+export interface MatchLogEntry {
+  id: string
+  matchNumber: number
+  action: string
+  actor: string
+  before: string | null
+  after: string | null
+  createdAt: string
 }
 
 interface AdminPanelProps {
@@ -92,6 +106,18 @@ export function AdminPanel({
   const [rosterLoading, setRosterLoading] = useState(false)
   const [savingRoster, setSavingRoster] = useState(false)
   const [confirmSaveOpen, setConfirmSaveOpen] = useState(false)
+
+  // Alias nama tim
+  const [aliasDraft, setAliasDraft] = useState('')
+  const [aliasCount, setAliasCount] = useState(0)
+  const [savingAlias, setSavingAlias] = useState(false)
+
+  // Kode akses panitia (/scorer)
+  const [scorerCodeDraft, setScorerCodeDraft] = useState('')
+  const [savingCode, setSavingCode] = useState(false)
+
+  // Riwayat versi match
+  const [logs, setLogs] = useState<MatchLogEntry[]>([])
 
   // Kelola turnamen
   const [baseName, setBaseName] = useState('')
@@ -139,6 +165,48 @@ export function AdminPanel({
     .filter((r) => flagFor(r.teamName)?.status === 'unknown')
     .map((r) => r.teamName.trim())
   const unknownCount = unknownTeams.length
+
+  // ---------------- Muat alias & riwayat versi ----------------
+  const refreshLogs = useCallback((tid: string) => {
+    if (!tid) return
+    fetch(`/api/logs?tournamentId=${encodeURIComponent(tid)}`)
+      .then((r) => (r.ok ? r.json() : { logs: [] }))
+      .then((data) => setLogs(data?.logs ?? []))
+      .catch(() => {})
+  }, [])
+
+  useEffect(() => {
+    if (!tournamentId) {
+      setAliasDraft('')
+      setAliasCount(0)
+      setLogs([])
+      return
+    }
+    let cancelled = false
+    fetch(`/api/tournaments/${tournamentId}/aliases`)
+      .then((r) => (r.ok ? r.json() : { aliases: [] }))
+      .then((data) => {
+        if (cancelled) return
+        const list: Array<{ alias: string; officialName: string }> = data?.aliases ?? []
+        setAliasCount(list.length)
+        setAliasDraft(list.map((a) => `${a.alias} = ${a.officialName}`).join('\n'))
+      })
+      .catch(() => {})
+    refreshLogs(tournamentId)
+    return () => {
+      cancelled = true
+    }
+  }, [tournamentId, matches.length, refreshLogs])
+
+  // Muat kode akses panitia (hanya dikirim server ke admin)
+  useEffect(() => {
+    fetch('/api/settings')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (data?.scorerCode) setScorerCodeDraft(data.scorerCode)
+      })
+      .catch(() => {})
+  }, [])
 
   // ---------------- Image handling ----------------
   const readImage = (file: File): Promise<string> =>
@@ -328,6 +396,7 @@ export function AdminPanel({
       })
       resetDraft()
       setMatchNumber(String(num + 1))
+      refreshLogs(tournamentId)
       await onDataChanged()
     } catch (e) {
       toast({
@@ -353,6 +422,7 @@ export function AdminPanel({
         title: `Match ${num} dihapus`,
         description: 'Klasemen dihitung ulang otomatis.',
       })
+      refreshLogs(tournamentId)
       await onDataChanged()
     } catch (e) {
       toast({
@@ -528,6 +598,129 @@ export function AdminPanel({
       setSavingRoster(false)
     }
   }
+
+  // ---------------- Alias nama tim ----------------
+  const saveAlias = async () => {
+    if (!tournamentId) {
+      toast({ title: 'Pilih seri dulu', variant: 'destructive' })
+      return
+    }
+    const aliases: Array<{ alias: string; officialName: string }> = []
+    for (const line of aliasDraft.split('\n')) {
+      const t = line.trim()
+      if (!t) continue
+      const sepIdx = t.search(/=|:/)
+      if (sepIdx === -1) {
+        toast({
+          title: 'Format alias salah',
+          description: `Baris "${t}" tidak memakai tanda =. Contoh benar: EVOS = EVOS Legends`,
+          variant: 'destructive',
+        })
+        return
+      }
+      const alias = t.slice(0, sepIdx).trim()
+      const officialName = t.slice(sepIdx + 1).trim()
+      if (!alias || !officialName) {
+        toast({
+          title: 'Format alias salah',
+          description: `Baris "${t}" tidak lengkap. Contoh benar: EVOS = EVOS Legends`,
+          variant: 'destructive',
+        })
+        return
+      }
+      aliases.push({ alias, officialName })
+    }
+    setSavingAlias(true)
+    try {
+      const res = await fetch(`/api/tournaments/${tournamentId}/aliases`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ aliases }),
+      })
+      const data = await res.json()
+      if (!res.ok) throw new Error(data?.error || 'Gagal menyimpan alias.')
+      const list: Array<{ alias: string; officialName: string }> = data?.aliases ?? []
+      setAliasCount(list.length)
+      setAliasDraft(list.map((a) => `${a.alias} = ${a.officialName}`).join('\n'))
+      toast({
+        title: 'Alias tersimpan',
+        description: `${list.length} alias aktif — dipakai otomatis saat menyimpan match di seri ini.`,
+      })
+    } catch (e) {
+      toast({
+        title: 'Gagal menyimpan alias',
+        description: e instanceof Error ? e.message : 'Terjadi kesalahan.',
+        variant: 'destructive',
+      })
+    } finally {
+      setSavingAlias(false)
+    }
+  }
+
+  // ---------------- Kode akses panitia ----------------
+  const saveScorerCode = async () => {
+    const code = scorerCodeDraft.trim()
+    if (code.length < 4) {
+      toast({
+        title: 'Kode terlalu pendek',
+        description: 'Minimal 4 karakter.',
+        variant: 'destructive',
+      })
+      return
+    }
+    setSavingCode(true)
+    try {
+      const res = await fetch('/api/settings', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ scorerCode: code }),
+      })
+      const data = await res.json()
+      if (!res.ok) throw new Error(data?.error || 'Gagal menyimpan kode.')
+      setScorerCodeDraft(data.scorerCode)
+      toast({
+        title: 'Kode akses panitia diperbarui',
+        description: 'Bagikan kode baru ke panitia yang memakai halaman /scorer.',
+      })
+    } catch (e) {
+      toast({
+        title: 'Gagal menyimpan kode',
+        description: e instanceof Error ? e.message : 'Terjadi kesalahan.',
+        variant: 'destructive',
+      })
+    } finally {
+      setSavingCode(false)
+    }
+  }
+
+  const copyScorerLink = async () => {
+    try {
+      await navigator.clipboard.writeText(`${window.location.origin}/scorer`)
+      toast({ title: 'Tautan /scorer disalin', description: 'Tempel di grup panitia.' })
+    } catch {
+      toast({ title: 'Gagal menyalin', variant: 'destructive' })
+    }
+  }
+
+  // ---------------- Edit match tersimpan ----------------
+  const editMatch = (m: MatchWithResults) => {
+    setMatchNumber(String(m.matchNumber))
+    setRows(
+      m.results.map((r) => ({
+        rank: String(r.rank),
+        teamName: r.teamName,
+        kills: String(r.kills),
+      }))
+    )
+    window.scrollTo({ top: 0, behavior: 'smooth' })
+    toast({
+      title: `Match ${m.matchNumber} dimuat untuk diedit`,
+      description: 'Ubah nama tim/kill langsung di tabel review lalu simpan — riwayat versi otomatis tercatat.',
+    })
+  }
+
+  const matchLogs = (matchNumber: number) =>
+    logs.filter((l) => l.matchNumber === matchNumber)
 
   const existingNumbers = matches.map((m) => m.matchNumber)
 
@@ -1094,6 +1287,116 @@ export function AdminPanel({
           </CardContent>
         </Card>
 
+        {/* Alias nama tim */}
+        <Card className="glass rounded-2xl border-white/10">
+          <CardHeader className="pb-3">
+            <CardTitle className="flex items-center gap-2 text-base">
+              <ArrowLeftRight className="h-5 w-5 text-amber-300" />
+              Alias Nama Tim
+              <Badge variant="secondary" className="border border-amber-300/25 bg-amber-400/10 text-amber-200">
+                {aliasCount}
+              </Badge>
+            </CardTitle>
+            <CardDescription className="text-zinc-400">
+              Petakan nama singkat ke nama resmi per seri. Contoh:{' '}
+              <span className="text-amber-200">EVOS = EVOS Legends</span> — saat match
+              disimpan, nama di screenshot otomatis diganti nama resmi supaya akumulasi
+              poin tidak terpecah.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-2">
+            <Textarea
+              value={aliasDraft}
+              onChange={(e) => setAliasDraft(e.target.value)}
+              placeholder={'EVOS = EVOS Legends\nRRQ = RRQ Kazu\nBTR = BTR Alter Ego'}
+              rows={4}
+              className="border-white/10 bg-black/40 font-mono text-sm text-zinc-100 placeholder:text-zinc-600 focus-visible:ring-amber-300/40"
+              aria-label="Alias nama tim"
+            />
+            <Button
+              onClick={saveAlias}
+              disabled={savingAlias || !tournamentId}
+              size="sm"
+              className="btn-gold w-full rounded-full border-0 font-black"
+            >
+              {savingAlias ? (
+                <>
+                  <RefreshCcw className="mr-2 h-4 w-4 animate-spin" />
+                  Menyimpan...
+                </>
+              ) : (
+                <>
+                  <Check className="mr-2 h-4 w-4" />
+                  Simpan Alias
+                </>
+              )}
+            </Button>
+          </CardContent>
+        </Card>
+
+        {/* Alat panitia & data */}
+        <Card className="glass rounded-2xl border-white/10">
+          <CardHeader className="pb-3">
+            <CardTitle className="flex items-center gap-2 text-base">
+              <KeyRound className="h-5 w-5 text-amber-300" />
+              Panitia & Data
+            </CardTitle>
+            <CardDescription className="text-zinc-400">
+              Halaman rahasia <span className="text-amber-200">/scorer</span> untuk
+              panitia input skor tanpa login admin — tidak tampil di menu publik dan
+              hanya bisa dibuka pakai kode.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            <div className="flex gap-2">
+              <Input
+                value={scorerCodeDraft}
+                onChange={(e) => setScorerCodeDraft(e.target.value)}
+                placeholder="Kode akses panitia"
+                aria-label="Kode akses panitia"
+                className="border-white/10 bg-black/40 font-mono text-sm text-zinc-100 placeholder:text-zinc-600 focus-visible:ring-amber-300/40"
+              />
+              <Button
+                onClick={saveScorerCode}
+                disabled={savingCode}
+                size="sm"
+                className="btn-gold shrink-0 rounded-full border-0 font-black"
+              >
+                {savingCode ? '...' : 'Simpan'}
+              </Button>
+            </div>
+            <div className="flex gap-2">
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={copyScorerLink}
+                className="flex-1 rounded-full border-white/15 bg-white/[0.03] text-zinc-200 hover:bg-white/10 hover:text-white"
+              >
+                <Copy className="mr-1.5 h-3.5 w-3.5" />
+                Salin Tautan /scorer
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                asChild
+                className="flex-1 rounded-full border-white/15 bg-white/[0.03] text-zinc-200 hover:bg-white/10 hover:text-white"
+              >
+                <a
+                  href={`/api/backup?tournamentId=${encodeURIComponent(tournamentId)}`}
+                  download
+                >
+                  <FileDown className="mr-1.5 h-3.5 w-3.5" />
+                  Backup JSON
+                </a>
+              </Button>
+            </div>
+            <p className="text-xs leading-relaxed text-zinc-500">
+              Backup JSON berisi seluruh match, roster, alias, dan riwayat versi seri
+              aktif — simpan sebagai arsip atau untuk pemindahan data.
+            </p>
+          </CardContent>
+        </Card>
+
         {/* Match tersimpan */}
         <Card className="glass rounded-2xl border-white/10">
           <CardHeader className="pb-3">
@@ -1109,57 +1412,120 @@ export function AdminPanel({
               </p>
             ) : (
               <div className="space-y-2">
-                {matches.map((m) => (
-                  <div
-                    key={m.id}
-                    className="flex items-center justify-between rounded-lg border border-white/10 bg-black/30 px-3 py-2"
-                  >
-                    <div>
-                      <p className="text-sm font-bold text-zinc-100">
-                        Match {m.matchNumber}
-                      </p>
-                      <p className="text-xs text-zinc-500">
-                        {m.results.length} tim ·{' '}
-                        {m.results.reduce((acc, r) => acc + r.kills, 0)} kill
-                      </p>
-                    </div>
-                    <AlertDialog>
-                      <AlertDialogTrigger asChild>
-                        <Button
-                          variant="ghost"
-                          size="icon"
-                          className="h-8 w-8 text-zinc-500 hover:bg-red-950 hover:text-red-400"
-                          aria-label={`Hapus match ${m.matchNumber}`}
-                        >
-                          <Trash2 className="h-4 w-4" />
-                        </Button>
-                      </AlertDialogTrigger>
-                      <AlertDialogContent className="border-white/10 bg-[#0d0f16] backdrop-blur-xl">
-                        <AlertDialogHeader>
-                          <AlertDialogTitle>
-                            Hapus Match {m.matchNumber}?
-                          </AlertDialogTitle>
-                          <AlertDialogDescription>
-                            Seluruh hasil match ini akan dihapus dan klasemen akan
-                            dihitung ulang tanpa match ini. Tindakan ini tidak bisa
-                            dibatalkan.
-                          </AlertDialogDescription>
-                        </AlertDialogHeader>
-                        <AlertDialogFooter>
-                          <AlertDialogCancel className="border-white/15 bg-transparent text-zinc-300 hover:bg-white/10 hover:text-white">
-                            Batal
-                          </AlertDialogCancel>
-                          <AlertDialogAction
-                            className="bg-red-600 text-white hover:bg-red-500"
-                            onClick={() => deleteMatch(m.matchNumber)}
+                {matches.map((m) => {
+                  const mLogs = matchLogs(m.matchNumber)
+                  return (
+                    <div
+                      key={m.id}
+                      className="rounded-lg border border-white/10 bg-black/30 px-3 py-2"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="text-sm font-bold text-zinc-100">
+                            Match {m.matchNumber}
+                          </p>
+                          <p className="text-xs text-zinc-500">
+                            {m.results.length} tim ·{' '}
+                            {m.results.reduce((acc, r) => acc + r.kills, 0)} kill
+                          </p>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-1">
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            className="h-8 w-8 text-zinc-400 hover:bg-amber-400/10 hover:text-amber-200"
+                            onClick={() => editMatch(m)}
+                            aria-label={`Edit match ${m.matchNumber}`}
+                            title="Edit hasil match ini"
                           >
-                            Ya, Hapus
-                          </AlertDialogAction>
-                        </AlertDialogFooter>
-                      </AlertDialogContent>
-                    </AlertDialog>
-                  </div>
-                ))}
+                            <Pencil className="h-4 w-4" />
+                          </Button>
+                          <AlertDialog>
+                            <AlertDialogTrigger asChild>
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                className="h-8 w-8 text-zinc-500 hover:bg-red-950 hover:text-red-400"
+                                aria-label={`Hapus match ${m.matchNumber}`}
+                              >
+                                <Trash2 className="h-4 w-4" />
+                              </Button>
+                            </AlertDialogTrigger>
+                            <AlertDialogContent className="border-white/10 bg-[#0d0f16] backdrop-blur-xl">
+                              <AlertDialogHeader>
+                                <AlertDialogTitle>
+                                  Hapus Match {m.matchNumber}?
+                                </AlertDialogTitle>
+                                <AlertDialogDescription>
+                                  Seluruh hasil match ini akan dihapus dan klasemen akan
+                                  dihitung ulang tanpa match ini. Tindakan ini tidak bisa
+                                  dibatalkan.
+                                </AlertDialogDescription>
+                              </AlertDialogHeader>
+                              <AlertDialogFooter>
+                                <AlertDialogCancel className="border-white/15 bg-transparent text-zinc-300 hover:bg-white/10 hover:text-white">
+                                  Batal
+                                </AlertDialogCancel>
+                                <AlertDialogAction
+                                  className="bg-red-600 text-white hover:bg-red-500"
+                                  onClick={() => deleteMatch(m.matchNumber)}
+                                >
+                                  Ya, Hapus
+                                </AlertDialogAction>
+                              </AlertDialogFooter>
+                            </AlertDialogContent>
+                          </AlertDialog>
+                        </div>
+                      </div>
+
+                      {/* Riwayat versi match (siapa ubah apa, kapan) */}
+                      {mLogs.length > 0 && (
+                        <details className="mt-1.5 border-t border-white/5 pt-1.5">
+                          <summary className="cursor-pointer list-none text-[11px] font-bold text-zinc-500 transition-colors hover:text-amber-200 [&::-webkit-details-marker]:hidden">
+                            Riwayat versi ({mLogs.length})
+                          </summary>
+                          <ul className="lux-scroll mt-1.5 max-h-40 space-y-1.5 overflow-y-auto pr-1">
+                            {mLogs.map((l) => (
+                              <li
+                                key={l.id}
+                                className="rounded-md border border-white/8 bg-black/20 px-2 py-1.5 text-[11px] leading-relaxed"
+                              >
+                                <span
+                                  className={`font-black ${
+                                    l.action === 'DELETE'
+                                      ? 'text-red-400'
+                                      : l.action === 'UPDATE'
+                                        ? 'text-amber-300'
+                                        : 'text-emerald-400'
+                                  }`}
+                                >
+                                  {l.action === 'CREATE'
+                                    ? 'DIBUAT'
+                                    : l.action === 'UPDATE'
+                                      ? 'DIUBAH'
+                                      : 'DIHAPUS'}
+                                </span>{' '}
+                                <span className="text-zinc-400">{l.actor}</span>
+                                {' · '}
+                                <span className="text-zinc-500">
+                                  {new Date(l.createdAt).toLocaleString('id-ID', {
+                                    day: '2-digit',
+                                    month: 'short',
+                                    hour: '2-digit',
+                                    minute: '2-digit',
+                                  })}
+                                </span>
+                                <p className="mt-0.5 break-words text-zinc-400">
+                                  {logDiffSummary(l)}
+                                </p>
+                              </li>
+                            ))}
+                          </ul>
+                        </details>
+                      )}
+                    </div>
+                  )
+                })}
               </div>
             )}
             <Separator className="my-4 bg-white/10" />
@@ -1174,6 +1540,47 @@ export function AdminPanel({
       </div>
     </div>
   )
+}
+
+// ---------------- Ringkasan perubahan antar versi ----------------
+type SnapshotRow = { rank: number; teamName: string; kills: number }
+
+function parseSnap(s: string | null): SnapshotRow[] | null {
+  if (!s) return null
+  try {
+    const arr = JSON.parse(s)
+    return Array.isArray(arr) ? arr : null
+  } catch {
+    return null
+  }
+}
+
+function logDiffSummary(log: MatchLogEntry): string {
+  const before = parseSnap(log.before)
+  const after = parseSnap(log.after)
+  if (log.action === 'CREATE') return `Match dibuat — ${after?.length ?? 0} tim tersimpan.`
+  if (log.action === 'DELETE') return `Match dihapus — ${before?.length ?? 0} tim (snapshot tercatat).`
+  if (!before || !after) return 'Data diperbarui.'
+
+  const key = (n: string) => n.trim().toLowerCase()
+  const bMap = new Map(before.map((r) => [key(r.teamName), r]))
+  const parts: string[] = []
+
+  for (const a of after) {
+    const b = bMap.get(key(a.teamName))
+    if (!b) {
+      parts.push(`+ ${a.teamName} (R${a.rank}, ${a.kills}K)`)
+      continue
+    }
+    const changes: string[] = []
+    if (b.kills !== a.kills) changes.push(`K ${b.kills}\u2192${a.kills}`)
+    if (b.rank !== a.rank) changes.push(`R ${b.rank}\u2192${a.rank}`)
+    if (changes.length) parts.push(`${a.teamName}: ${changes.join(', ')}`)
+    bMap.delete(key(a.teamName))
+  }
+  for (const [, b] of bMap) parts.push(`- ${b.teamName} dihapus`)
+
+  return parts.length > 0 ? parts.join(' · ') : 'Disimpan ulang tanpa perubahan data.'
 }
 
 // ---------------- Slot upload gambar ----------------

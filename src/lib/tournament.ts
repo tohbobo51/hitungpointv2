@@ -131,3 +131,32 @@ export function computeStandings(matches: MatchWithResults[]): StandingRow[] {
 
   return rows.map((row, i) => ({ position: i + 1, ...row }))
 }
+
+export interface TrendInfo {
+  /** Selisih posisi vs sebelum match terakhir; + = naik, - = turun, null = tim baru */
+  delta: number | null
+}
+
+/**
+ * Tren posisi per tim: bandingkan klasemen saat ini dengan klasemen
+ * sebelum match terakhir diterbitkan (untuk kolom trend ▲▼).
+ * Butuh minimal 2 match; selain itu kembalikan map kosong.
+ */
+export function computeTrend(
+  current: StandingRow[],
+  matches: MatchWithResults[]
+): Map<string, TrendInfo> {
+  const result = new Map<string, TrendInfo>()
+  if (matches.length < 2 || current.length === 0) return result
+
+  const prev = computeStandings(matches.slice(0, matches.length - 1))
+  const prevPos = new Map(prev.map((r) => [r.teamName.toLowerCase(), r.position]))
+
+  for (const row of current) {
+    const before = prevPos.get(row.teamName.toLowerCase())
+    result.set(row.teamName.toLowerCase(), {
+      delta: before === undefined ? null : before - row.position,
+    })
+  }
+  return result
+}

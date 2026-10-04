@@ -1,5 +1,6 @@
 'use client'
 
+import { useEffect, useRef, useState } from 'react'
 import {
   Table,
   TableBody,
@@ -8,8 +9,8 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table'
-import { Crown, Trophy } from 'lucide-react'
-import type { StandingRow } from '@/lib/tournament'
+import { Crown, Minus, TrendingDown, TrendingUp, Trophy } from 'lucide-react'
+import type { StandingRow, TrendInfo } from '@/lib/tournament'
 import { cn } from '@/lib/utils'
 
 const POS_BADGE = [
@@ -18,14 +19,47 @@ const POS_BADGE = [
   'bg-gradient-to-b from-orange-400 via-orange-600 to-orange-800 text-orange-50',
 ] as const
 
+type FlashDir = 'up' | 'down'
+
 export function StandingsTable({
   standings,
   maxRows,
+  trend,
 }: {
   standings: StandingRow[]
   maxRows?: number
+  trend?: Map<string, TrendInfo>
 }) {
   const rows = maxRows ? standings.slice(0, maxRows) : standings
+
+  // ---- Animasi kilat saat posisi berubah (live feel) ----
+  const prevPosRef = useRef<Map<string, number> | null>(null)
+  const [flash, setFlash] = useState<Map<string, FlashDir>>(new Map())
+
+  useEffect(() => {
+    const prev = prevPosRef.current
+    prevPosRef.current = new Map(
+      standings.map((r) => [r.teamName.toLowerCase(), r.position])
+    )
+    if (!prev || prev.size === 0) return // skip load pertama
+
+    const next = new Map<string, FlashDir>()
+    for (const r of standings) {
+      const key = r.teamName.toLowerCase()
+      const before = prev.get(key)
+      if (before === undefined) continue
+      if (r.position < before) next.set(key, 'up')
+      else if (r.position > before) next.set(key, 'down')
+    }
+    if (next.size === 0) return
+    // setState lewat callback agar tidak sinkron di body effect (react-hooks rules)
+    const t1 = setTimeout(() => setFlash(next), 0)
+    const t2 = setTimeout(() => setFlash(new Map()), 2600)
+    return () => {
+      clearTimeout(t1)
+      clearTimeout(t2)
+    }
+  }, [standings])
 
   if (rows.length === 0) {
     return (
@@ -58,53 +92,99 @@ export function StandingsTable({
             <TableHead className="w-16 text-center text-[11px] font-black uppercase tracking-[0.18em] text-amber-300">
               TP
             </TableHead>
+            <TableHead className="w-16 text-center text-[11px] font-black uppercase tracking-[0.18em] text-zinc-400">
+              Trend
+            </TableHead>
           </TableRow>
         </TableHeader>
         <TableBody>
-          {rows.map((row) => (
-            <TableRow
-              key={row.teamName}
-              className={cn(
-                'border-white/5 transition-colors hover:bg-white/[0.04]',
-                row.position <= 3 && 'bg-amber-400/[0.05]',
-                row.position <= 3 ? 'font-semibold' : ''
-              )}
-            >
-              <TableCell className="text-center">
-                <span
-                  className={cn(
-                    'inline-flex h-7 w-7 items-center justify-center rounded-full text-xs font-black',
-                    row.position <= 3
-                      ? POS_BADGE[row.position - 1]
-                      : 'border border-white/10 bg-white/[0.06] text-zinc-300'
-                  )}
-                >
-                  {row.position === 1 ? (
-                    <Crown className="h-3.5 w-3.5" />
-                  ) : (
-                    row.position
-                  )}
-                </span>
-              </TableCell>
-              <TableCell
-                className="max-w-[180px] truncate text-sm text-zinc-100"
-                title={row.teamName}
+          {rows.map((row) => {
+            const key = row.teamName.toLowerCase()
+            const dir = flash.get(key)
+            const t = trend?.get(key)
+            return (
+              <TableRow
+                key={row.teamName}
+                className={cn(
+                  'border-white/5 transition-colors hover:bg-white/[0.04]',
+                  row.position <= 3 && 'bg-amber-400/[0.05]',
+                  row.position <= 3 ? 'font-semibold' : '',
+                  dir === 'up' && 'row-flash-up',
+                  dir === 'down' && 'row-flash-down'
+                )}
               >
-                {row.teamName}
-              </TableCell>
-              <TableCell className="text-center text-sm tabular-nums text-zinc-400">
-                {row.matchesPlayed}
-              </TableCell>
-              <TableCell className="text-center text-sm tabular-nums text-zinc-300">
-                {row.kills}
-              </TableCell>
-              <TableCell className="text-center text-sm font-black tabular-nums text-amber-300 [text-shadow:0_0_12px_rgba(240,199,94,0.35)]">
-                {row.totalPoints}
-              </TableCell>
-            </TableRow>
-          ))}
+                <TableCell className="text-center">
+                  <span
+                    className={cn(
+                      'inline-flex h-7 w-7 items-center justify-center rounded-full text-xs font-black',
+                      row.position <= 3
+                        ? POS_BADGE[row.position - 1]
+                        : 'border border-white/10 bg-white/[0.06] text-zinc-300'
+                    )}
+                  >
+                    {row.position === 1 ? (
+                      <Crown className="h-3.5 w-3.5" />
+                    ) : (
+                      row.position
+                    )}
+                  </span>
+                </TableCell>
+                <TableCell
+                  className="max-w-[180px] truncate text-sm text-zinc-100"
+                  title={row.teamName}
+                >
+                  {row.teamName}
+                </TableCell>
+                <TableCell className="text-center text-sm tabular-nums text-zinc-400">
+                  {row.matchesPlayed}
+                </TableCell>
+                <TableCell className="text-center text-sm tabular-nums text-zinc-300">
+                  {row.kills}
+                </TableCell>
+                <TableCell className="text-center text-sm font-black tabular-nums text-amber-300 [text-shadow:0_0_12px_rgba(240,199,94,0.35)]">
+                  {row.totalPoints}
+                </TableCell>
+                <TableCell className="text-center">
+                  <TrendCell delta={t?.delta ?? null} />
+                </TableCell>
+              </TableRow>
+            )
+          })}
         </TableBody>
       </Table>
     </div>
+  )
+}
+
+function TrendCell({ delta }: { delta: number | null }) {
+  if (delta === null) {
+    return (
+      <span className="inline-flex items-center gap-0.5 text-[10px] font-black uppercase text-amber-200/80">
+        Baru
+      </span>
+    )
+  }
+  if (delta === 0) {
+    return <Minus className="mx-auto h-3.5 w-3.5 text-zinc-600" aria-label="Posisi tetap" />
+  }
+  if (delta > 0) {
+    return (
+      <span
+        className="inline-flex items-center gap-0.5 text-xs font-black text-emerald-400"
+        aria-label={`Naik ${delta} posisi`}
+      >
+        <TrendingUp className="h-3.5 w-3.5" />
+        {delta}
+      </span>
+    )
+  }
+  return (
+    <span
+      className="inline-flex items-center gap-0.5 text-xs font-black text-red-400"
+      aria-label={`Turun ${Math.abs(delta)} posisi`}
+    >
+      <TrendingDown className="h-3.5 w-3.5" />
+      {Math.abs(delta)}
+    </span>
   )
 }

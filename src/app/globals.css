@@ -242,3 +242,155 @@
 .lux-scroll::-webkit-scrollbar-thumb:hover {
   background: linear-gradient(180deg, rgba(240, 199, 94, 0.9), rgba(184, 134, 11, 0.9));
 }
+
+/* ===== Kilat perubahan posisi klasemen (feel live) ===== */
+@keyframes row-flash-up {
+  0% {
+    background-color: rgba(52, 211, 153, 0.26);
+  }
+  100% {
+    background-color: transparent;
+  }
+}
+@keyframes row-flash-down {
+  0% {
+    background-color: rgba(248, 113, 113, 0.24);
+  }
+  100% {
+    background-color: transparent;
+  }
+}
+.row-flash-up > td {
+  animation: row-flash-up 2.4s ease-out;
+}
+.row-flash-down > td {
+  animation: row-flash-down 2.4s ease-out;
+}
+
+/* ===== Latar aplikasi (dapat diganti tema) ===== */
+.bg-app {
+  background-color: #06070b;
+}
+.page-bg-overlay {
+  background: linear-gradient(
+    to bottom,
+    rgba(6, 7, 11, 0.55),
+    rgba(6, 7, 11, 0.82),
+    #06070b
+  );
+}
+.hero-ov-a {
+  background: linear-gradient(
+    to right,
+    rgba(6, 7, 11, 0.92),
+    rgba(6, 7, 11, 0.55),
+    rgba(6, 7, 11, 0.85)
+  );
+}
+.hero-ov-b {
+  background: linear-gradient(to bottom, transparent, transparent, #06070b);
+}
+
+/* ===== Mode Terang — champagne gold ===== */
+.theme-light {
+  color-scheme: light;
+}
+.theme-light .bg-app {
+  background-color: #efeae0;
+}
+.theme-light .text-zinc-100 {
+  color: #201b16;
+}
+.theme-light .text-zinc-200 {
+  color: #2d2620;
+}
+.theme-light .text-zinc-300 {
+  color: #443c33;
+}
+.theme-light .text-zinc-300\/90 {
+  color: #443c33;
+}
+.theme-light .text-zinc-400 {
+  color: #6d6357;
+}
+.theme-light .text-zinc-500 {
+  color: #867b6d;
+}
+.theme-light .text-amber-100 {
+  color: #7a5a10;
+}
+.theme-light .glass {
+  background: rgba(255, 255, 255, 0.62);
+  border-color: rgba(60, 45, 20, 0.14);
+}
+.theme-light .glass-deep {
+  background: rgba(255, 255, 255, 0.78);
+  border-color: rgba(60, 45, 20, 0.14);
+}
+.theme-light .bg-page-img {
+  opacity: 0.13;
+}
+.theme-light .hero-img {
+  opacity: 0.4;
+}
+.theme-light .page-bg-overlay {
+  background: linear-gradient(
+    to bottom,
+    rgba(239, 234, 224, 0.6),
+    rgba(239, 234, 224, 0.86),
+    #efeae0
+  );
+}
+.theme-light .hero-ov-a {
+  background: linear-gradient(
+    to right,
+    rgba(239, 234, 224, 0.92),
+    rgba(239, 234, 224, 0.5),
+    rgba(239, 234, 224, 0.85)
+  );
+}
+.theme-light .hero-ov-b {
+  background: linear-gradient(to bottom, transparent, transparent, #efeae0);
+}
+.theme-light .bg-black\/40 {
+  background-color: rgba(255, 255, 255, 0.72);
+}
+.theme-light .bg-black\/30 {
+  background-color: rgba(255, 255, 255, 0.62);
+}
+.theme-light .bg-black\/20 {
+  background-color: rgba(255, 255, 255, 0.55);
+}
+.theme-light .bg-black\/35 {
+  background-color: rgba(255, 255, 255, 0.66);
+}
+.theme-light .bg-\[\#0a0c12\]\/92,
+.theme-light .bg-\[\#0b0d14\] {
+  background-color: rgba(255, 255, 255, 0.94);
+}
+.theme-light .border-white\/8,
+.theme-light .border-white\/10,
+.theme-light .border-white\/12,
+.theme-light .border-white\/15 {
+  border-color: rgba(60, 45, 20, 0.16);
+}
+.theme-light .bg-white\/\[0\.03\],
+.theme-light .bg-white\/\[0\.04\],
+.theme-light .bg-white\/\[0\.06\] {
+  background-color: rgba(60, 45, 20, 0.06);
+}
+.theme-light .hover\:bg-white\/10:hover {
+  background-color: rgba(60, 45, 20, 0.1);
+}
+.theme-light .hover\:bg-white\/5:hover {
+  background-color: rgba(60, 45, 20, 0.05);
+}
+.theme-light table input {
+  background-color: rgba(255, 255, 255, 0.75);
+  border-color: rgba(60, 45, 20, 0.2);
+  color: #201b16;
+}
+.theme-light ::selection {
+  background: rgba(217, 164, 48, 0.4);
+  color: #241703;
+}

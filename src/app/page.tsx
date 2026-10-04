@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -11,7 +11,6 @@ import {
   DialogDescription,
   DialogHeader,
   DialogTitle,
-  DialogTrigger,
 } from '@/components/ui/dialog'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useToast } from '@/hooks/use-toast'
@@ -19,7 +18,9 @@ import { AdminPanel } from '@/components/tournament/admin-panel'
 import { Podium } from '@/components/tournament/podium'
 import { StandingsTable } from '@/components/tournament/standings-table'
 import { RecapPoster } from '@/components/tournament/poster'
-import type { MatchWithResults, StandingRow } from '@/lib/tournament'
+import { ThemeToggle } from '@/components/tournament/theme-toggle'
+import { exportPosterToPng } from '@/lib/poster-export'
+import { computeTrend, type MatchWithResults, type StandingRow } from '@/lib/tournament'
 import {
   ChevronDown,
   Crown,
@@ -41,7 +42,7 @@ import {
 interface StandingsResponse {
   standings: StandingRow[]
   totalMatches: number
-  updatedAt: string
+  updatedAt: string | null
 }
 
 export interface TournamentInfo {
@@ -62,7 +63,9 @@ export default function Home() {
   const [matches, setMatches] = useState<MatchWithResults[]>([])
   const [loading, setLoading] = useState(true)
   const [exporting, setExporting] = useState(false)
-  const [timeStr, setTimeStr] = useState('')
+  const [lastUpdateAt, setLastUpdateAt] = useState<string | null>(null)
+  const [posterOpen, setPosterOpen] = useState(false)
+  const [, setTick] = useState(0)
 
   // ---- Auth admin ----
   const [authChecked, setAuthChecked] = useState(false)
@@ -162,9 +165,11 @@ export default function Home() {
           const data: StandingsResponse = await standingsRes.json()
           setStandings(data.standings)
           setTotalMatches(data.totalMatches)
+          setLastUpdateAt(data.updatedAt ?? null)
         } else {
           setStandings([])
           setTotalMatches(0)
+          setLastUpdateAt(null)
         }
         if (matchesRes.ok) {
           const data = await matchesRes.json()
@@ -176,13 +181,6 @@ export default function Home() {
         // senyap: polling akan mencoba lagi
       } finally {
         setLoading(false)
-        setTimeStr(
-          new Date().toLocaleTimeString('id-ID', {
-            hour: '2-digit',
-            minute: '2-digit',
-            second: '2-digit',
-          })
-        )
       }
     },
     []
@@ -205,7 +203,7 @@ export default function Home() {
     })
   }, [refreshAuth, fetchTournaments])
 
-  // Polling live setiap 5 detik
+  // Polling live setiap 5 detik + ticker "X menit lalu" tiap 30 detik
   useEffect(() => {
     fetchData(selectedId)
     const interval = setInterval(() => {
@@ -213,7 +211,11 @@ export default function Home() {
         fetchData(selectedId)
       }
     }, 5000)
-    return () => clearInterval(interval)
+    const ticker = setInterval(() => setTick((t) => t + 1), 30000)
+    return () => {
+      clearInterval(interval)
+      clearInterval(ticker)
+    }
   }, [selectedId, fetchData])
 
   const refreshAll = useCallback(async () => {
@@ -225,32 +227,11 @@ export default function Home() {
     if (!posterRef.current) return
     setExporting(true)
     try {
-      const html2canvas = (await import('html2canvas')).default
-
-      // CATATAN: Tailwind 4 memakai warna oklch() yang tidak didukung parser
-      // html2canvas dan membuat proses menggantung. Poster 100% memakai inline
-      // style hex, jadi kita buang semua stylesheet dari klon dokumen agar aman.
-      const capture = html2canvas(posterRef.current, {
-        scale: 2,
-        backgroundColor: '#0a0b0f',
-        useCORS: true,
-        logging: false,
-        onclone: (doc) => {
-          doc
-            .querySelectorAll('style, link[rel="stylesheet"]')
-            .forEach((n) => n.remove())
-        },
-      })
-      const timeout = new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error('timeout')), 60000)
-      )
-      const canvas = await Promise.race([capture, timeout])
-      const url = canvas.toDataURL('image/png')
-      const a = document.createElement('a')
       const slug = (selected?.name ?? 'turnamen').toLowerCase().replace(/\s+/g, '-')
-      a.href = url
-      a.download = `rekap-${slug}-match-${totalMatches}.png`
-      a.click()
+      await exportPosterToPng(
+        posterRef.current,
+        `rekap-${slug}-match-${totalMatches}.png`
+      )
       toast({
         title: 'Poster rekap berhasil diunduh',
         description: 'File PNG kualitas tinggi telah disimpan.',
@@ -266,20 +247,33 @@ export default function Home() {
     }
   }
 
+  const trend = useMemo(() => computeTrend(standings, matches), [standings, matches])
+
+  const lastUpdateLabel = useMemo(() => {
+    if (!lastUpdateAt) return ''
+    const diff = Date.now() - new Date(lastUpdateAt).getTime()
+    if (diff < 60_000) return 'baru saja'
+    const m = Math.floor(diff / 60_000)
+    if (m < 60) return `${m} menit lalu`
+    const h = Math.floor(m / 60)
+    if (h < 24) return `${h} jam lalu`
+    return `${Math.floor(h / 24)} hari lalu`
+  }, [lastUpdateAt])
+
   const top3 = standings.slice(0, 3)
   const totalKills = standings.reduce((acc, r) => acc + r.kills, 0)
   const displayName = selected?.name ?? 'TURNAMEN FREE FIRE'
 
   return (
-    <div className="dark relative flex min-h-screen flex-col bg-[#06070b] text-zinc-100">
+    <div className="bg-app dark relative flex min-h-screen flex-col text-zinc-100">
       {/* ================= Background gambar full-page ================= */}
       <div aria-hidden className="pointer-events-none fixed inset-0 z-0">
         <img
           src="/bg-page.jpg"
           alt=""
-          className="h-full w-full object-cover opacity-45"
+          className="bg-page-img h-full w-full object-cover opacity-45"
         />
-        <div className="absolute inset-0 bg-gradient-to-b from-[#06070b]/55 via-[#06070b]/82 to-[#06070b]" />
+        <div className="page-bg-overlay absolute inset-0" />
         <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_top,rgba(240,199,94,0.07),transparent_55%)]" />
       </div>
 
@@ -288,10 +282,10 @@ export default function Home() {
         <img
           src="/bg-hero.jpg"
           alt=""
-          className="absolute inset-0 h-full w-full object-cover"
+          className="hero-img absolute inset-0 h-full w-full object-cover"
         />
-        <div className="absolute inset-0 bg-gradient-to-r from-[#06070b]/92 via-[#06070b]/55 to-[#06070b]/85" />
-        <div className="absolute inset-0 bg-gradient-to-b from-transparent via-transparent to-[#06070b]" />
+        <div className="hero-ov-a absolute inset-0" />
+        <div className="hero-ov-b absolute inset-0" />
 
         <div className="relative mx-auto w-full max-w-6xl px-4 pb-12 pt-10 sm:px-6 sm:pb-14 sm:pt-14">
           <div className="flex flex-wrap items-start justify-between gap-4">
@@ -310,6 +304,7 @@ export default function Home() {
             </div>
 
             <div className="flex flex-col items-end gap-3">
+              <ThemeToggle />
               <span className="glass-deep inline-flex items-center gap-2 rounded-full px-4 py-2 text-xs font-black tracking-widest text-red-300">
                 <span className="relative flex h-2.5 w-2.5">
                   <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-red-400 opacity-70" />
@@ -320,9 +315,9 @@ export default function Home() {
                   <span className="text-amber-200">· {totalMatches} MATCH</span>
                 )}
               </span>
-              {timeStr && (
+              {lastUpdateLabel && (
                 <span className="text-[11px] tracking-wider text-zinc-400">
-                  Diperbarui {timeStr}
+                  Terakhir update {lastUpdateLabel}
                 </span>
               )}
             </div>
@@ -422,51 +417,22 @@ export default function Home() {
                       title="Klasemen Lengkap"
                       noLine
                     />
-                    {/* Export poster */}
-                    <Dialog>
-                      <DialogTrigger asChild>
-                        <Button
-                          size="sm"
-                          className="btn-gold rounded-full border-0 font-black tracking-wide"
-                          disabled={standings.length === 0}
-                        >
-                          <ImageDown className="mr-1.5 h-4 w-4" />
-                          Download Gambar Rekap
-                        </Button>
-                      </DialogTrigger>
-                      <DialogContent className="max-h-[90vh] overflow-y-auto border-white/10 bg-[#0b0d13]/95 backdrop-blur-xl sm:max-w-[860px]">
-                        <DialogHeader>
-                          <DialogTitle className="text-gold font-display uppercase tracking-wide">
-                            Poster Rekap Hasil Turnamen
-                          </DialogTitle>
-                          <DialogDescription className="text-zinc-400">
-                            Pratinjau poster yang akan diunduh (PNG, kualitas 2x).
-                          </DialogDescription>
-                        </DialogHeader>
-                        <div className="overflow-x-auto rounded-xl border border-white/10">
-                          <RecapPoster
-                            ref={posterRef}
-                            tournamentName={displayName}
-                            standings={standings}
-                            totalMatches={totalMatches}
-                          />
-                        </div>
-                        <Button
-                          onClick={downloadPoster}
-                          disabled={exporting || standings.length === 0}
-                          className="btn-gold w-full rounded-full border-0 font-black tracking-wide"
-                        >
-                          <Download className="mr-2 h-4 w-4" />
-                          {exporting ? 'Membuat gambar...' : 'Download PNG'}
-                        </Button>
-                      </DialogContent>
-                    </Dialog>
-                  </div>
-                  <StandingsTable standings={standings} />
-                  <p className="mt-3 text-xs leading-relaxed text-zinc-500">
-                    R = Match dimainkan · K = Total Kill · TP = Total Poin (PP + KP).
-                    Tiebreaker: TP → Kill → Placement terbaik.
-                  </p>
+                  {/* Export poster */}
+                  <Button
+                    size="sm"
+                    className="btn-gold rounded-full border-0 font-black tracking-wide"
+                    disabled={standings.length === 0}
+                    onClick={() => setPosterOpen(true)}
+                  >
+                    <ImageDown className="mr-1.5 h-4 w-4" />
+                    Download Gambar Rekap
+                  </Button>
+                </div>
+                <StandingsTable standings={standings} trend={trend} />
+                <p className="mt-3 text-xs leading-relaxed text-zinc-500">
+                  R = Match dimainkan · K = Total Kill · TP = Total Poin (PP + KP).
+                  Tiebreaker: TP → Kill → Placement terbaik.
+                </p>
                 </section>
 
                 {/* Riwayat match */}
@@ -556,6 +522,30 @@ export default function Home() {
                     Keluar
                   </Button>
                 </div>
+
+                {/* Banner rekap otomatis: muncul begitu match ke-3 terbit */}
+                {matches.length >= 3 && standings.length > 0 && (
+                  <div className="glass-deep flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-300/40 px-5 py-4 shadow-[0_0_44px_rgba(240,199,94,0.14)]">
+                    <div className="min-w-0">
+                      <p className="flex items-center gap-2 text-sm font-black uppercase tracking-wide text-amber-200">
+                        <Trophy className="h-4 w-4" />
+                        Rekap Klasemen Siap
+                      </p>
+                      <p className="mt-0.5 text-xs text-zinc-400">
+                        {totalMatches} match sudah terbit di seri ini — download
+                        gambar rekap dan bagikan ke grup pemain.
+                      </p>
+                    </div>
+                    <Button
+                      onClick={() => setPosterOpen(true)}
+                      className="btn-gold animate-glow shrink-0 rounded-full border-0 font-black"
+                    >
+                      <ImageDown className="mr-1.5 h-4 w-4" />
+                      Download Rekap
+                    </Button>
+                  </div>
+                )}
+
                 <AdminPanel
                   matches={matches}
                   tournamentId={selectedId}
@@ -577,6 +567,36 @@ export default function Home() {
             )}
           </TabsContent>
         </Tabs>
+
+        {/* Dialog pratinjau poster — di luar Tabs agar bisa dibuka dari tab Klasemen & banner Admin */}
+        <Dialog open={posterOpen} onOpenChange={setPosterOpen}>
+          <DialogContent className="max-h-[90vh] overflow-y-auto border-white/10 bg-[#0b0d13]/95 backdrop-blur-xl sm:max-w-[860px]">
+            <DialogHeader>
+              <DialogTitle className="text-gold font-display uppercase tracking-wide">
+                Poster Rekap Hasil Turnamen
+              </DialogTitle>
+              <DialogDescription className="text-zinc-400">
+                Pratinjau poster yang akan diunduh (PNG, kualitas 2x).
+              </DialogDescription>
+            </DialogHeader>
+            <div className="overflow-x-auto rounded-xl border border-white/10">
+              <RecapPoster
+                ref={posterRef}
+                tournamentName={displayName}
+                standings={standings}
+                totalMatches={totalMatches}
+              />
+            </div>
+            <Button
+              onClick={downloadPoster}
+              disabled={exporting || standings.length === 0}
+              className="btn-gold w-full rounded-full border-0 font-black tracking-wide"
+            >
+              <Download className="mr-2 h-4 w-4" />
+              {exporting ? 'Membuat gambar...' : 'Download PNG'}
+            </Button>
+          </DialogContent>
+        </Dialog>
       </main>
 
       {/* ================= Footer (sticky bottom) ================= */}
