@@ -54,3 +54,9 @@ server.log
 /skills/
 # test screenshots
 scripts/*.png
+
+# sandbox template folders & local files
+/download/
+/examples/
+/mini-services/
+/.zscripts/
