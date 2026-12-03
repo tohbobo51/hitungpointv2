@@ -47,6 +47,7 @@ interface Block {
 interface TournamentInfo {
   id: string
   name: string
+  status: 'AKAN_DATANG' | 'BERLANGSUNG' | 'SELESAI'
   _count: { matches: number }
 }
 
@@ -159,14 +160,21 @@ export default function ScorerPage() {
   // ================= Muat data =================
   useEffect(() => {
     if (!code) return
-    fetch('/api/tournaments')
-      .then((r) => (r.ok ? r.json() : { tournaments: [] }))
-      .then((data) => {
-        const list: TournamentInfo[] = data?.tournaments ?? []
-        setTournaments(list)
-        if (list.length > 0) setSelectedId((prev) => prev || list[0].id)
-      })
-      .catch(() => {})
+    let active = true
+    const refreshSessions = () => {
+      fetch('/api/tournaments')
+        .then((r) => r.ok ? r.json() : null)
+        .then((data) => {
+          if (!active || !data) return
+          const list: TournamentInfo[] = data.tournaments ?? []
+          setTournaments(list)
+          if (list.length > 0) setSelectedId((prev) => prev || list[0].id)
+        })
+        .catch(() => {})
+    }
+    refreshSessions()
+    const interval = setInterval(refreshSessions, 5000)
+    return () => { active = false; clearInterval(interval) }
   }, [code])
 
   const refreshData = useCallback(
@@ -342,6 +350,10 @@ export default function ScorerPage() {
   const saveBlock = async (matchNumber: number): Promise<boolean> => {
     const block = blocks.find((b) => b.matchNumber === matchNumber)
     if (!block || block.rows.length === 0) return false
+    if (selected?.status === 'SELESAI') {
+      toast({ title: 'Sesi telah ditutup', description: 'Hubungi admin untuk membuka kembali sesi.', variant: 'destructive' })
+      return false
+    }
     try {
       const res = await fetch('/api/matches', {
         method: 'POST',
@@ -400,6 +412,10 @@ export default function ScorerPage() {
     }
     const fresh = await refreshData(selectedId)
     setSavingAll(false)
+    if (ok !== pending.length) {
+      toast({ title: `${ok} dari ${pending.length} match tersimpan`, description: 'Hasil yang gagal tetap tersedia untuk diperiksa.', variant: 'destructive' })
+      return
+    }
     toast({
       title: `${ok} match tersimpan`,
       description: 'Klasemen publik otomatis diperbarui.',
@@ -533,6 +549,9 @@ export default function ScorerPage() {
             })}
           </div>
 
+          {selected?.status === 'SELESAI' && (
+            <p role="status" className="mt-4 text-sm text-amber-200">Sesi telah ditutup. Hubungi admin untuk membuka kembali sebelum mengubah hasil.</p>
+          )}
           <p className="mb-3 mt-5 flex items-center gap-2 text-[11px] font-black uppercase tracking-[0.22em] text-amber-200">
             <Sparkles className="h-3.5 w-3.5" />
             2 · Cara Input
@@ -589,7 +608,7 @@ export default function ScorerPage() {
                 blocks.some((b) => b.rows.length > 0 && !savedNums.has(b.matchNumber)) && (
                   <Button
                     onClick={saveAll}
-                    disabled={savingAll}
+                    disabled={savingAll || selected?.status === 'SELESAI'}
                     className="btn-gold rounded-full border-0 font-black"
                   >
                     {savingAll ? (
@@ -617,6 +636,7 @@ export default function ScorerPage() {
               key={block.matchNumber}
               block={block}
               saved={savedNums.has(block.matchNumber)}
+              locked={selected?.status === 'SELESAI'}
               rosterOn={roster.length > 0}
               onFile={(slot, file) => handleFile(block.matchNumber, slot, file)}
               onClear={(slot) => clearImage(block.matchNumber, slot)}
@@ -767,6 +787,7 @@ function ModeCard({
 function MatchBlockCard({
   block,
   saved,
+  locked,
   rosterOn,
   onFile,
   onClear,
@@ -779,6 +800,7 @@ function MatchBlockCard({
 }: {
   block: Block
   saved: boolean
+  locked: boolean
   rosterOn: boolean
   onFile: (slot: 0 | 1, file: File | undefined) => void
   onClear: (slot: 0 | 1) => void
@@ -912,6 +934,7 @@ function MatchBlockCard({
         {block.rows.length > 0 && !saved && (
           <Button
             onClick={onSave}
+            disabled={locked}
             className="rounded-full border border-amber-300/40 bg-amber-400/10 font-black text-amber-200 hover:bg-amber-400/20"
           >
             <Save className="mr-2 h-4 w-4" />

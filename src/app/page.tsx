@@ -59,6 +59,9 @@ export interface TournamentInfo {
   id: string
   name: string
   createdAt: string
+  status: 'AKAN_DATANG' | 'BERLANGSUNG' | 'SELESAI'
+  startedAt: string | null
+  closedAt: string | null
   _count: { matches: number }
 }
 
