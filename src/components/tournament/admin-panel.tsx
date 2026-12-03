@@ -461,7 +461,7 @@ export function AdminPanel({
         description:
           skipped.length > 0
             ? `Dilewati (nama sudah ada): ${skipped.slice(0, 3).join(', ')}${skipped.length > 3 ? '…' : ''}`
-            : 'Chip seri baru sudah tampil di halaman klasemen.',
+            : 'Sesi baru sudah tampil di Daftar Sesi.',
       })
       setBaseName('')
       setManualNames('')
