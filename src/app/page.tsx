@@ -1,6 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import Link from 'next/link'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -220,6 +221,19 @@ export default function Home() {
     fetchTournaments()
   }, [refreshAuth, fetchTournaments])
 
+  useEffect(() => {
+    if (!tournamentsLoaded) return
+    const id = new URLSearchParams(window.location.search).get('sesi')
+    const requested = tournaments.find((t) => t.id === id)
+    if (requested?.status === 'SELESAI') window.location.replace(`/sesi/${encodeURIComponent(requested.id)}`)
+    else if (requested) {
+      selectTournament(requested.id)
+      const url = new URL(window.location.href)
+      url.searchParams.delete('sesi')
+      window.history.replaceState(window.history.state, '', url)
+    }
+  }, [tournamentsLoaded, tournaments, selectTournament])
+
   // Polling live setiap 5 detik + ticker "X menit lalu" tiap 30 detik
   useEffect(() => {
     fetchData(selectedId)
@@ -248,6 +262,10 @@ export default function Home() {
   }
 
   const openSeries = (id: string) => {
+    if (tournaments.find((t) => t.id === id)?.status === 'SELESAI') {
+      window.location.assign(`/sesi/${encodeURIComponent(id)}`)
+      return
+    }
     setMenuOpen(false)
     setView('klasemen')
     selectTournament(id)
@@ -412,6 +430,9 @@ export default function Home() {
               active={view === 'klasemen' && !selected}
               onClick={openList}
             />
+            <Link href="/riwayat" className="flex items-center gap-3 rounded-xl px-3 py-3 text-sm font-bold text-zinc-300 transition-colors hover:bg-white/10 hover:text-amber-200">
+              <History className="h-4 w-4" /> Riwayat Sesi
+            </Link>
             <MenuItem
               icon={<Calculator className="h-4 w-4" />}
               label="Hitung Point Saya"
@@ -455,6 +476,9 @@ export default function Home() {
               icon={<LayoutList className="h-4 w-4 text-amber-300" />}
               title="Pilih Sesi"
             />
+            <Link href="/riwayat" className="mb-5 inline-flex items-center gap-2 text-sm font-bold text-amber-200 hover:underline">
+              <History className="h-4 w-4" /> Lihat arsip sesi <ChevronRight className="h-4 w-4" />
+            </Link>
             {!tournamentsLoaded ? (
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
                 <Skeleton className="glass h-28 rounded-2xl" />

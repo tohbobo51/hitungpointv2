@@ -92,9 +92,9 @@ export function StandingsTable({
             <TableHead className="w-16 text-center text-[11px] font-black uppercase tracking-[0.18em] text-amber-300">
               TP
             </TableHead>
-            <TableHead className="w-16 text-center text-[11px] font-black uppercase tracking-[0.18em] text-zinc-400">
+            {trend && <TableHead className="w-16 text-center text-[11px] font-black uppercase tracking-[0.18em] text-zinc-400">
               Trend
-            </TableHead>
+            </TableHead>}
           </TableRow>
         </TableHeader>
         <TableBody>
@@ -144,9 +144,9 @@ export function StandingsTable({
                 <TableCell className="text-center text-sm font-black tabular-nums text-amber-300 [text-shadow:0_0_12px_rgba(240,199,94,0.35)]">
                   {row.totalPoints}
                 </TableCell>
-                <TableCell className="text-center">
+                {trend && <TableCell className="text-center">
                   <TrendCell delta={t?.delta ?? null} />
-                </TableCell>
+                </TableCell>}
               </TableRow>
             )
           })}

@@ -6,7 +6,7 @@ import { eq } from 'drizzle-orm'
 
 const status = pgEnum('SessionStatus', ['AKAN_DATANG', 'BERLANGSUNG', 'SELESAI'])
 export const tournaments = pgTable('Tournament', {
-  id: text('id').primaryKey(), name: text('name').notNull(), status: status('status').notNull(),
+  id: text('id').primaryKey(), name: text('name').notNull(), createdAt: timestamp('createdAt').notNull(), status: status('status').notNull(),
   startedAt: timestamp('startedAt'), closedAt: timestamp('closedAt'), reopenedAt: timestamp('reopenedAt'), reopenedBy: text('reopenedBy'),
 })
 export const teams = pgTable('Team', { id: text('id').primaryKey(), tournamentId: text('tournamentId').notNull(), name: text('name').notNull(), timId: text('timId') })
