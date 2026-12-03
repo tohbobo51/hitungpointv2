@@ -1,7 +1,6 @@
 'use client'
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -13,6 +12,13 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { Skeleton } from '@/components/ui/skeleton'
+import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetHeader,
+  SheetTitle,
+} from '@/components/ui/sheet'
 import { useToast } from '@/hooks/use-toast'
 import { AdminPanel } from '@/components/tournament/admin-panel'
 import { Podium } from '@/components/tournament/podium'
@@ -22,15 +28,17 @@ import { ThemeToggle } from '@/components/tournament/theme-toggle'
 import { exportPosterToPng } from '@/lib/poster-export'
 import { computeTrend, type MatchWithResults, type StandingRow } from '@/lib/tournament'
 import {
+  ArrowLeft,
   ChevronDown,
+  ChevronRight,
   Crown,
   Download,
   Flame,
   History,
   ImageDown,
-  Layers,
+  LayoutList,
   LogOut,
-  Radio,
+  Menu,
   Settings2,
   Shield,
   Swords,
@@ -66,6 +74,13 @@ export default function Home() {
   const [lastUpdateAt, setLastUpdateAt] = useState<string | null>(null)
   const [posterOpen, setPosterOpen] = useState(false)
   const [, setTick] = useState(0)
+
+  // ---- Navigasi ----
+  const [view, setView] = useState<'klasemen' | 'admin'>('klasemen')
+  const [menuOpen, setMenuOpen] = useState(false)
+  const [tournamentsLoaded, setTournamentsLoaded] = useState(false)
+  // Sesi yang sedang dipilih, untuk membuang balasan fetch dari sesi sebelumnya
+  const activeIdRef = useRef('')
 
   // ---- Auth admin ----
   const [authChecked, setAuthChecked] = useState(false)
@@ -140,17 +155,22 @@ export default function Home() {
       }
     } catch {
       // senyap
+    } finally {
+      setTournamentsLoaded(true)
     }
     return []
   }, [])
 
   const selectTournament = useCallback((id: string) => {
+    if (id === activeIdRef.current) return
+    activeIdRef.current = id
     setSelectedId(id)
-    try {
-      localStorage.setItem('ff_active_tournament', id)
-    } catch {
-      // ignore
-    }
+    // Kosongkan data lama agar klasemen sesi lain tidak sempat terlihat
+    setStandings([])
+    setMatches([])
+    setTotalMatches(0)
+    setLastUpdateAt(null)
+    setLoading(true)
   }, [])
 
   const fetchData = useCallback(
@@ -161,8 +181,10 @@ export default function Home() {
           fetch(`/api/standings?tournamentId=${encodeURIComponent(tid)}`),
           fetch(`/api/matches?tournamentId=${encodeURIComponent(tid)}`),
         ])
+        if (tid !== activeIdRef.current) return
         if (standingsRes.ok) {
           const data: StandingsResponse = await standingsRes.json()
+          if (tid !== activeIdRef.current) return
           setStandings(data.standings)
           setTotalMatches(data.totalMatches)
           setLastUpdateAt(data.updatedAt ?? null)
@@ -173,6 +195,7 @@ export default function Home() {
         }
         if (matchesRes.ok) {
           const data = await matchesRes.json()
+          if (tid !== activeIdRef.current) return
           setMatches(data.matches)
         } else {
           setMatches([])
@@ -180,27 +203,16 @@ export default function Home() {
       } catch {
         // senyap: polling akan mencoba lagi
       } finally {
-        setLoading(false)
+        if (tid === activeIdRef.current) setLoading(false)
       }
     },
     []
   )
 
-  // Load awal: auth + turnamen (pilih tersimpan / pertama)
+  // Load awal: auth + daftar sesi (belum ada yang dipilih)
   useEffect(() => {
     refreshAuth()
-    fetchTournaments().then((list) => {
-      if (list.length > 0) {
-        let saved: string | null = null
-        try {
-          saved = localStorage.getItem('ff_active_tournament')
-        } catch {
-          // ignore
-        }
-        const valid = list.find((t) => t.id === saved)
-        setSelectedId(valid ? saved! : list[0].id)
-      }
-    })
+    fetchTournaments()
   }, [refreshAuth, fetchTournaments])
 
   // Polling live setiap 5 detik + ticker "X menit lalu" tiap 30 detik
@@ -222,6 +234,26 @@ export default function Home() {
     await fetchTournaments()
     await fetchData(selectedId)
   }, [fetchTournaments, fetchData, selectedId])
+
+  const openList = () => {
+    setMenuOpen(false)
+    setView('klasemen')
+    selectTournament('')
+    fetchTournaments()
+  }
+
+  const openSeries = (id: string) => {
+    setMenuOpen(false)
+    setView('klasemen')
+    selectTournament(id)
+  }
+
+  const openAdmin = () => {
+    setMenuOpen(false)
+    setView('admin')
+    // Panel admin butuh satu sesi aktif untuk input match
+    if (!selected && tournaments.length > 0) selectTournament(tournaments[0].id)
+  }
 
   const downloadPoster = async () => {
     if (!posterRef.current) return
@@ -304,7 +336,19 @@ export default function Home() {
             </div>
 
             <div className="flex flex-col items-end gap-3">
-              <ThemeToggle />
+              <div className="flex items-center gap-2">
+                <ThemeToggle />
+                <Button
+                  variant="outline"
+                  size="icon"
+                  onClick={() => setMenuOpen(true)}
+                  aria-label="Buka menu"
+                  className="rounded-full border-white/15 bg-black/40 text-amber-200 hover:bg-white/10 hover:text-amber-100"
+                >
+                  <Menu className="h-5 w-5" />
+                </Button>
+              </div>
+              {selected && (
               <span className="glass-deep inline-flex items-center gap-2 rounded-full px-4 py-2 text-xs font-black tracking-widest text-red-300">
                 <span className="relative flex h-2.5 w-2.5">
                   <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-red-400 opacity-70" />
@@ -315,6 +359,7 @@ export default function Home() {
                   <span className="text-amber-200">· {totalMatches} MATCH</span>
                 )}
               </span>
+              )}
               {lastUpdateLabel && (
                 <span className="text-[11px] tracking-wider text-zinc-400">
                   Terakhir update {lastUpdateLabel}
@@ -324,73 +369,130 @@ export default function Home() {
           </div>
 
           {/* Stat strip */}
+          {selected && (
           <div className="mt-9 grid grid-cols-2 gap-3 sm:grid-cols-4">
             <HeroStat icon={<Trophy className="h-4 w-4" />} label="Match Selesai" value={totalMatches > 0 ? String(totalMatches) : '—'} />
             <HeroStat icon={<Users className="h-4 w-4" />} label="Tim Bertanding" value={standings.length > 0 ? String(standings.length) : '—'} />
             <HeroStat icon={<Swords className="h-4 w-4" />} label="Total Kill" value={totalKills > 0 ? String(totalKills) : '—'} />
             <HeroStat icon={<Crown className="h-4 w-4" />} label="Puncak Klasemen" value={top3[0]?.teamName ?? '—'} small />
           </div>
+          )}
         </div>
       </header>
 
-      {/* ================= Pemilih Turnamen (chips) ================= */}
-      {tournaments.length > 0 && (
-        <nav
-          aria-label="Daftar seri turnamen"
-          className="relative z-10 border-b border-white/8 bg-black/30 backdrop-blur-md"
+      {/* ================= Menu garis 3 ================= */}
+      <Sheet open={menuOpen} onOpenChange={setMenuOpen}>
+        <SheetContent
+          side="right"
+          className="gap-0 border-white/10 bg-[#0b0d14] text-zinc-100"
         >
-          <div className="lux-scroll mx-auto flex w-full max-w-6xl items-center gap-2 overflow-x-auto px-4 py-3 sm:px-6">
-            <span className="mr-1 flex shrink-0 items-center gap-1.5 text-[10px] font-black uppercase tracking-[0.25em] text-zinc-500">
-              <Layers className="h-3.5 w-3.5 text-amber-300" />
-              Seri
-            </span>
-            {tournaments.map((t) => {
-              const active = t.id === selectedId
-              return (
-                <button
-                  key={t.id}
-                  type="button"
-                  onClick={() => selectTournament(t.id)}
-                  aria-pressed={active}
-                  className={`shrink-0 whitespace-nowrap rounded-full border px-4 py-1.5 text-xs font-bold transition-all ${
-                    active
-                      ? 'btn-gold border-amber-200/50'
-                      : 'border-white/12 bg-white/[0.04] text-zinc-300 hover:border-amber-300/40 hover:text-amber-200'
-                  }`}
-                >
-                  {t.name}
-                  <span
-                    className={`ml-1.5 text-[10px] font-semibold ${active ? 'text-[#5a3d06]' : 'text-zinc-500'}`}
-                  >
-                    ({t._count.matches})
-                  </span>
-                </button>
-              )
-            })}
-          </div>
-        </nav>
-      )}
+          <SheetHeader className="border-b border-white/10">
+            <SheetTitle className="font-display uppercase tracking-wider text-amber-200">
+              Menu
+            </SheetTitle>
+            <SheetDescription className="text-zinc-400">
+              Pilih sesi atau masuk sebagai admin.
+            </SheetDescription>
+          </SheetHeader>
+          <nav aria-label="Navigasi utama" className="flex min-h-0 flex-1 flex-col gap-1 p-3">
+            <MenuItem
+              icon={<LayoutList className="h-4 w-4" />}
+              label="Daftar Sesi"
+              active={view === 'klasemen' && !selected}
+              onClick={openList}
+            />
+            <MenuItem
+              icon={<Settings2 className="h-4 w-4" />}
+              label="Admin"
+              active={view === 'admin'}
+              onClick={openAdmin}
+            />
+            {tournaments.length > 0 && (
+              <>
+                <p className="mt-3 border-t border-white/10 px-3 pb-1 pt-4 text-[10px] font-black uppercase tracking-[0.25em] text-zinc-500">
+                  Sesi
+                </p>
+                <div className="lux-scroll min-h-0 flex-1 overflow-y-auto">
+                  {tournaments.map((t) => (
+                    <MenuItem
+                      key={t.id}
+                      icon={<Trophy className="h-4 w-4" />}
+                      label={t.name}
+                      active={view === 'klasemen' && t.id === selectedId}
+                      onClick={() => openSeries(t.id)}
+                    />
+                  ))}
+                </div>
+              </>
+            )}
+          </nav>
+        </SheetContent>
+      </Sheet>
 
       {/* ================= Konten ================= */}
       <main className="relative z-10 mx-auto w-full max-w-6xl flex-1 px-4 py-8 sm:px-6">
-        <Tabs defaultValue="klasemen">
-          <TabsList className="glass-deep mb-7 grid w-full max-w-md grid-cols-2 gap-1 rounded-full border-white/10 p-1.5">
-            <TabsTrigger
-              value="klasemen"
-              className="gap-2 rounded-full font-bold tracking-wide text-zinc-400 transition-all data-[state=active]:bg-gradient-to-r data-[state=active]:from-amber-200 data-[state=active]:via-amber-400 data-[state=active]:to-yellow-600 data-[state=active]:text-[#241703] data-[state=active]:shadow-[0_2px_18px_rgba(240,199,94,0.4)]"
-            >
-              <Trophy className="h-4 w-4" /> Klasemen
-            </TabsTrigger>
-            <TabsTrigger
-              value="admin"
-              className="gap-2 rounded-full font-bold tracking-wide text-zinc-400 transition-all data-[state=active]:bg-gradient-to-r data-[state=active]:from-amber-200 data-[state=active]:via-amber-400 data-[state=active]:to-yellow-600 data-[state=active]:text-[#241703] data-[state=active]:shadow-[0_2px_18px_rgba(240,199,94,0.4)]"
-            >
-              <Settings2 className="h-4 w-4" /> Admin
-            </TabsTrigger>
-          </TabsList>
+        {/* ---------- DAFTAR SESI (belum memilih) ---------- */}
+        {view === 'klasemen' && !selected && (
+          <section aria-label="Daftar sesi">
+            <SectionTitle
+              icon={<LayoutList className="h-4 w-4 text-amber-300" />}
+              title="Pilih Sesi"
+            />
+            {!tournamentsLoaded ? (
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                <Skeleton className="glass h-28 rounded-2xl" />
+                <Skeleton className="glass h-28 rounded-2xl" />
+                <Skeleton className="glass h-28 rounded-2xl" />
+              </div>
+            ) : tournaments.length === 0 ? (
+              <div className="glass rounded-2xl border-dashed p-10 text-center text-sm text-zinc-400">
+                Belum ada sesi. Admin bisa membuatnya lewat menu garis 3.
+              </div>
+            ) : (
+              <ul className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                {tournaments.map((t) => (
+                  <li key={t.id}>
+                    <button
+                      type="button"
+                      onClick={() => openSeries(t.id)}
+                      className="glass flex w-full flex-col gap-4 rounded-2xl p-5 text-left transition-colors hover:border-amber-300/40"
+                    >
+                      <span>
+                        <span className="block break-words font-display text-lg font-black uppercase tracking-wide text-zinc-100">
+                          {t.name}
+                        </span>
+                        <span className="mt-1 block text-xs text-zinc-400">
+                          {t._count.matches} match ·{' '}
+                          {new Date(t.createdAt).toLocaleDateString('id-ID', {
+                            day: 'numeric',
+                            month: 'short',
+                            year: 'numeric',
+                          })}
+                        </span>
+                      </span>
+                      <span className="flex items-center gap-1 text-xs font-bold text-amber-200">
+                        Lihat klasemen <ChevronRight className="h-4 w-4" />
+                      </span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+        )}
 
-          {/* ---------- TAB KLASMEN (PUBLIK) ---------- */}
-          <TabsContent value="klasemen" className="space-y-8">
+        {/* ---------- KLASEMEN SESI TERPILIH ---------- */}
+        {view === 'klasemen' && selected && (
+          <div className="space-y-8">
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={openList}
+              className="rounded-full border-white/15 bg-white/[0.03] text-zinc-300 hover:bg-white/10 hover:text-amber-200"
+            >
+              <ArrowLeft className="mr-1.5 h-4 w-4" />
+              Daftar Sesi
+            </Button>
             {loading ? (
               <div className="space-y-4">
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
@@ -493,10 +595,12 @@ export default function Home() {
                 )}
               </>
             )}
-          </TabsContent>
+          </div>
+        )}
 
-          {/* ---------- TAB ADMIN ---------- */}
-          <TabsContent value="admin">
+        {/* ---------- ADMIN ---------- */}
+        {view === 'admin' && (
+          <div>
             {!authChecked ? (
               <div className="glass mx-auto max-w-md rounded-2xl p-8">
                 <Skeleton className="mx-auto h-8 w-48 bg-white/10" />
@@ -565,10 +669,10 @@ export default function Home() {
                 onSubmit={login}
               />
             )}
-          </TabsContent>
-        </Tabs>
+          </div>
+        )}
 
-        {/* Dialog pratinjau poster — di luar Tabs agar bisa dibuka dari tab Klasemen & banner Admin */}
+        {/* Dialog pratinjau poster — dipakai halaman klasemen & banner Admin */}
         <Dialog open={posterOpen} onOpenChange={setPosterOpen}>
           <DialogContent className="max-h-[90vh] overflow-y-auto border-white/10 bg-[#0b0d13]/95 backdrop-blur-xl sm:max-w-[860px]">
             <DialogHeader>
@@ -617,6 +721,32 @@ export default function Home() {
 }
 
 // ---------------- Komponen kecil ----------------
+
+function MenuItem({
+  icon,
+  label,
+  active,
+  onClick,
+}: {
+  icon: React.ReactNode
+  label: string
+  active: boolean
+  onClick: () => void
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-current={active ? 'page' : undefined}
+      className={`flex w-full shrink-0 items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-bold transition-colors ${
+        active ? 'btn-gold' : 'text-zinc-300 hover:bg-white/5 hover:text-amber-200'
+      }`}
+    >
+      <span className="shrink-0">{icon}</span>
+      <span className="truncate">{label}</span>
+    </button>
+  )
+}
 
 function SectionTitle({
   icon,
