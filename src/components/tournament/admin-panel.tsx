@@ -127,6 +127,9 @@ export function AdminPanel({
   const [creating, setCreating] = useState(false)
   const [renaming, setRenaming] = useState(false)
   const [renameValue, setRenameValue] = useState('')
+  const [changingStatus, setChangingStatus] = useState(false)
+  const selectedSession = tournaments.find((t) => t.id === tournamentId)
+  const locked = selectedSession?.status === 'SELESAI'
 
   const file1Ref = useRef<HTMLInputElement>(null)
   const file2Ref = useRef<HTMLInputElement>(null)
@@ -717,10 +720,51 @@ export function AdminPanel({
 
   const existingNumbers = matches.map((m) => m.matchNumber)
 
+  const changeSessionStatus = async (action: 'start' | 'close' | 'reopen') => {
+    if (!tournamentId) return
+    setChangingStatus(true)
+    try {
+      const res = await fetch(`/api/tournaments/${encodeURIComponent(tournamentId)}/lifecycle`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action }),
+      })
+      const data = await res.json()
+      if (!res.ok) throw new Error(data?.error || 'Gagal mengubah status sesi.')
+      await onDataChanged()
+      toast({ title: action === 'close' ? 'Sesi ditutup' : action === 'reopen' ? 'Sesi dibuka kembali' : 'Sesi dimulai', description: action === 'close' ? 'Hasil akhir disimpan dan perubahan dikunci.' : 'Status sesi berhasil diperbarui.' })
+    } catch (error) {
+      toast({ title: 'Status sesi tidak berubah', description: error instanceof Error ? error.message : 'Terjadi kesalahan.', variant: 'destructive' })
+    } finally {
+      setChangingStatus(false)
+    }
+  }
+
   return (
     <div className="grid gap-4 lg:grid-cols-5">
       {/* ---------- Kolom kiri: input match ---------- */}
       <div className="space-y-4 lg:col-span-3">
+        {selectedSession && (
+          <Card className="glass rounded-2xl border-white/10">
+            <CardHeader>
+              <CardTitle className="text-base">Status sesi: {selectedSession.status === 'SELESAI' ? 'Selesai' : selectedSession.status === 'AKAN_DATANG' ? 'Akan datang' : 'Berlangsung'}</CardTitle>
+              <CardDescription>{locked ? 'Hasil terkunci. Buka kembali untuk melakukan koreksi; snapshot sebelumnya tetap disimpan.' : 'Tutup sesi untuk menyimpan hasil akhir dan mengunci perubahan.'}</CardDescription>
+            </CardHeader>
+            <CardContent>
+              <AlertDialog>
+                <AlertDialogTrigger asChild><Button disabled={changingStatus} variant="outline">{locked ? 'Buka Kembali' : selectedSession.status === 'AKAN_DATANG' ? 'Mulai Sesi' : 'Tutup Sesi'}</Button></AlertDialogTrigger>
+                <AlertDialogContent>
+                  <AlertDialogHeader>
+                    <AlertDialogTitle>{locked ? 'Buka kembali sesi ini?' : selectedSession.status === 'AKAN_DATANG' ? 'Mulai sesi ini?' : 'Tutup sesi ini?'}</AlertDialogTitle>
+                    <AlertDialogDescription>{locked ? 'Admin dan panitia dapat mengoreksi hasil. Arsip sebelumnya tetap tersimpan sampai sesi ditutup kembali.' : 'Penutupan menyimpan snapshot klasemen dan mengunci perubahan match, tim, dan alias.'}</AlertDialogDescription>
+                  </AlertDialogHeader>
+                  <AlertDialogFooter>
+                    <AlertDialogCancel>Batal</AlertDialogCancel>
+                    <AlertDialogAction onClick={() => changeSessionStatus(locked ? 'reopen' : selectedSession.status === 'AKAN_DATANG' ? 'start' : 'close')}>Lanjutkan</AlertDialogAction>
+                  </AlertDialogFooter>
+                </AlertDialogContent>
+              </AlertDialog>
+            </CardContent>
+          </Card>
+        )}
         <Card className="glass rounded-2xl border-white/10">
           <CardHeader className="pb-4">
             <CardTitle className="flex flex-wrap items-center gap-2 text-lg">
@@ -980,7 +1024,7 @@ export function AdminPanel({
                 <div className="flex-1" />
                 <Button
                   onClick={saveMatch}
-                  disabled={saving}
+                  disabled={saving || locked}
                   className="btn-gold rounded-full border-0 font-black"
                 >
                   {saving ? (
@@ -1084,7 +1128,7 @@ export function AdminPanel({
                         {t.name}
                       </p>
                       <p className="text-xs text-zinc-500">
-                        {t._count.matches} match
+                        {t._count.matches} match · {t.status === 'SELESAI' ? 'Selesai' : t.status === 'AKAN_DATANG' ? 'Akan datang' : 'Berlangsung'}
                       </p>
                     </button>
                     <AlertDialog>
@@ -1093,6 +1137,7 @@ export function AdminPanel({
                           variant="ghost"
                           size="icon"
                           className="h-8 w-8 shrink-0 text-zinc-500 hover:bg-red-950 hover:text-red-400"
+                          disabled={t.status === 'SELESAI'}
                           aria-label={`Hapus seri ${t.name}`}
                         >
                           <Trash2 className="h-4 w-4" />
@@ -1257,7 +1302,7 @@ export function AdminPanel({
             />
             <Button
               onClick={saveRoster}
-              disabled={savingRoster || rosterLoading || !tournamentId}
+              disabled={savingRoster || rosterLoading || !tournamentId || locked}
               size="sm"
               className="btn-gold w-full rounded-full border-0 font-black"
             >
@@ -1308,7 +1353,7 @@ export function AdminPanel({
             />
             <Button
               onClick={saveAlias}
-              disabled={savingAlias || !tournamentId}
+              disabled={savingAlias || !tournamentId || locked}
               size="sm"
               className="btn-gold w-full rounded-full border-0 font-black"
             >

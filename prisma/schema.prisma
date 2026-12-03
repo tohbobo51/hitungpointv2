@@ -8,12 +8,85 @@ datasource db {
   directUrl = env("DATABASE_URL_UNPOOLED")
 }
 
+enum SessionStatus {
+  AKAN_DATANG
+  BERLANGSUNG
+  SELESAI
+}
+
 model Tournament {
-  id        String   @id @default(cuid())
-  name      String   @unique
-  createdAt DateTime @default(now())
-  matches   Match[]
-  teams     Team[]
+  id         String            @id @default(cuid())
+  name       String            @unique
+  createdAt  DateTime          @default(now())
+  status     SessionStatus     @default(BERLANGSUNG)
+  startedAt  DateTime?
+  closedAt   DateTime?
+  reopenedAt DateTime?
+  reopenedBy String?
+  matches    Match[]
+  teams      Team[]
+  snapshots  SessionSnapshot[]
+  audits     SessionAudit[]
+
+  @@index([status, closedAt, id])
+}
+
+model Tim {
+  id             String       @id @default(cuid())
+  name           String
+  normalizedName String       @unique
+  createdAt      DateTime     @default(now())
+  teams          Team[]
+  results        TeamResult[]
+  sessionResults HasilSesi[]
+
+  @@index([normalizedName(ops: raw("gin_trgm_ops"))], type: Gin, map: "Tim_normalizedName_trgm_idx")
+}
+
+model SessionSnapshot {
+  id             String       @id @default(cuid())
+  tournamentId   String
+  tournament     Tournament   @relation(fields: [tournamentId], references: [id], onDelete: Restrict)
+  version        Int
+  tournamentName String
+  matches        Json
+  closedAt       DateTime     @default(now())
+  closedBy       String
+  results        HasilSesi[]
+
+  @@unique([tournamentId, version])
+}
+
+model HasilSesi {
+  id              String          @id @default(cuid())
+  snapshotId      String
+  snapshot        SessionSnapshot @relation(fields: [snapshotId], references: [id], onDelete: Restrict)
+  timId           String
+  tim             Tim             @relation(fields: [timId], references: [id], onDelete: Restrict)
+  teamName        String
+  position        Int
+  matchesPlayed   Int
+  kills           Int
+  placementPoints Int
+  killPoints      Int
+  totalPoints     Int
+  bestRank        Int
+  wins            Int
+
+  @@unique([snapshotId, timId])
+  @@unique([snapshotId, position])
+  @@index([timId])
+}
+
+model SessionAudit {
+  id           String     @id @default(cuid())
+  tournamentId String
+  tournament   Tournament @relation(fields: [tournamentId], references: [id], onDelete: Restrict)
+  action       String
+  actor        String
+  createdAt    DateTime   @default(now())
+
+  @@index([tournamentId, createdAt])
 }
 
 // Roster tim resmi per seri — dipakai untuk memvalidasi hasil AI
@@ -23,8 +96,11 @@ model Team {
   tournamentId String
   tournament   Tournament @relation(fields: [tournamentId], references: [id], onDelete: Cascade)
   name         String
+  timId        String?
+  tim          Tim?       @relation(fields: [timId], references: [id], onDelete: Restrict)
 
   @@unique([tournamentId, name])
+  @@index([timId])
 }
 
 model Match {
@@ -48,6 +124,10 @@ model TeamResult {
   placementPoint Int
   killPoint      Int
   totalPoint     Int
+  timId          String?
+  tim            Tim?   @relation(fields: [timId], references: [id], onDelete: Restrict)
+
+  @@index([timId])
 }
 
 model Setting {

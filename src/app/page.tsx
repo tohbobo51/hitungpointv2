@@ -1,6 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import Link from 'next/link'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -59,6 +60,9 @@ export interface TournamentInfo {
   id: string
   name: string
   createdAt: string
+  status: 'AKAN_DATANG' | 'BERLANGSUNG' | 'SELESAI'
+  startedAt: string | null
+  closedAt: string | null
   _count: { matches: number }
 }
 
@@ -217,6 +221,19 @@ export default function Home() {
     fetchTournaments()
   }, [refreshAuth, fetchTournaments])
 
+  useEffect(() => {
+    if (!tournamentsLoaded) return
+    const id = new URLSearchParams(window.location.search).get('sesi')
+    const requested = tournaments.find((t) => t.id === id)
+    if (requested?.status === 'SELESAI') window.location.replace(`/sesi/${encodeURIComponent(requested.id)}`)
+    else if (requested) {
+      selectTournament(requested.id)
+      const url = new URL(window.location.href)
+      url.searchParams.delete('sesi')
+      window.history.replaceState(window.history.state, '', url)
+    }
+  }, [tournamentsLoaded, tournaments, selectTournament])
+
   // Polling live setiap 5 detik + ticker "X menit lalu" tiap 30 detik
   useEffect(() => {
     fetchData(selectedId)
@@ -245,6 +262,10 @@ export default function Home() {
   }
 
   const openSeries = (id: string) => {
+    if (tournaments.find((t) => t.id === id)?.status === 'SELESAI') {
+      window.location.assign(`/sesi/${encodeURIComponent(id)}`)
+      return
+    }
     setMenuOpen(false)
     setView('klasemen')
     selectTournament(id)
@@ -409,6 +430,9 @@ export default function Home() {
               active={view === 'klasemen' && !selected}
               onClick={openList}
             />
+            <Link href="/riwayat" className="flex items-center gap-3 rounded-xl px-3 py-3 text-sm font-bold text-zinc-300 transition-colors hover:bg-white/10 hover:text-amber-200">
+              <History className="h-4 w-4" /> Riwayat Sesi
+            </Link>
             <MenuItem
               icon={<Calculator className="h-4 w-4" />}
               label="Hitung Point Saya"
@@ -452,6 +476,9 @@ export default function Home() {
               icon={<LayoutList className="h-4 w-4 text-amber-300" />}
               title="Pilih Sesi"
             />
+            <Link href="/riwayat" className="mb-5 inline-flex items-center gap-2 text-sm font-bold text-amber-200 hover:underline">
+              <History className="h-4 w-4" /> Lihat arsip sesi <ChevronRight className="h-4 w-4" />
+            </Link>
             {!tournamentsLoaded ? (
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
                 <Skeleton className="glass h-28 rounded-2xl" />
@@ -546,7 +573,7 @@ export default function Home() {
                 </div>
                 <StandingsTable standings={standings} trend={trend} />
                 <p className="mt-3 text-xs leading-relaxed text-zinc-500">
-                  R = Match dimainkan · K = Total Kill · TP = Total Poin (PP + KP).
+                  PP = Placement Point · K = Total Kill · KP = Kill Point · TP = Total Poin (PP + KP).
                   Tiebreaker: TP → Kill → Placement di Match 3.
                 </p>
                 </section>
@@ -591,10 +618,13 @@ export default function Home() {
                                     <td className="py-2 font-semibold text-zinc-200">
                                       {r.teamName}
                                     </td>
-                                    <td className="w-14 py-2 text-center tabular-nums text-zinc-400">
+                                    <td className="w-14 whitespace-nowrap py-2 text-center tabular-nums text-zinc-400" title="Placement Point">
+                                      {r.placementPoint} PP
+                                    </td>
+                                    <td className="w-14 whitespace-nowrap py-2 text-center tabular-nums text-zinc-400">
                                       {r.kills} K
                                     </td>
-                                    <td className="w-16 py-2 text-center font-bold tabular-nums text-amber-300">
+                                    <td className="w-16 whitespace-nowrap py-2 text-center font-bold tabular-nums text-amber-300">
                                       {r.totalPoint} TP
                                     </td>
                                   </tr>
