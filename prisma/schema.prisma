@@ -1,0 +1,90 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DATABASE_URL_UNPOOLED")
+}
+
+model Tournament {
+  id        String   @id @default(cuid())
+  name      String   @unique
+  createdAt DateTime @default(now())
+  matches   Match[]
+  teams     Team[]
+}
+
+// Roster tim resmi per seri — dipakai untuk memvalidasi hasil AI
+// agar tim dari seri lain (mis. C2) tidak ikut terhitung di C1
+model Team {
+  id           String     @id @default(cuid())
+  tournamentId String
+  tournament   Tournament @relation(fields: [tournamentId], references: [id], onDelete: Cascade)
+  name         String
+
+  @@unique([tournamentId, name])
+}
+
+model Match {
+  id           Int          @id @default(autoincrement())
+  matchNumber  Int
+  tournamentId String
+  tournament   Tournament   @relation(fields: [tournamentId], references: [id], onDelete: Cascade)
+  createdAt    DateTime     @default(now())
+  results      TeamResult[]
+
+  @@unique([tournamentId, matchNumber])
+}
+
+model TeamResult {
+  id             String @id @default(cuid())
+  matchId        Int
+  match          Match  @relation(fields: [matchId], references: [id], onDelete: Cascade)
+  rank           Int
+  teamName       String
+  kills          Int
+  placementPoint Int
+  killPoint      Int
+  totalPoint     Int
+}
+
+model Setting {
+  id             String @id @default("main")
+  tournamentName String @default("TURNAMEN FREE FIRE")
+  // Kode akses untuk halaman input panitia (/scorer) — hanya admin yang bisa melihat/mengganti
+  scorerCode     String @default(cuid())
+  updatedAt      DateTime @updatedAt
+}
+
+// Riwayat versi match: siapa mengubah apa, kapan (untuk protes tim)
+model MatchLog {
+  id           String   @id @default(cuid())
+  tournamentId String
+  matchNumber  Int
+  action       String // CREATE | UPDATE | DELETE
+  actor        String // "admin:email" atau "panitia"
+  before       String? // JSON snapshot hasil sebelum perubahan
+  after        String? // JSON snapshot hasil sesudah perubahan
+  createdAt    DateTime @default(now())
+
+  @@index([tournamentId, matchNumber])
+}
+
+// Alias nama tim per seri: "EVOS" -> "EVOS Legends"
+// supaya akumulasi poin tidak terpecah karena beda ejaan di screenshot
+model TeamAlias {
+  id           String @id @default(cuid())
+  tournamentId String
+  alias        String
+  officialName String
+
+  @@unique([tournamentId, alias])
+}
+
+// Penghitung baca screenshot harian untuk pengunjung tanpa login
+model AiUsage {
+  key   String @id
+  count Int    @default(0)
+}
