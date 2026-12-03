@@ -1,0 +1,132 @@
+# Worklog
+
+---
+Task ID: 1
+Agent: Super Z (main agent)
+Task: Membangun sistem website klasemen turnamen Free Fire dengan AI Vision parsing screenshot, klasemen live publik, dan export poster rekap PNG.
+
+Work Log:
+- Inisialisasi environment fullstack (init-fullstack.sh) + restart dev server setelah transient bun install failure
+- Desain Prisma schema: Match (matchNumber unique), TeamResult (rank, teamName, kills, placementPoint, killPoint, totalPoint, cascade delete), Setting (tournamentName) → db push + generate
+- Install html2canvas@1.4.1
+- src/lib/tournament.ts: matriks PP resmi (rank 1=12 … 10=1, 11-12=0), KP 1/kill, calculateResult() deterministik, computeStandings() dengan tiebreaker TP→K→bestRank
+- API routes:
+  - POST /api/parse — z-ai-web-dev-sdk createVision (model glm-4.5v), system prompt parser FF (merge 2 screenshot, dedupe, jumlah kill 4 member), ekstraksi JSON robust (buang markdown fence), normalisasi + dedupe rank
+  - GET/POST /api/matches — list + upsert match dengan validasi ketat & hitung poin server-side
+  - DELETE /api/matches/[matchNumber] — hapus + rekomputasi otomatis
+  - GET /api/standings — agregasi akumulasi seluruh match
+  - GET/PUT /api/settings — nama turnamen
+- UI (single route /, tab Klasemen + Admin, tema dark esports orange, class `dark` di wrapper agar shadcn variabel tema benar):
+  - Publik: header LIVE + auto-refresh polling 5s, podium 3 besar, tabel klasemen (Pos/Tim/R/K/TP) scrollable, riwayat match collapsible (details)
+  - Admin: nomor match auto-suggest, upload 1-2 screenshot (preview thumbnail, validasi tipe & 8MB), tombol Proses dengan AI, tabel review editable (rank/nama/kill) dengan PP/KP/TP live, tambah/hapus baris, input manual 12 tim, Simpan (upsert + auto reset + next number), hapus match via AlertDialog, setting nama turnamen
+  - Poster rekap: RecapPoster 100% inline style hex (kompatibel html2canvas), podium champion + tabel POS/TIM/R/K/TP + footer aturan poin
+- Bug yang ditemukan & diperbaiki:
+  1. html2canvas HANG karena parser CSS tidak mendukung oklch() dari Tailwind 4 → fix: onclone menghapus semua <style>/stylesheet dari klon dokumen (poster inline style aman) + Promise.race timeout 60s
+  2. Teks nama tim terpotong bawah di PNG (overflow:hidden + font substitusi headless) → fix: truncation via JS + lineHeight eksplisit, hapus CSS ellipsis
+  3. Komponen shadcn invisible (teks hitam di bg gelap) karena wrapper tanpa class `dark` → fix: tambah class `dark` pada wrapper
+  4. Simbol ♛ berpotensi tofu di canvas → diganti ★
+- Verifikasi Agent Browser end-to-end:
+  - Halaman publik render + data tampil (podium, tabel 12 tim, riwayat)
+  - API POST match 1 & 2 simulasi → akumulasi benar (ESPORTS ID 23+15=38 TP)
+  - AI Vision: 2 screenshot simulasi (rank 1-10 + rank 11-12) → PASS 12/12 tim, nama & total kill (jumlah 4 member) tepat
+  - UI flow admin: upload 2 file → Proses AI → review 12 tim → Simpan Match 3 → toast + list update → Hapus Match 3 via dialog konfirmasi → klasemen recompute (kembali 2 match)
+  - Download PNG poster berhasil (1760x2112, 555KB) dan hasil visual bersih tanpa teks terpotong
+  - Mobile 375px: podium stack, tabel fit, admin usable; footer sticky OK
+  - Lint bersih, dev.log tanpa error
+
+Stage Summary:
+- Deliverable: aplikasi Next.js 16 siap pakai di / (route tunggal) dengan 2 tab
+- State data: 2 match demo tersimpan (Match 1 & 2, 12 tim) — dapat dihapus via Admin
+- Script uji tersimpan di /home/z/my-project/scripts/ (make_test_screenshot.py, test_parse_api.py)
+- Key decisions: poin dihitung server-side deterministik (AI hanya ekstrak data), polling 5s dipilih untuk live update (lebih tahan gangguan gateway daripada websocket untuk use case dashboard), html2canvas dengan onclone stylesheet-strip
+
+---
+Task ID: 2
+Agent: Super Z (main agent)
+Task: Redesign website klasemen Free Fire menjadi modern-mewah (luxury) dengan background gambar — permintaan user: "webnya terlalu polos buat webnya modern mewah dan ada background gambar"
+
+Work Log:
+- Generate 3 background AI (z-ai CLI image): public/bg-hero.jpg (arena kejuaraan emas 1344x768), public/bg-page.jpg (asap emas gelap, retry karena versi pertama mengandung teks "GAMING"), public/bg-poster.jpg (bingkai art-deco emas portrait 864x1152). Catatan: CLI menolak 1440x768 (bukan kelipatan 32) → pakai 1344x768
+- globals.css: tambah token tema emas (--color-gold/gold-light/gold-deep/ember, --font-display), utility .text-gold (gradasi teks), .glass/.glass-deep (glassmorphism), .gold-line, .btn-gold, keyframes shimmer/glow-pulse/ember-rise, scrollbar emas .lux-scroll, selection emas
+- layout.tsx: import font Cinzel (display mewah, weight 700-900) sebagai --font-cinzel; favicon lokal /logo.svg
+- page.tsx: hero sinematik dengan bg-hero.jpg + overlay gradasi, judul font-display gradasi emas, chip "Sistem Skoring Resmi", badge LIVE berkedip, strip 4 stat kaca (Match/Tim/Kill/Puncak), background full-page fixed bg-page.jpg opacity 45% + overlay, tab pill kaca dengan state aktif gradasi emas, riwayat match kartu kaca dengan nomor match bergaya badge emas, footer kaca + gold-line
+- podium.tsx: restrukturisasi wrapper luar (mahkota di luar kartu agar tidak terpotong overflow-hidden) + kartu kaca dalam; champion dengan animate-glow + shimmer sweep + crown emas; badge 1/2/3 gradasi emas/perak/perunggu
+- standings-table.tsx: container glass lux-scroll, header sticky gelap, badge posisi gradasi metalik, kolom TP amber glow, highlight 3 besar
+- admin-panel.tsx: semua Card → glass rounded-2xl, tombol aksi → btn-gold rounded-full, input → bg-black/40 border-white/10 ring emas, badge jumlah tim amber, slot upload & dialog konfirmasi di-restyle (bug fix: artefak ">" ganda pada AlertDialogCancel dari edit parsial sebelumnya)
+- poster.tsx: background bg-poster.jpg via inline backgroundImage (backgroundSize 100% 100%, html2canvas-safe same-origin), padding dinaikkan agar konten berada di dalam bingkai emas, palet orange → emas, header tabel gradasi emas teks gelap, panel semi-transparan
+- Verifikasi Agent Browser: desktop hero/podium/tabel/riwayat/footer ✓, dialog poster + export PNG (toast "berhasil diunduh" — html2canvas tetap cepat dengan bg image) ✓, tab admin ✓, mobile 375px (podium stack, tabel fit, footer sticky) ✓, tanpa error console/dev.log, lint bersih
+
+Stage Summary:
+- Tema baru "Booyah Royale Gold": hitam pekat + emas champagne + aksen bara, font display Cinzel, glassmorphism di seluruh panel
+- 3 aset baru di public/: bg-hero.jpg, bg-page.jpg, bg-poster.jpg (dibuat via AI)
+- Fungsionalitas tidak berubah: API, perhitungan poin, polling 5s, export poster tetap bekerja (diverifikasi end-to-end)
+
+---
+Task ID: 3
+Agent: Super Z (main agent)
+Task: Fitur baru — login admin (email+sandi), konfirmasi tiebreaker, multi-seri turnamen dengan pembuatan batch cepat, konfirmasi API z.ai
+
+Work Log:
+- Schema Prisma: model Tournament baru (name unique); Match.tournamentId FK + @@unique([tournamentId, matchNumber]). Migrasi 3 langkah aman data: push (kolom opsional) → seed script (scripts/seed_tournament.ts: buat turnamen default dari Setting.tournamentName + pindahkan 2 match lama) → push (required + compound unique)
+- src/lib/auth.ts: kredensial tunggal tohbobo51@gmail.com/Admin123 (perbandingan sha256 timing-safe), token sesi HMAC-SHA256 base64url "email|exp", cookie httpOnly ff_admin_session 7 hari, getAdminSession() untuk route handler
+- API baru: /api/auth (GET=me, POST=login dengan delay anti-bruteforce, DELETE=logout), /api/tournaments (GET list + _count matches; POST batch ≤50 nama, skip duplikat), /api/tournaments/[id] (PATCH rename, DELETE cascade)
+- Proteksi admin di: POST /api/matches, DELETE /api/matches/[matchNumber], POST /api/tournaments, PATCH/DELETE /api/tournaments/[id], POST /api/parse (AI). GET publik tetap terbuka. Diverifikasi curl: 401 tanpa sesi
+- matches & standings: scope ?tournamentId=; upsert pakai compound key tournamentId_matchNumber; nomor match kini per-turnamen (tiap seri mulai dari Match 1)
+- Tiebreaker dipertahankan & diuji: computeStandings TP desc → kills desc → bestRank asc. Uji nyata: TIM A (rank1, 5 kill, TP17) vs TIM B (rank2, 8 kill, TP17) → TIM B posisi 1 (kill terbanyak menang saat TP sama)
+- page.tsx: state auth (refreshAuth/login/logout), chips bar "SERI" horizontal-scroll (nama + jumlah match, aktif btn-gold, localStorage ff_active_tournament), header menampilkan nama seri terpilih, tab Admin = gate LoginForm (glass, shield emas) jika belum login; bar "Mode Admin Aktif + email + Keluar" jika login
+- admin-panel.tsx: prop baru tournamentId/tournaments/onSelectTournament; card "Kelola Seri Turnamen" (daftar seri pilih/hapus via AlertDialog, Buat Seri Cepat: nama dasar + jumlah → "C1..CN", textarea manual multi-baris), card "Nama Seri Aktif" (rename via PATCH), save/delete match kirim tournamentId, badge seri aktif di card input
+- Infra: dev server yang dibunuh saat restart Prisma → dibuat daemon double-fork (scripts/dev_daemon.py) agar bertahan antar sesi tool
+- Verifikasi Agent Browser end-to-end: login salah → toast merah; login benar → panel + toast; buat seri "Jam 18.00" x3 → 4 chip muncul + auto-select; klik chip C2 → header & data berganti; match uji tiebreaker → podium benar; hapus match uji; logout → form kembali; mobile 375px OK; lint bersih
+
+Stage Summary:
+- Login admin: tohbobo51@gmail.com / Admin123 (cookie sesi 7 hari, semua mutasi terproteksi server-side)
+- Multi-seri: tiap seri punya klasemen/match/riwayat/poster sendiri; nomor match per-seri; publik pilih via chip
+- Tiebreaker resmi: TP → Total Kill → Placement terbaik (best rank lintas match)
+- AI parsing tetap z-ai-web-dev-sdk (GLM-4.5V vision) — gratis dalam environment ini
+- Data lama aman: 2 match demo pindah ke seri "TURNAMEN FREE FIRE"; seri contoh Jam 18.00 C1/C2/C3 tersisa sebagai demo
+
+---
+Task ID: 4
+Agent: Super Z (main agent)
+Task: Pertanyaan user — cara input screenshot Jam 18.00 C1 supaya tim C2 tidak ikut terhitung (beda screenshot/pemain antar lobby). Solusi: fitur "Daftar Tim Resmi" per seri + validasi roster 2 lapis.
+
+Work Log:
+- Prisma schema: model Team baru (tournamentId FK cascade, name, @@unique([tournamentId, name])) → db push, tabel Team terverifikasi di SQLite
+- src/lib/roster.ts: normalizeName (lowercase/buang tanda baca), levenshtein, similarity, matchRoster — status 'ok' (>=0.8 atau containment → ejaan dikoreksi otomatis ke ejaan resmi), 'similar' (0.6-0.8 → saran klik-ganti), 'unknown' (<0.6 → tim asing). Unit test scripts/test_roster.ts: 12/12 lulus (typo, kapital, partial, tim asing terdeteksi)
+- API baru /api/tournaments/[id]/teams: GET publik + PUT admin (transaksi deleteMany+create, dedupe case-insensitive, maks 50 nama). Verifikasi curl: PUT tanpa sesi 401, PUT bersesi tersimpan 12 tim
+- /api/parse: terima roster[] → prompt AI dapat aturan "DAFTAR TIM RESMI" (ejaan baku wajib dari daftar) + validasi server-side pasca-parse (matchRoster per tim) → respons baru {results:[{...,rosterStatus,rosterName}], unknownCount}
+- admin-panel.tsx: state roster+fetch per tournamentId; kartu "Daftar Tim Resmi" (textarea satu nama per baris, badge jumlah, tombol simpan); indikator hijau "N tim resmi" / amber peringatan belum isi di kartu Input; parseWithAI kirim roster, toast menyebut jumlah tim asing; tabel review: badge merah "N tim asing", input merah + label "Tidak ada di daftar {seri}" per baris, tombol saran 'Mirip "X"? Klik untuk ganti'; saveMatch dipisah persistMatch — unknownCount>0 → AlertDialog konfirmasi (Periksa Dulu / Tetap Simpan)
+- Fix sampingan (pre-existing): created[] tanpa tipe di api/tournaments/route.ts; CalculatedResult.id? untuk key r.id di page.tsx — tsc src kini bersih
+- Restart dev server (daemon) agar Prisma client baru ter-load — sebelumnya db.team undefined
+- Uji end-to-end /api/parse + roster nyata (scripts/test_parse_roster.py, 2 screenshot uji): 12 tim terbaca, 10 tim roster → ok ejaan resmi, FANGZ & SUZURAN (disimulasikan tim C2) → unknown, unknownCount=2
+- Verifikasi agent-browser: login → pilih chip Jam 18.00 C1 → kartu roster tampil 12 tim; Input Manual: "TIM ALFA ESPORTS" & "tim bravo" → tidak ditandai, "TIM C2 NGACO" → merah "Tidak ada di daftar Jam 18.00 C1", "TIM BRV" → saran klik-ganti → jadi "TIM BRAVO"; Simpan → AlertDialog "1 tim tidak ada di daftar resmi" muncul; Periksa Dulu batal; mobile 375px OK; console bersih; eslint bersih
+
+Stage Summary:
+- Alur aman C1 vs C2: (1) klik chip seri → data tersimpan per seri (sudah ada), (2) roster tim resmi per seri → AI dikunci ke ejaan resmi + tim di luar daftar ditandai merah + dialog konfirmasi sebelum simpan
+- Roster opsional: tanpa roster sistem tetap jalan seperti sebelumnya; dengan roster, salah pilih chip saat upload akan langsung kelihatan (semua tim merah)
+- File baru: src/lib/roster.ts, src/app/api/tournaments/[id]/teams/route.ts, scripts/test_roster.ts, scripts/test_parse_roster.py
+
+---
+Task ID: 5
+Agent: Super Z (main agent)
+Task: Batch fitur besar — halaman panitia /scorer (kode akses, mode 3-match vs satu-per-satu, download rekap), riwayat versi match, alias nama tim, banner rekap otomatis, trend ▲▼ + animasi klasemen, terakhir update X menit lalu, mode terang/gelap, edit match tersimpan, backup JSON.
+
+Work Log:
+- Schema: model MatchLog (tournamentId, matchNumber, action CREATE/UPDATE/DELETE, actor, before/after JSON snapshot, index) + TeamAlias (alias→officialName, unique per seri) + Setting.scorerCode default BOOYAH26 → db push OK
+- src/lib/access.ts: getActor() — admin sesi ATAU panitia via header x-scorer-code (dicocokkan Setting.scorerCode); actorLabel() — kode panitia tidak dicatat demi keamanan
+- API: /api/parse & /api/matches POST & DELETE kini terima admin atau panitia; matches POST menerapkan alias sebelum validasi + catat log CREATE/UPDATE (snapshot before/after); DELETE catat log DELETE; /api/tournaments/[id]/aliases (GET/PUT admin); /api/logs (GET admin); /api/backup (GET admin, Content-Disposition download, berisi match+roster+alias+log); /api/scorer/verify; /api/settings — PUT kini WAJIB admin (bug lubang keamanan lama), GET publik hanya tournamentName (scorerCode tidak bocor), admin dapat scorerCode
+- Page baru /scorer (src/app/scorer/page.tsx): gerbang kode akses (localStorage ff_scorer_code, verify silent), pilih seri chip, 2 mode — "Langsung 3 Match" (3 blok sekaligus + Simpan Semua) & "Satu Match Dulu" (blok berikutnya muncul setelah blok sebelumnya diproses AI, maks 3), tiap blok: 2 slot screenshot, Proses AI (roster dikirim → tim asing ditandai merah), tabel review editable (koreksi tanpa upload ulang), Simpan per match; banner "Rekap Klasemen Siap" + Download Rekap PNG (poster hidden + html2canvas) saat matches>=3; link balik ke klasemen
+- Fix bug scorer (ditemukan saat uji browser): (1) stale closure — blok baru setelah simpan memakai nomor match lama → refreshData kini mengembalikan matches fresh dan resetBlocks pakai next dari data terbaru; (2) blok dibuat sebelum data match termuat saat reload (nomor 1-3 salah) → state dataLoadedFor menahan reset sampai data seri terpilih selesai dimuat
+- Klasemen publik: kolom TREND (computeTrend di lib/tournament — posisi saat ini vs sebelum match terakhir; ▲n hijau / ▼n merah / — tetap / Baru); animasi kilat row-flash-up/down 2.4s saat posisi berubah (setState via setTimeout callback agar lolos rule react-hooks); /api/standings updatedAt kini = createdAt match terbaru (bukan waktu fetch); label "Terakhir update X menit lalu" (ticker 30s)
+- Admin panel: banner tab admin muncul otomatis saat match ke-3 terbit (membuka dialog poster); tombol Edit (pensil) per match tersimpan → muat hasil ke draft untuk dikoreksi lalu simpan (log UPDATE otomatis); kartu "Alias Nama Tim" (format EVOS = EVOS Legends, separator = atau :, validasi per baris); kartu "Panitia & Data" (lihat/ganti kode akses panitia, salin tautan /scorer, download Backup JSON); "Riwayat versi (n)" expandable per match menampilkan action/aktor/waktu + ringkasan diff (logDiffSummary: "ESPORTS ID: K 11→30", tim baru/dihapus)
+- Theme: globals.css — keyframes row-flash, kelas bg-app/page-bg-overlay/hero-ov-a/hero-ov-b (default gelap) + blok .theme-light (champagne: bg krem, glass putih, teks zinc gelap, input terang, img opacity diturunkan); komponen ThemeToggle (Sun/Moon, localStorage ff_theme, class theme-light di <html>) di header halaman utama & /scorer; poster tidak terpengaruh (inline style)
+- page.tsx: dialog poster dipindah KELUAR dari TabsContent (bug: dari banner Admin dialog tak muncul karena klasemen tab unmount) → sekarang selalu ter-mount, dikontrol posterOpen; downloadPoster refactor pakai exportPosterToPng bersama (lib/poster-export.ts)
+- Verifikasi API curl: verify salah→401/benar→ok; panitia simpan match dengan alias "ALFA"→"TIM ALFA ESPORTS" otomatis; log CREATE by panitia; DELETE log by admin; backup JSON lengkap (matches/teams/aliases/logs); settings publik tidak bocorkan kode
+- Verifikasi browser end-to-end: scorer gate salah/benar; batch=3 blok, step=1 blok lalu Match 4 muncul setelah Match 3 diproses; upload test_shot1 → AI 10 tim → Simpan → toast + blok reset nomor benar; Download Rekap PNG dari scorer sukses; home: kolom Trend + ▲1/▼1, "Terakhir update 1 menit lalu"; mode terang champagne tampak bagus (screenshot), toggle bolak-balik; admin: banner REKAP KLASemen SIAP + dialog poster terbuka, Edit Match 3 → ubah kill 11→30 → simpan → riwayat "DIUBAH admin ... K 11→30" + "DIBUAT panitia" tampil; alias & kode BOOYAH26 tersimpan; mobile 375px tanpa overflow; tsc & eslint bersih di semua file yang diubah
+
+Stage Summary:
+- /scorer: halaman panitia tersembunyi (kode akses BOOYAH26, bisa diganti admin) — input 3 match sekaligus atau bergiliran, koreksi inline, download rekap PNG
+- Integritas data: alias per seri mencegah poin terpecah; riwayat versi lengkap (siapa/apa/kapan + diff) siap menghadapi protes tim
+- Presentasi live: trend ▲▼ + animasi kilat + terakhir update; mode terang/gelap
+- Backup JSON satu klik per seri; edit match tersimpan tanpa upload ulang
+- Data demo: seri "TURNAMEN FREE FIRE" kini punya Match 3 (dibuat via /scorer, kill ESPORTS ID sengaja diubah ke 30 untuk uji riwayat) — bisa dihapus via admin

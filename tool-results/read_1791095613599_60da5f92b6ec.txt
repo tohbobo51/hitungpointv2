@@ -1,0 +1,725 @@
+     1→'use client'
+     2→
+     3→import { useCallback, useEffect, useRef, useState } from 'react'
+     4→import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+     5→import { Button } from '@/components/ui/button'
+     6→import { Input } from '@/components/ui/input'
+     7→import { Label } from '@/components/ui/label'
+     8→import {
+     9→  Dialog,
+    10→  DialogContent,
+    11→  DialogDescription,
+    12→  DialogHeader,
+    13→  DialogTitle,
+    14→  DialogTrigger,
+    15→} from '@/components/ui/dialog'
+    16→import { Skeleton } from '@/components/ui/skeleton'
+    17→import { useToast } from '@/hooks/use-toast'
+    18→import { AdminPanel } from '@/components/tournament/admin-panel'
+    19→import { Podium } from '@/components/tournament/podium'
+    20→import { StandingsTable } from '@/components/tournament/standings-table'
+    21→import { RecapPoster } from '@/components/tournament/poster'
+    22→import type { MatchWithResults, StandingRow } from '@/lib/tournament'
+    23→import {
+    24→  ChevronDown,
+    25→  Crown,
+    26→  Download,
+    27→  Flame,
+    28→  History,
+    29→  ImageDown,
+    30→  Layers,
+    31→  LogOut,
+    32→  Radio,
+    33→  Settings2,
+    34→  Shield,
+    35→  Swords,
+    36→  Timer,
+    37→  Trophy,
+    38→  Users,
+    39→} from 'lucide-react'
+    40→
+    41→interface StandingsResponse {
+    42→  standings: StandingRow[]
+    43→  totalMatches: number
+    44→  updatedAt: string
+    45→}
+    46→
+    47→export interface TournamentInfo {
+    48→  id: string
+    49→  name: string
+    50→  createdAt: string
+    51→  _count: { matches: number }
+    52→}
+    53→
+    54→export default function Home() {
+    55→  const { toast } = useToast()
+    56→
+    57→  const [tournaments, setTournaments] = useState<TournamentInfo[]>([])
+    58→  const [selectedId, setSelectedId] = useState<string>('')
+    59→
+    60→  const [standings, setStandings] = useState<StandingRow[]>([])
+    61→  const [totalMatches, setTotalMatches] = useState(0)
+    62→  const [matches, setMatches] = useState<MatchWithResults[]>([])
+    63→  const [loading, setLoading] = useState(true)
+    64→  const [exporting, setExporting] = useState(false)
+    65→  const [timeStr, setTimeStr] = useState('')
+    66→
+    67→  // ---- Auth admin ----
+    68→  const [authChecked, setAuthChecked] = useState(false)
+    69→  const [isAdmin, setIsAdmin] = useState(false)
+    70→  const [adminEmail, setAdminEmail] = useState('')
+    71→  const [loginEmail, setLoginEmail] = useState('')
+    72→  const [loginPassword, setLoginPassword] = useState('')
+    73→  const [loggingIn, setLoggingIn] = useState(false)
+    74→
+    75→  const posterRef = useRef<HTMLDivElement>(null)
+    76→
+    77→  const selected = tournaments.find((t) => t.id === selectedId)
+    78→
+    79→  // ---------------- Auth ----------------
+    80→  const refreshAuth = useCallback(async () => {
+    81→    try {
+    82→      const res = await fetch('/api/auth')
+    83→      const data = await res.json()
+    84→      setIsAdmin(Boolean(data.authenticated))
+    85→      setAdminEmail(data.email ?? '')
+    86→    } catch {
+    87→      setIsAdmin(false)
+    88→    } finally {
+    89→      setAuthChecked(true)
+    90→    }
+    91→  }, [])
+    92→
+    93→  const login = async () => {
+    94→    if (!loginEmail.trim() || !loginPassword) return
+    95→    setLoggingIn(true)
+    96→    try {
+    97→      const res = await fetch('/api/auth', {
+    98→        method: 'POST',
+    99→        headers: { 'Content-Type': 'application/json' },
+   100→        body: JSON.stringify({ email: loginEmail, password: loginPassword }),
+   101→      })
+   102→      const data = await res.json()
+   103→      if (!res.ok) throw new Error(data?.error || 'Login gagal.')
+   104→      setIsAdmin(true)
+   105→      setAdminEmail(data.email ?? loginEmail.toLowerCase())
+   106→      setLoginPassword('')
+   107→      toast({ title: 'Login berhasil', description: 'Selamat datang, Admin!' })
+   108→    } catch (e) {
+   109→      toast({
+   110→        title: 'Login gagal',
+   111→        description: e instanceof Error ? e.message : 'Terjadi kesalahan.',
+   112→        variant: 'destructive',
+   113→      })
+   114→    } finally {
+   115→      setLoggingIn(false)
+   116→    }
+   117→  }
+   118→
+   119→  const logout = async () => {
+   120→    try {
+   121→      await fetch('/api/auth', { method: 'DELETE' })
+   122→    } finally {
+   123→      setIsAdmin(false)
+   124→      setAdminEmail('')
+   125→      toast({ title: 'Telah keluar', description: 'Sesi admin diakhiri.' })
+   126→    }
+   127→  }
+   128→
+   129→  // ---------------- Data ----------------
+   130→  const fetchTournaments = useCallback(async (): Promise<TournamentInfo[]> => {
+   131→    try {
+   132→      const res = await fetch('/api/tournaments')
+   133→      if (res.ok) {
+   134→        const data = await res.json()
+   135→        setTournaments(data.tournaments)
+   136→        return data.tournaments as TournamentInfo[]
+   137→      }
+   138→    } catch {
+   139→      // senyap
+   140→    }
+   141→    return []
+   142→  }, [])
+   143→
+   144→  const selectTournament = useCallback((id: string) => {
+   145→    setSelectedId(id)
+   146→    try {
+   147→      localStorage.setItem('ff_active_tournament', id)
+   148→    } catch {
+   149→      // ignore
+   150→    }
+   151→  }, [])
+   152→
+   153→  const fetchData = useCallback(
+   154→    async (tid: string) => {
+   155→      if (!tid) return
+   156→      try {
+   157→        const [standingsRes, matchesRes] = await Promise.all([
+   158→          fetch(`/api/standings?tournamentId=${encodeURIComponent(tid)}`),
+   159→          fetch(`/api/matches?tournamentId=${encodeURIComponent(tid)}`),
+   160→        ])
+   161→        if (standingsRes.ok) {
+   162→          const data: StandingsResponse = await standingsRes.json()
+   163→          setStandings(data.standings)
+   164→          setTotalMatches(data.totalMatches)
+   165→        } else {
+   166→          setStandings([])
+   167→          setTotalMatches(0)
+   168→        }
+   169→        if (matchesRes.ok) {
+   170→          const data = await matchesRes.json()
+   171→          setMatches(data.matches)
+   172→        } else {
+   173→          setMatches([])
+   174→        }
+   175→      } catch {
+   176→        // senyap: polling akan mencoba lagi
+   177→      } finally {
+   178→        setLoading(false)
+   179→        setTimeStr(
+   180→          new Date().toLocaleTimeString('id-ID', {
+   181→            hour: '2-digit',
+   182→            minute: '2-digit',
+   183→            second: '2-digit',
+   184→          })
+   185→        )
+   186→      }
+   187→    },
+   188→    []
+   189→  )
+   190→
+   191→  // Load awal: auth + turnamen (pilih tersimpan / pertama)
+   192→  useEffect(() => {
+   193→    refreshAuth()
+   194→    fetchTournaments().then((list) => {
+   195→      if (list.length > 0) {
+   196→        let saved: string | null = null
+   197→        try {
+   198→          saved = localStorage.getItem('ff_active_tournament')
+   199→        } catch {
+   200→          // ignore
+   201→        }
+   202→        const valid = list.find((t) => t.id === saved)
+   203→        setSelectedId(valid ? saved! : list[0].id)
+   204→      }
+   205→    })
+   206→  }, [refreshAuth, fetchTournaments])
+   207→
+   208→  // Polling live setiap 5 detik
+   209→  useEffect(() => {
+   210→    fetchData(selectedId)
+   211→    const interval = setInterval(() => {
+   212→      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+   213→        fetchData(selectedId)
+   214→      }
+   215→    }, 5000)
+   216→    return () => clearInterval(interval)
+   217→  }, [selectedId, fetchData])
+   218→
+   219→  const refreshAll = useCallback(async () => {
+   220→    await fetchTournaments()
+   221→    await fetchData(selectedId)
+   222→  }, [fetchTournaments, fetchData, selectedId])
+   223→
+   224→  const downloadPoster = async () => {
+   225→    if (!posterRef.current) return
+   226→    setExporting(true)
+   227→    try {
+   228→      const html2canvas = (await import('html2canvas')).default
+   229→
+   230→      // CATATAN: Tailwind 4 memakai warna oklch() yang tidak didukung parser
+   231→      // html2canvas dan membuat proses menggantung. Poster 100% memakai inline
+   232→      // style hex, jadi kita buang semua stylesheet dari klon dokumen agar aman.
+   233→      const capture = html2canvas(posterRef.current, {
+   234→        scale: 2,
+   235→        backgroundColor: '#0a0b0f',
+   236→        useCORS: true,
+   237→        logging: false,
+   238→        onclone: (doc) => {
+   239→          doc
+   240→            .querySelectorAll('style, link[rel="stylesheet"]')
+   241→            .forEach((n) => n.remove())
+   242→        },
+   243→      })
+   244→      const timeout = new Promise<never>((_, reject) =>
+   245→        setTimeout(() => reject(new Error('timeout')), 60000)
+   246→      )
+   247→      const canvas = await Promise.race([capture, timeout])
+   248→      const url = canvas.toDataURL('image/png')
+   249→      const a = document.createElement('a')
+   250→      const slug = (selected?.name ?? 'turnamen').toLowerCase().replace(/\s+/g, '-')
+   251→      a.href = url
+   252→      a.download = `rekap-${slug}-match-${totalMatches}.png`
+   253→      a.click()
+   254→      toast({
+   255→        title: 'Poster rekap berhasil diunduh',
+   256→        description: 'File PNG kualitas tinggi telah disimpan.',
+   257→      })
+   258→    } catch {
+   259→      toast({
+   260→        title: 'Gagal membuat gambar',
+   261→        description: 'Coba lagi atau gunakan screenshot manual.',
+   262→        variant: 'destructive',
+   263→      })
+   264→    } finally {
+   265→      setExporting(false)
+   266→    }
+   267→  }
+   268→
+   269→  const top3 = standings.slice(0, 3)
+   270→  const totalKills = standings.reduce((acc, r) => acc + r.kills, 0)
+   271→  const displayName = selected?.name ?? 'TURNAMEN FREE FIRE'
+   272→
+   273→  return (
+   274→    <div className="dark relative flex min-h-screen flex-col bg-[#06070b] text-zinc-100">
+   275→      {/* ================= Background gambar full-page ================= */}
+   276→      <div aria-hidden className="pointer-events-none fixed inset-0 z-0">
+   277→        <img
+   278→          src="/bg-page.jpg"
+   279→          alt=""
+   280→          className="h-full w-full object-cover opacity-45"
+   281→        />
+   282→        <div className="absolute inset-0 bg-gradient-to-b from-[#06070b]/55 via-[#06070b]/82 to-[#06070b]" />
+   283→        <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_top,rgba(240,199,94,0.07),transparent_55%)]" />
+   284→      </div>
+   285→
+   286→      {/* ================= Hero Header ================= */}
+   287→      <header className="relative z-10 overflow-hidden">
+   288→        <img
+   289→          src="/bg-hero.jpg"
+   290→          alt=""
+   291→          className="absolute inset-0 h-full w-full object-cover"
+   292→        />
+   293→        <div className="absolute inset-0 bg-gradient-to-r from-[#06070b]/92 via-[#06070b]/55 to-[#06070b]/85" />
+   294→        <div className="absolute inset-0 bg-gradient-to-b from-transparent via-transparent to-[#06070b]" />
+   295→
+   296→        <div className="relative mx-auto w-full max-w-6xl px-4 pb-12 pt-10 sm:px-6 sm:pb-14 sm:pt-14">
+   297→          <div className="flex flex-wrap items-start justify-between gap-4">
+   298→            <div className="min-w-0 flex-1">
+   299→              <span className="inline-flex items-center gap-2 whitespace-nowrap rounded-full border border-amber-300/30 bg-black/40 px-3.5 py-1.5 text-[10px] font-black uppercase tracking-[0.28em] text-amber-200 backdrop-blur-md">
+   300→                <Shield className="h-3 w-3" />
+   301→                Sistem Skoring Resmi
+   302→              </span>
+   303→              <h1 className="text-gold mt-4 font-display text-3xl font-black uppercase leading-[1.08] tracking-wide drop-shadow-[0_4px_24px_rgba(0,0,0,0.8)] sm:text-5xl sm:leading-[1.05]">
+   304→                {displayName}
+   305→              </h1>
+   306→              <p className="mt-3 max-w-xl text-sm text-zinc-300/90 sm:text-base">
+   307→                Parsing papan skor otomatis via AI Vision · akumulasi poin lintas
+   308→                match secara real-time untuk penonton.
+   309→              </p>
+   310→            </div>
+   311→
+   312→            <div className="flex flex-col items-end gap-3">
+   313→              <span className="glass-deep inline-flex items-center gap-2 rounded-full px-4 py-2 text-xs font-black tracking-widest text-red-300">
+   314→                <span className="relative flex h-2.5 w-2.5">
+   315→                  <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-red-400 opacity-70" />
+   316→                  <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-red-500" />
+   317→                </span>
+   318→                LIVE
+   319→                {totalMatches > 0 && (
+   320→                  <span className="text-amber-200">· {totalMatches} MATCH</span>
+   321→                )}
+   322→              </span>
+   323→              {timeStr && (
+   324→                <span className="text-[11px] tracking-wider text-zinc-400">
+   325→                  Diperbarui {timeStr}
+   326→                </span>
+   327→              )}
+   328→            </div>
+   329→          </div>
+   330→
+   331→          {/* Stat strip */}
+   332→          <div className="mt-9 grid grid-cols-2 gap-3 sm:grid-cols-4">
+   333→            <HeroStat icon={<Trophy className="h-4 w-4" />} label="Match Selesai" value={totalMatches > 0 ? String(totalMatches) : '—'} />
+   334→            <HeroStat icon={<Users className="h-4 w-4" />} label="Tim Bertanding" value={standings.length > 0 ? String(standings.length) : '—'} />
+   335→            <HeroStat icon={<Swords className="h-4 w-4" />} label="Total Kill" value={totalKills > 0 ? String(totalKills) : '—'} />
+   336→            <HeroStat icon={<Crown className="h-4 w-4" />} label="Puncak Klasemen" value={top3[0]?.teamName ?? '—'} small />
+   337→          </div>
+   338→        </div>
+   339→      </header>
+   340→
+   341→      {/* ================= Pemilih Turnamen (chips) ================= */}
+   342→      {tournaments.length > 0 && (
+   343→        <nav
+   344→          aria-label="Daftar seri turnamen"
+   345→          className="relative z-10 border-b border-white/8 bg-black/30 backdrop-blur-md"
+   346→        >
+   347→          <div className="lux-scroll mx-auto flex w-full max-w-6xl items-center gap-2 overflow-x-auto px-4 py-3 sm:px-6">
+   348→            <span className="mr-1 flex shrink-0 items-center gap-1.5 text-[10px] font-black uppercase tracking-[0.25em] text-zinc-500">
+   349→              <Layers className="h-3.5 w-3.5 text-amber-300" />
+   350→              Seri
+   351→            </span>
+   352→            {tournaments.map((t) => {
+   353→              const active = t.id === selectedId
+   354→              return (
+   355→                <button
+   356→                  key={t.id}
+   357→                  type="button"
+   358→                  onClick={() => selectTournament(t.id)}
+   359→                  aria-pressed={active}
+   360→                  className={`shrink-0 whitespace-nowrap rounded-full border px-4 py-1.5 text-xs font-bold transition-all ${
+   361→                    active
+   362→                      ? 'btn-gold border-amber-200/50'
+   363→                      : 'border-white/12 bg-white/[0.04] text-zinc-300 hover:border-amber-300/40 hover:text-amber-200'
+   364→                  }`}
+   365→                >
+   366→                  {t.name}
+   367→                  <span
+   368→                    className={`ml-1.5 text-[10px] font-semibold ${active ? 'text-[#5a3d06]' : 'text-zinc-500'}`}
+   369→                  >
+   370→                    ({t._count.matches})
+   371→                  </span>
+   372→                </button>
+   373→              )
+   374→            })}
+   375→          </div>
+   376→        </nav>
+   377→      )}
+   378→
+   379→      {/* ================= Konten ================= */}
+   380→      <main className="relative z-10 mx-auto w-full max-w-6xl flex-1 px-4 py-8 sm:px-6">
+   381→        <Tabs defaultValue="klasemen">
+   382→          <TabsList className="glass-deep mb-7 grid w-full max-w-md grid-cols-2 gap-1 rounded-full border-white/10 p-1.5">
+   383→            <TabsTrigger
+   384→              value="klasemen"
+   385→              className="gap-2 rounded-full font-bold tracking-wide text-zinc-400 transition-all data-[state=active]:bg-gradient-to-r data-[state=active]:from-amber-200 data-[state=active]:via-amber-400 data-[state=active]:to-yellow-600 data-[state=active]:text-[#241703] data-[state=active]:shadow-[0_2px_18px_rgba(240,199,94,0.4)]"
+   386→            >
+   387→              <Trophy className="h-4 w-4" /> Klasemen
+   388→            </TabsTrigger>
+   389→            <TabsTrigger
+   390→              value="admin"
+   391→              className="gap-2 rounded-full font-bold tracking-wide text-zinc-400 transition-all data-[state=active]:bg-gradient-to-r data-[state=active]:from-amber-200 data-[state=active]:via-amber-400 data-[state=active]:to-yellow-600 data-[state=active]:text-[#241703] data-[state=active]:shadow-[0_2px_18px_rgba(240,199,94,0.4)]"
+   392→            >
+   393→              <Settings2 className="h-4 w-4" /> Admin
+   394→            </TabsTrigger>
+   395→          </TabsList>
+   396→
+   397→          {/* ---------- TAB KLASMEN (PUBLIK) ---------- */}
+   398→          <TabsContent value="klasemen" className="space-y-8">
+   399→            {loading ? (
+   400→              <div className="space-y-4">
+   401→                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+   402→                  <Skeleton className="glass h-40 rounded-2xl" />
+   403→                  <Skeleton className="glass h-40 rounded-2xl" />
+   404→                  <Skeleton className="glass h-40 rounded-2xl" />
+   405→                </div>
+   406→                <Skeleton className="glass h-96 rounded-2xl" />
+   407→              </div>
+   408→            ) : (
+   409→              <>
+   410→                <section aria-label="Podium 3 besar">
+   411→                  <SectionTitle
+   412→                    icon={<Flame className="h-4 w-4 text-amber-300" />}
+   413→                    title="3 Besar Sementara"
+   414→                  />
+   415→                  <Podium top3={top3} />
+   416→                </section>
+   417→
+   418→                <section aria-label="Tabel klasemen lengkap">
+   419→                  <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+   420→                    <SectionTitle
+   421→                      icon={<Trophy className="h-4 w-4 text-amber-300" />}
+   422→                      title="Klasemen Lengkap"
+   423→                      noLine
+   424→                    />
+   425→                    {/* Export poster */}
+   426→                    <Dialog>
+   427→                      <DialogTrigger asChild>
+   428→                        <Button
+   429→                          size="sm"
+   430→                          className="btn-gold rounded-full border-0 font-black tracking-wide"
+   431→                          disabled={standings.length === 0}
+   432→                        >
+   433→                          <ImageDown className="mr-1.5 h-4 w-4" />
+   434→                          Download Gambar Rekap
+   435→                        </Button>
+   436→                      </DialogTrigger>
+   437→                      <DialogContent className="max-h-[90vh] overflow-y-auto border-white/10 bg-[#0b0d13]/95 backdrop-blur-xl sm:max-w-[860px]">
+   438→                        <DialogHeader>
+   439→                          <DialogTitle className="text-gold font-display uppercase tracking-wide">
+   440→                            Poster Rekap Hasil Turnamen
+   441→                          </DialogTitle>
+   442→                          <DialogDescription className="text-zinc-400">
+   443→                            Pratinjau poster yang akan diunduh (PNG, kualitas 2x).
+   444→                          </DialogDescription>
+   445→                        </DialogHeader>
+   446→                        <div className="overflow-x-auto rounded-xl border border-white/10">
+   447→                          <RecapPoster
+   448→                            ref={posterRef}
+   449→                            tournamentName={displayName}
+   450→                            standings={standings}
+   451→                            totalMatches={totalMatches}
+   452→                          />
+   453→                        </div>
+   454→                        <Button
+   455→                          onClick={downloadPoster}
+   456→                          disabled={exporting || standings.length === 0}
+   457→                          className="btn-gold w-full rounded-full border-0 font-black tracking-wide"
+   458→                        >
+   459→                          <Download className="mr-2 h-4 w-4" />
+   460→                          {exporting ? 'Membuat gambar...' : 'Download PNG'}
+   461→                        </Button>
+   462→                      </DialogContent>
+   463→                    </Dialog>
+   464→                  </div>
+   465→                  <StandingsTable standings={standings} />
+   466→                  <p className="mt-3 text-xs leading-relaxed text-zinc-500">
+   467→                    R = Match dimainkan · K = Total Kill · TP = Total Poin (PP + KP).
+   468→                    Tiebreaker: TP → Kill → Placement terbaik.
+   469→                  </p>
+   470→                </section>
+   471→
+   472→                {/* Riwayat match */}
+   473→                {matches.length > 0 && (
+   474→                  <section aria-label="Riwayat match">
+   475→                    <SectionTitle
+   476→                      icon={<History className="h-4 w-4 text-amber-300" />}
+   477→                      title="Riwayat Match"
+   478→                    />
+   479→                    <div className="space-y-3">
+   480→                      {matches.map((m) => (
+   481→                        <details
+   482→                          key={m.id}
+   483→                          className="glass group rounded-2xl transition-colors hover:border-amber-300/25"
+   484→                        >
+   485→                          <summary className="flex cursor-pointer list-none items-center justify-between px-5 py-4 text-sm font-bold text-zinc-100 [&::-webkit-details-marker]:hidden">
+   486→                            <span className="flex items-center gap-3">
+   487→                              <span className="flex h-8 w-8 items-center justify-center rounded-lg border border-amber-300/30 bg-amber-400/10 text-xs font-black text-amber-200">
+   488→                                {m.matchNumber}
+   489→                              </span>
+   490→                              Match {m.matchNumber}
+   491→                              <span className="text-xs font-normal text-zinc-500">
+   492→                                {m.results.length} tim ·{' '}
+   493→                                {m.results.reduce((a, r) => a + r.kills, 0)} kill
+   494→                              </span>
+   495→                            </span>
+   496→                            <ChevronDown className="h-4 w-4 text-zinc-500 transition-transform group-open:rotate-180" />
+   497→                          </summary>
+   498→                          <div className="lux-scroll max-h-72 overflow-y-auto border-t border-white/8 px-3 pb-3">
+   499→                            <table className="w-full text-xs">
+   500→                              <tbody>
+   501→                                {m.results.map((r) => (
+   502→                                  <tr
+   503→                                    key={r.id}
+   504→                                    className="border-b border-white/5 last:border-0"
+   505→                                  >
+   506→                                    <td className="w-10 py-2 pl-2 text-center font-black text-zinc-500">
+   507→                                      {r.rank}
+   508→                                    </td>
+   509→                                    <td className="py-2 font-semibold text-zinc-200">
+   510→                                      {r.teamName}
+   511→                                    </td>
+   512→                                    <td className="w-14 py-2 text-center tabular-nums text-zinc-400">
+   513→                                      {r.kills} K
+   514→                                    </td>
+   515→                                    <td className="w-16 py-2 text-center font-bold tabular-nums text-amber-300">
+   516→                                      {r.totalPoint} TP
+   517→                                    </td>
+   518→                                  </tr>
+   519→                                ))}
+   520→                              </tbody>
+   521→                            </table>
+   522→                          </div>
+   523→                        </details>
+   524→                      ))}
+   525→                    </div>
+   526→                  </section>
+   527→                )}
+   528→              </>
+   529→            )}
+   530→          </TabsContent>
+   531→
+   532→          {/* ---------- TAB ADMIN ---------- */}
+   533→          <TabsContent value="admin">
+   534→            {!authChecked ? (
+   535→              <div className="glass mx-auto max-w-md rounded-2xl p-8">
+   536→                <Skeleton className="mx-auto h-8 w-48 bg-white/10" />
+   537→                <Skeleton className="mx-auto mt-4 h-10 w-full bg-white/10" />
+   538→                <Skeleton className="mx-auto mt-3 h-10 w-full bg-white/10" />
+   539→              </div>
+   540→            ) : isAdmin ? (
+   541→              <div className="space-y-4">
+   542→                {/* Bar status admin */}
+   543→                <div className="glass-deep flex flex-wrap items-center justify-between gap-3 rounded-2xl px-5 py-3">
+   544→                  <p className="flex items-center gap-2 text-xs font-bold tracking-wide text-amber-200">
+   545→                    <Shield className="h-4 w-4" />
+   546→                    Mode Admin Aktif
+   547→                    <span className="text-zinc-400">· {adminEmail}</span>
+   548→                  </p>
+   549→                  <Button
+   550→                    size="sm"
+   551→                    variant="outline"
+   552→                    onClick={logout}
+   553→                    className="rounded-full border-white/15 bg-white/[0.03] text-zinc-300 hover:bg-red-950/60 hover:text-red-300"
+   554→                  >
+   555→                    <LogOut className="mr-1.5 h-4 w-4" />
+   556→                    Keluar
+   557→                  </Button>
+   558→                </div>
+   559→                <AdminPanel
+   560→                  matches={matches}
+   561→                  tournamentId={selectedId}
+   562→                  tournaments={tournaments}
+   563→                  tournamentName={displayName}
+   564→                  onSelectTournament={selectTournament}
+   565→                  onDataChanged={refreshAll}
+   566→                />
+   567→              </div>
+   568→            ) : (
+   569→              <LoginForm
+   570→                email={loginEmail}
+   571→                password={loginPassword}
+   572→                loggingIn={loggingIn}
+   573→                onEmailChange={setLoginEmail}
+   574→                onPasswordChange={setLoginPassword}
+   575→                onSubmit={login}
+   576→              />
+   577→            )}
+   578→          </TabsContent>
+   579→        </Tabs>
+   580→      </main>
+   581→
+   582→      {/* ================= Footer (sticky bottom) ================= */}
+   583→      <footer className="relative z-10 mt-auto border-t border-white/8 bg-black/40 py-5 backdrop-blur-md">
+   584→        <div className="mx-auto flex w-full max-w-6xl flex-col items-center gap-2 px-4 sm:px-6">
+   585→          <span className="gold-line w-40" aria-hidden />
+   586→          <p className="text-center text-xs leading-relaxed text-zinc-500">
+   587→            Sistem Klasemen Turnamen Free Fire · Parsing screenshot via AI Vision
+   588→            (z.ai) · Klasemen diperbarui otomatis setiap 5 detik
+   589→          </p>
+   590→          <p className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-[0.3em] text-amber-200/60">
+   591→            <Timer className="h-3 w-3" /> Booyah Royale Scoring
+   592→          </p>
+   593→        </div>
+   594→      </footer>
+   595→    </div>
+   596→  )
+   597→}
+   598→
+   599→// ---------------- Komponen kecil ----------------
+   600→
+   601→function SectionTitle({
+   602→  icon,
+   603→  title,
+   604→  noLine,
+   605→}: {
+   606→  icon: React.ReactNode
+   607→  title: string
+   608→  noLine?: boolean
+   609→}) {
+   610→  return (
+   611→    <h2 className="mb-4 flex items-center gap-3 font-display text-sm font-black uppercase tracking-[0.22em] text-amber-200">
+   612→      <span className="flex h-8 w-8 items-center justify-center rounded-lg border border-amber-300/30 bg-amber-400/10">
+   613→        {icon}
+   614→      </span>
+   615→      {title}
+   616→      {!noLine && <span className="gold-line ml-2 flex-1" aria-hidden />}
+   617→    </h2>
+   618→  )
+   619→}
+   620→
+   621→function HeroStat({
+   622→  icon,
+   623→  label,
+   624→  value,
+   625→  small,
+   626→}: {
+   627→  icon: React.ReactNode
+   628→  label: string
+   629→  value: string
+   630→  small?: boolean
+   631→}) {
+   632→  return (
+   633→    <div className="glass-deep rounded-2xl px-4 py-3.5">
+   634→      <p className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-[0.2em] text-zinc-400">
+   635→        <span className="text-amber-300">{icon}</span>
+   636→        {label}
+   637→      </p>
+   638→      <p
+   639→        className={`mt-1.5 truncate font-black tabular-nums text-amber-100 ${
+   640→          small ? 'text-sm tracking-wide' : 'text-2xl'
+   641→        }`}
+   642→        title={value}
+   643→      >
+   644→        {value}
+   645→      </p>
+   646→    </div>
+   647→  )
+   648→}
+   649→
+   650→function LoginForm({
+   651→  email,
+   652→  password,
+   653→  loggingIn,
+   654→  onEmailChange,
+   655→  onPasswordChange,
+   656→  onSubmit,
+   657→}: {
+   658→  email: string
+   659→  password: string
+   660→  loggingIn: boolean
+   661→  onEmailChange: (v: string) => void
+   662→  onPasswordChange: (v: string) => void
+   663→  onSubmit: () => void
+   664→}) {
+   665→  return (
+   666→    <form
+   667→      onSubmit={(e) => {
+   668→        e.preventDefault()
+   669→        onSubmit()
+   670→      }}
+   671→      className="glass mx-auto max-w-md rounded-2xl p-8"
+   672→    >
+   673→      <div className="mb-6 text-center">
+   674→        <span className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-gradient-to-b from-amber-200 via-amber-400 to-amber-600 text-[#241703] shadow-[0_0_30px_rgba(240,199,94,0.4)]">
+   675→          <Shield className="h-7 w-7" />
+   676→        </span>
+   677→        <h2 className="text-gold mt-4 font-display text-xl font-black uppercase tracking-wider">
+   678→          Login Admin
+   679→        </h2>
+   680→        <p className="mt-1 text-xs text-zinc-400">
+   681→          Masukkan email & sandi untuk mengelola turnamen.
+   682→        </p>
+   683→      </div>
+   684→
+   685→      <div className="space-y-4">
+   686→        <div className="space-y-1.5">
+   687→          <Label htmlFor="admin-email" className="text-zinc-300">
+   688→            Email
+   689→          </Label>
+   690→          <Input
+   691→            id="admin-email"
+   692→            type="email"
+   693→            autoComplete="username"
+   694→            value={email}
+   695→            onChange={(e) => onEmailChange(e.target.value)}
+   696→            placeholder="admin@email.com"
+   697→            className="border-white/10 bg-black/40 text-zinc-100 placeholder:text-zinc-600 focus-visible:ring-amber-300/40"
+   698→          />
+   699→        </div>
+   700→        <div className="space-y-1.5">
+   701→          <Label htmlFor="admin-password" className="text-zinc-300">
+   702→            Sandi
+   703→          </Label>
+   704→          <Input
+   705→            id="admin-password"
+   706→            type="password"
+   707→            autoComplete="current-password"
+   708→            value={password}
+   709→            onChange={(e) => onPasswordChange(e.target.value)}
+   710→            placeholder="••••••••"
+   711→            className="border-white/10 bg-black/40 text-zinc-100 placeholder:text-zinc-600 focus-visible:ring-amber-300/40"
+   712→          />
+   713→        </div>
+   714→        <Button
+   715→          type="submit"
+   716→          disabled={loggingIn || !email.trim() || !password}
+   717→          className="btn-gold w-full rounded-full border-0 font-black"
+   718→        >
+   719→          {loggingIn ? 'Memeriksa...' : 'Masuk'}
+   720→        </Button>
+   721→      </div>
+   722→    </form>
+   723→  )
+   724→}
+   725→
