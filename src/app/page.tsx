@@ -546,7 +546,7 @@ export default function Home() {
                 </div>
                 <StandingsTable standings={standings} trend={trend} />
                 <p className="mt-3 text-xs leading-relaxed text-zinc-500">
-                  R = Match dimainkan · K = Total Kill · TP = Total Poin (PP + KP).
+                  PP = Placement Point · K = Total Kill · KP = Kill Point · TP = Total Poin (PP + KP).
                   Tiebreaker: TP → Kill → Placement di Match 3.
                 </p>
                 </section>
@@ -591,10 +591,13 @@ export default function Home() {
                                     <td className="py-2 font-semibold text-zinc-200">
                                       {r.teamName}
                                     </td>
-                                    <td className="w-14 py-2 text-center tabular-nums text-zinc-400">
+                                    <td className="w-14 whitespace-nowrap py-2 text-center tabular-nums text-zinc-400" title="Placement Point">
+                                      {r.placementPoint} PP
+                                    </td>
+                                    <td className="w-14 whitespace-nowrap py-2 text-center tabular-nums text-zinc-400">
                                       {r.kills} K
                                     </td>
-                                    <td className="w-16 py-2 text-center font-bold tabular-nums text-amber-300">
+                                    <td className="w-16 whitespace-nowrap py-2 text-center font-bold tabular-nums text-amber-300">
                                       {r.totalPoint} TP
                                     </td>
                                   </tr>

@@ -83,8 +83,8 @@ export function StandingsTable({
             <TableHead className="text-[11px] font-black uppercase tracking-[0.18em] text-zinc-400">
               Tim
             </TableHead>
-            <TableHead className="w-14 text-center text-[11px] font-black uppercase tracking-[0.18em] text-zinc-400">
-              R
+            <TableHead className="w-14 text-center text-[11px] font-black uppercase tracking-[0.18em] text-zinc-400" title="Placement Point">
+              PP
             </TableHead>
             <TableHead className="w-16 text-center text-[11px] font-black uppercase tracking-[0.18em] text-zinc-400">
               K
@@ -136,7 +136,7 @@ export function StandingsTable({
                   {row.teamName}
                 </TableCell>
                 <TableCell className="text-center text-sm tabular-nums text-zinc-400">
-                  {row.matchesPlayed}
+                  {row.placementPoints}
                 </TableCell>
                 <TableCell className="text-center text-sm tabular-nums text-zinc-300">
                   {row.kills}
