@@ -42,7 +42,7 @@ export async function POST(request: NextRequest) {
       confirmDuplicate: body?.confirmDuplicate === true,
     }
     const output = await saveMatch(input)
-    return NextResponse.json({ match: output.match, learned: output.learned, duplicateOf: output.duplicateOf }, { status: 201 })
+    return NextResponse.json({ match: output.match, duplicateOf: output.duplicateOf }, { status: 201 })
   } catch (error) {
     if (error instanceof SessionError) return NextResponse.json({ error: error.message }, { status: error.status })
     console.error('POST /api/matches error:', error)

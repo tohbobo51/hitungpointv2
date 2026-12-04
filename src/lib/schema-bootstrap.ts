@@ -94,8 +94,9 @@ ALTER TABLE "Match" ADD COLUMN IF NOT EXISTS "deletedBy" TEXT;
 -- Kill per pemain (untuk statistik MVP) disimpan sebagai JSON
 ALTER TABLE "TeamResult" ADD COLUMN IF NOT EXISTS "playerKills" JSONB;
 
--- Sumber alias: 'manual' (diisi admin) atau 'otomatis' (dipelajari sistem)
-ALTER TABLE "TeamAlias" ADD COLUMN IF NOT EXISTS "source" TEXT NOT NULL DEFAULT 'manual';
+-- Fitur alias nama tim sudah dihapus (aplikasi memakai Daftar Tim Resmi).
+-- Tabel lamanya dibuang agar data alias lama tidak dipakai lagi.
+DROP TABLE IF EXISTS "TeamAlias";
 
 -- Sidik jari screenshot: mencegah match ganda karena gambar yang sama
 CREATE TABLE IF NOT EXISTS "ScreenshotHash" (

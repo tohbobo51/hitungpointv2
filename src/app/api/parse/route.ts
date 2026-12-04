@@ -4,9 +4,9 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getActor, type Actor } from '@/lib/access'
 import { takePublicQuota } from '@/lib/public-quota'
 import { GeminiError } from '@/lib/gemini'
-import { parseScoreboard, type ParsedTeamResult } from '@/lib/parse-service'
-import { normalizeRosterInput, parseAliasLines, type RosterAlias, type RosterTeam } from '@/lib/roster'
-import { aliases as aliasesTable, newId, screenshotHashes, sessionDb } from '@/lib/session-db'
+import { parseScoreboard } from '@/lib/parse-service'
+import { normalizeRosterInput, type RosterTeam } from '@/lib/roster'
+import { newId, screenshotHashes, sessionDb } from '@/lib/session-db'
 
 export const maxDuration = 120
 
@@ -67,55 +67,6 @@ async function checkScreenshotDuplicates(
   }
 }
 
-/**
- * Belajar alias otomatis: nama pemain/tim yang dikenali AI dipetakan permanen
- * ke nama tim resmi, supaya match berikutnya langsung cocok persis.
- */
-async function learnAliases(
-  tournamentId: string,
-  roster: RosterTeam[],
-  results: ParsedTeamResult[]
-): Promise<number> {
-  if (roster.length === 0) return 0
-  try {
-    const existing = await sessionDb
-      .select({ alias: aliasesTable.alias })
-      .from(aliasesTable)
-      .where(eq(aliasesTable.tournamentId, tournamentId))
-    if (existing.length >= 150) return 0
-    const known = new Set(existing.map((row) => row.alias.toLowerCase()))
-
-    let learned = 0
-    const seen = new Set<string>()
-    for (const row of results) {
-      const confident =
-        row.matchedBy === 'player' ||
-        (row.rosterStatus === 'ok' && row.rosterName === row.teamName && row.matchedBy !== null)
-      const changed = row.teamName && row.rawName && row.teamName !== row.rawName
-      if (!confident || !changed) continue
-      const key = row.rawName.toLowerCase()
-      if (known.has(key) || seen.has(key)) continue
-      seen.add(key)
-      await sessionDb
-        .insert(aliasesTable)
-        .values({
-          id: newId(),
-          tournamentId,
-          alias: row.rawName,
-          officialName: row.teamName,
-          source: 'otomatis',
-        })
-        .onConflictDoNothing({ target: [aliasesTable.tournamentId, aliasesTable.alias] })
-      known.add(key)
-      learned++
-    }
-    return learned
-  } catch (error) {
-    console.error('Alias learning failed:', error)
-    return 0
-  }
-}
-
 export async function POST(request: NextRequest) {
   // Admin/panitia tanpa batas; pengunjung biasa dibatasi per hari
   const actor: Actor = await getActor(request)
@@ -127,16 +78,6 @@ export async function POST(request: NextRequest) {
     const tournamentId = typeof body?.tournamentId === 'string' ? body.tournamentId.trim() : ''
     const rawMatchNumber = Math.round(Number(body?.matchNumber))
     const matchNumber = Number.isFinite(rawMatchNumber) && rawMatchNumber >= 1 && rawMatchNumber <= 50 ? rawMatchNumber : null
-    const aliasesInput: RosterAlias[] = Array.isArray(body?.aliases)
-      ? parseAliasLines(
-          body.aliases
-            .map((a: unknown) => {
-              const rec = (a ?? {}) as Record<string, unknown>
-              return `${String(rec.alias ?? '')} = ${String(rec.officialName ?? '')}`
-            })
-            .join('\n')
-        )
-      : []
 
     if (images.length === 0) {
       return NextResponse.json(
@@ -178,15 +119,9 @@ export async function POST(request: NextRequest) {
       duplicates = await checkScreenshotDuplicates(tournamentId, imageHashes(images), matchNumber)
     }
 
-    const { results, unknownCount, raw } = await parseScoreboard(images, { roster, aliases: aliasesInput })
+    const { results, unknownCount, raw } = await parseScoreboard(images, { roster })
 
-    // Belajar alias otomatis (hanya admin/panitia, hanya seri yang punya roster)
-    let learned = 0
-    if (tournamentId && actor) {
-      learned = await learnAliases(tournamentId, roster, results)
-    }
-
-    const payload: Record<string, unknown> = { results, unknownCount, raw, learned }
+    const payload: Record<string, unknown> = { results, unknownCount, raw }
     if (duplicates.length > 0) payload.duplicates = duplicates
 
     return NextResponse.json(payload)

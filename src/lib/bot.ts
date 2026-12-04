@@ -3,18 +3,19 @@
 // bot membaca papan skor via AI dan langsung menyimpan match.
 // ============================================================
 
-import { and, eq } from 'drizzle-orm'
+import { and, asc, eq, isNull } from 'drizzle-orm'
 import { GeminiError } from '@/lib/gemini'
 import { parseScoreboard } from '@/lib/parse-service'
-import { saveMatch } from '@/lib/match-service'
-import type { RosterAlias, RosterTeam } from '@/lib/roster'
+import { saveMatch, softDeleteMatch } from '@/lib/match-service'
+import { computeStandings, placementPoint, type MatchWithResults } from '@/lib/tournament'
+import type { RosterTeam } from '@/lib/roster'
 import {
-  aliases as aliasesTable,
   botBindings,
   botPairings,
   botPending,
   matches,
   newId,
+  results,
   sessionDb,
   SessionError,
   teams,
@@ -122,10 +123,15 @@ const HELP_TEXT = [
   '3. Kirim screenshot papan skor (1-2 gambar). Match langsung tersimpan otomatis.',
   '',
   'Perintah lain:',
+  '• `DAFTARTEAMRESMI` — lihat daftar tim resmi + pemainnya',
+  '• `KLASAMEN` — lihat klasemen sementara seri ini',
+  '• `MATCH` — daftar match yang sudah tersimpan',
   '• `SIMPAN <nomor>` — proses screenshot yang sudah dikirim dengan nomor match tertentu',
+  '• `HAPUS <nomor>` — hapus match salah simpan (bisa dipulihkan admin di website)',
   '• `STATUS` — lihat seri yang terhubung',
   '• `BATAL` — buang screenshot yang menunggu',
   '• `UNBIND` — putuskan hubungan chat ini',
+  '• `BANTUAN` — tampilkan pesan ini',
 ].join('\n')
 
 async function bindChat(provider: BotProvider, chatId: string, text: string): Promise<string> {
@@ -175,13 +181,103 @@ async function appendPending(provider: BotProvider, chatId: string, images: stri
   }
 }
 
-async function loadRosterAndAliases(tournamentId: string): Promise<{ roster: RosterTeam[]; aliasList: RosterAlias[] }> {
+async function loadRoster(tournamentId: string): Promise<RosterTeam[]> {
   const rosterRows = await sessionDb.select().from(teams).where(eq(teams.tournamentId, tournamentId))
-  const aliasRows = await sessionDb.select().from(aliasesTable).where(eq(aliasesTable.tournamentId, tournamentId))
-  return {
-    roster: rosterRows.map((t) => ({ name: t.name, players: t.players ?? [] })),
-    aliasList: aliasRows.map((a) => ({ alias: a.alias, officialName: a.officialName })),
+  return rosterRows.map((t) => ({ name: t.name, players: t.players ?? [] }))
+}
+
+/** Teks perintah DAFTARTEAMRESMI: daftar tim resmi + pemainnya */
+async function rosterText(tournamentId: string): Promise<string> {
+  const roster = await loadRoster(tournamentId)
+  if (roster.length === 0) {
+    return '📋 Belum ada Daftar Tim Resmi. Admin bisa mengisinya di panel Admin (kartu Daftar Tim Resmi).'
   }
+  const name = await getTournamentName(tournamentId)
+  const lines = roster.map((t, i) => {
+    const players = t.players ?? []
+    return players.length > 0 ? `${i + 1}. *${t.name}* — ${players.join(', ')}` : `${i + 1}. *${t.name}*`
+  })
+  return [
+    `📋 *Daftar Tim Resmi* — ${name} (${roster.length} tim)`,
+    '',
+    ...lines,
+  ].join('\n')
+}
+
+/** Teks perintah KLASAMEN: klasemen sementara dari match tersimpan */
+async function standingsText(tournamentId: string): Promise<string> {
+  const rows = await sessionDb
+    .select({
+      matchId: results.matchId,
+      matchNumber: matches.matchNumber,
+      rank: results.rank,
+      teamName: results.teamName,
+      kills: results.kills,
+      placementPoint: results.placementPoint,
+      killPoint: results.killPoint,
+      totalPoint: results.totalPoint,
+    })
+    .from(results)
+    .innerJoin(matches, eq(results.matchId, matches.id))
+    .where(and(eq(matches.tournamentId, tournamentId), isNull(matches.deletedAt)))
+    .orderBy(asc(matches.matchNumber), asc(results.rank))
+
+  if (rows.length === 0) {
+    return '🏆 Belum ada match tersimpan di seri ini. Kirim screenshot papan skor untuk mulai.'
+  }
+  const grouped = new Map<number, MatchWithResults>()
+  for (const r of rows) {
+    let m = grouped.get(r.matchId)
+    if (!m) {
+      m = { id: r.matchId, matchNumber: r.matchNumber, createdAt: '', results: [] }
+      grouped.set(r.matchId, m)
+    }
+    m.results.push({
+      rank: r.rank,
+      teamName: r.teamName,
+      kills: r.kills,
+      placementPoint: r.placementPoint,
+      killPoint: r.killPoint,
+      totalPoint: r.totalPoint,
+    })
+  }
+  const standings = computeStandings(Array.from(grouped.values()))
+  const name = await getTournamentName(tournamentId)
+  const lines = standings.slice(0, 12).map((s) => {
+    const delta = s.matchesPlayed > 0 ? `${s.placementPoints} PP · ${s.kills} K` : ''
+    return `${s.position}. *${s.teamName}* — ${s.totalPoints} TP${delta ? ` (${delta})` : ''}`
+  })
+  return [
+    `🏆 *Klasemen ${name}* — ${grouped.size} match`,
+    '',
+    ...lines,
+  ].join('\n')
+}
+
+/** Teks perintah MATCH: daftar match yang sudah tersimpan */
+async function matchListText(tournamentId: string): Promise<string> {
+  const rows = await sessionDb
+    .select({ matchNumber: matches.matchNumber, rank: results.rank, teamName: results.teamName })
+    .from(matches)
+    .leftJoin(results, eq(results.matchId, matches.id))
+    .where(and(eq(matches.tournamentId, tournamentId), isNull(matches.deletedAt)))
+    .orderBy(asc(matches.matchNumber), asc(results.rank))
+
+  const byMatch = new Map<number, string[]>()
+  for (const row of rows) {
+    const list = byMatch.get(row.matchNumber) ?? []
+    if (row.teamName) list.push(`${row.rank}. ${row.teamName}`)
+    byMatch.set(row.matchNumber, list)
+  }
+  if (byMatch.size === 0) {
+    return '📄 Belum ada match tersimpan. Kirim screenshot papan skor untuk menyimpan match.'
+  }
+  const name = await getTournamentName(tournamentId)
+  const lines = Array.from(byMatch.entries()).map(([num, teams_]) => [
+    `*Match ${num}* (${teams_.length} tim):`,
+    ...(teams_.length > 0 ? teams_.slice(0, 12) : ['  (kosong)']),
+  ])
+  return [`📄 *Match tersimpan di ${name}*`, '', ...lines.flat()].join('\n')
 }
 
 function formatSummary(
@@ -219,8 +315,8 @@ async function processAndSave(
     return 'Tidak ada screenshot untuk diproses. Kirim dulu gambarnya.'
   }
   try {
-    const { roster, aliasList } = await loadRosterAndAliases(tournamentId)
-    const parsed = await parseScoreboard(images, { roster, aliases: aliasList })
+    const roster = await loadRoster(tournamentId)
+    const parsed = await parseScoreboard(images, { roster })
     if (parsed.results.length === 0) {
       return '⚠️ AI tidak berhasil membaca papan skor. Kirim gambar yang lebih jelas.'
     }
@@ -236,10 +332,8 @@ async function processAndSave(
       })),
       actor: `bot:${provider}`,
     })
-    // placementPoint dihitung server: 12,9,8,... — tiru matriks resmi
-    const matrix = [12, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0, 0]
-    const pp = (rank: number) => matrix[rank - 1] ?? 0
-    return formatSummary(matchNumber, tournamentName, parsed.results, pp, parsed.unknownCount, out.duplicateOf)
+    // placementPoint dihitung server memakai matriks resmi yang sama dengan website
+    return formatSummary(matchNumber, tournamentName, parsed.results, placementPoint, parsed.unknownCount, out.duplicateOf)
   } catch (error) {
     if (error instanceof SessionError) return `⚠️ ${error.message}`
     if (error instanceof GeminiError) return `⚠️ ${error.message}`
@@ -248,12 +342,13 @@ async function processAndSave(
   }
 }
 
-/** Pesan teks dari panitia: perintah BIND/STATUS/UNBIND/SIMPAN/BATAL */
+/** Pesan teks dari panitia: perintah BIND/STATUS/UNBIND/SIMPAN/BATAL/DAFTARTEAMRESMI/... */
 export async function handleBotText(provider: BotProvider, chatId: string, text: string): Promise<string> {
   const trimmed = text.trim()
   if (!trimmed) return HELP_TEXT
   const upper = trimmed.toUpperCase()
 
+  if (/^\/?(BANTUAN|HELP|MENU|START)$/.test(upper)) return HELP_TEXT
   if (/^\/?(BIND|PAIR)\b/.test(upper)) return bindChat(provider, chatId, trimmed)
 
   const binding = await getBinding(provider, chatId)
@@ -264,6 +359,15 @@ export async function handleBotText(provider: BotProvider, chatId: string, text:
   if (/^\/?STATUS$/.test(upper)) {
     const name = await getTournamentName(binding.tournamentId)
     return `ℹ️ Chat terhubung ke seri *${name}*. Kirim screenshot untuk menyimpan match.`
+  }
+  if (/^\/?(DAFTARTEAMRESMI|DAFTAR|TEAMRESMI|ROSTER)$/.test(upper)) {
+    return rosterText(binding.tournamentId)
+  }
+  if (/^\/?(KLASAMEN|SKOR|STANDINGS|PUNTING)$/.test(upper)) {
+    return standingsText(binding.tournamentId)
+  }
+  if (/^\/?(MATCH|MATCHES|RIWAYAT)$/.test(upper)) {
+    return matchListText(binding.tournamentId)
   }
   if (/^\/?UNBIND$/.test(upper)) {
     await sessionDb.delete(botBindings).where(and(eq(botBindings.provider, provider), eq(botBindings.chatId, chatId)))
@@ -284,6 +388,18 @@ export async function handleBotText(provider: BotProvider, chatId: string, text:
     const num = parseMatchNumber(trimmed)
     await clearPending(provider, chatId)
     return processAndSave(provider, chatId, binding.tournamentId, images, num)
+  }
+  if (/^\/?(HAPUS|DELETE)\b/.test(upper)) {
+    const num = parseMatchNumber(trimmed)
+    if (num === null) return 'Kirim: `HAPUS <nomor match>` — contoh `HAPUS 3`. Match yang dihapus bisa dipulihkan admin di website.'
+    try {
+      await softDeleteMatch(binding.tournamentId, num, `bot:${provider}`)
+      return `🗑️ Match ${num} dihapus dari seri. Data masih bisa dipulihkan admin lewat website (menu Admin → Match Terhapus).`
+    } catch (error) {
+      if (error instanceof SessionError) return `⚠️ ${error.message}`
+      console.error('Bot HAPUS error:', error)
+      return '⚠️ Gagal menghapus match. Coba lagi.'
+    }
   }
   return HELP_TEXT
 }

@@ -160,19 +160,6 @@ model MatchLog {
   @@index([tournamentId, matchNumber])
 }
 
-// Alias nama tim per seri: "EVOS" -> "EVOS Legends"
-// supaya akumulasi poin tidak terpecah karena beda ejaan di screenshot
-model TeamAlias {
-  id           String @id @default(cuid())
-  tournamentId String
-  alias        String
-  officialName String
-  // 'manual' = diisi admin, 'otomatis' = dipelajari sistem dari nama pemain
-  source       String @default("manual")
-
-  @@unique([tournamentId, alias])
-}
-
 // Sidik jari screenshot: mendeteksi gambar yang sama dipakai ulang di match lain
 model ScreenshotHash {
   id           String   @id @default(cuid())

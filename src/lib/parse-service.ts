@@ -5,7 +5,7 @@
 // ============================================================
 
 import { extractJson, generateJson, type GeminiPart } from '@/lib/gemini'
-import { matchRosterEntry, normalizeRosterInput, type RosterAlias, type RosterTeam } from '@/lib/roster'
+import { matchRosterRow, normalizeName, normalizeRosterInput, type RosterTeam } from '@/lib/roster'
 
 const SYSTEM_PROMPT = `Kamu adalah sistem AI parser otomatis khusus untuk turnamen Free Fire. Tugas utama kamu adalah membaca screenshot papan skor (leaderboard) match, mengekstrak data pemain/tim, dan mengembalikan hasil dalam format JSON murni.
 
@@ -19,10 +19,13 @@ ATURAN EKSTRAKSI:
 7. Jika nama tim tidak terbaca sama sekali, gunakan tulisan "TIM ?" sebagai nama.
 8. JANGAN menghitung placement point / kill point / total point — sistem akan menghitungnya otomatis. Kamu HANYA mengekstrak rank, nama tim, dan kill.
 
-ATURAN DAFTAR TIM RESMI (hanya jika daftar diberikan di bawah):
-9. Daftar resmi berisi NAMA TIM dan nama pemain/perwakilannya. Papan skor Free Fire SERING menampilkan NAMA PEMAIN (IGN) di baris tim, bukan nama tim. Jika nama yang terbaca adalah salah satu PEMAIN pada daftar, keluarkan NAMA TIM resminya pada kolom team_name, BUKAN nama pemain. Contoh: terbaca "ONIC Siycho", daftar tim ONIC RAVEN berisi pemain Siycho → team_name = "ONIC RAVEN".
-10. Cocokkan ejaan nama tim ke daftar resmi: jika sama atau mirip (beda huruf besar/kecil, spasi, tanda baca, atau typo ringan), gunakan EJAAN PERSIS seperti yang tertera di daftar.
-11. Jika ada baris di screenshot yang jelas BUKAN bagian dari daftar tim resmi dan bukan nama pemainnya, tetap ekstrak apa adanya — sistem akan menandainya untuk diperiksa admin.
+ATURAN DAFTAR TIM RESMI (HANYA jika daftar diberikan di bawah):
+9. Daftar resmi berisi NAMA TIM beserta nama pemain/perwakilannya. Papan skor Free Fire SERING menampilkan NAMA PEMAIN (IGN) di baris tim, bukan nama tim. Jika nama yang terbaca adalah salah satu PEMAIN pada daftar, keluarkan NAMA TIM resminya pada kolom team_name, BUKAN nama pemain. Contoh: terbaca "ONIC Siycho", daftar tim ONIC RAVEN berisi pemain Siycho → team_name = "ONIC RAVEN".
+10. SETIAP baris papan skor WAJIB dipetakan ke SALAH SATU tim pada daftar resmi — cocokkan lewat nama tim ATAU salah satu nama pemainnya. JANGAN PERNAH mengarang nama tim yang tidak ada di daftar. Semua tim di seri ini pasti ada di daftar; tidak ada tim lain.
+11. Cocokkan ejaan ke daftar resmi: jika sama atau mirip (beda huruf besar/kecil, spasi, tanda baca, simbol, atau typo ringan seperti "SPIDERMAN\`" vs "SPIDERMAN"), gunakan EJAAN PERSIS seperti yang tertera di daftar.
+12. Jika nama pada sebuah baris benar-benar tidak bisa dipastikan milik tim mana (bukan nama tim dan bukan nama pemain di daftar), tulis "TIM ?" saja untuk baris itu — JANGAN menduga-duga nama baru. Sistem akan menandainya untuk diperiksa admin.
+13. Satu tim hanya boleh muncul SEKALI di hasil. Dua baris berbeda TIDAK mungkin milik tim resmi yang sama; jika ejaan dua baris tampak mirip, periksa ulang angka rank dan kill masing-masing sebelum memutuskan.
+14. Batasi jumlah hasil maksimal sebesar jumlah tim di daftar resmi.
 
 FORMAT OUTPUT (WAJIB):
 Kembalikan HANYA objek JSON murni tanpa teks pengantar, tanpa markdown, tanpa code block. Struktur:
@@ -44,13 +47,12 @@ export interface ParsedTeamResult {
   players: ParsedPlayerKill[]
   rosterStatus: 'ok' | 'similar' | 'unknown' | 'none'
   rosterName: string | null
-  matchedBy: 'team' | 'player' | 'alias' | null
+  matchedBy: 'team' | 'player' | null
   matchedPlayer: string | null
 }
 
 export interface ParseScoreboardOptions {
   roster?: RosterTeam[]
-  aliases?: RosterAlias[]
 }
 
 export interface ParseScoreboardResult {
@@ -116,13 +118,15 @@ export async function parseScoreboard(
   options: ParseScoreboardOptions = {}
 ): Promise<ParseScoreboardResult> {
   const roster: RosterTeam[] = normalizeRosterInput(options.roster ?? [])
-  const aliases: RosterAlias[] = Array.isArray(options.aliases) ? options.aliases : []
 
   const introText =
     (images.length === 2
       ? 'Berikut 2 screenshot papan skor untuk 1 match Free Fire (gambar 1 lalu gambar 2). Gabungkan keduanya menjadi 1 daftar lengkap tim sesuai aturan, lalu kembalikan JSON murni.'
       : 'Berikut screenshot papan skor match Free Fire. Ekstrak semua tim sesuai aturan, lalu kembalikan JSON murni.') +
-    (roster.length > 0 ? buildRosterPrompt(roster) : '')
+    (roster.length > 0
+      ? buildRosterPrompt(roster) +
+        `\nDaftar resmi berisi ${roster.length} tim — jumlah baris hasil TIDAK BOLEH lebih dari ${roster.length}.`
+      : '')
 
   const { text: messageContent } = await generateJson(SYSTEM_PROMPT, [
     { text: introText },
@@ -167,7 +171,9 @@ export async function parseScoreboard(
     return true
   })
 
-  // Koreksi ejaan nama tim + terjemahan nama pemain ke nama tim resmi
+  // Koreksi ejaan nama tim + terjemahan nama pemain ke nama tim resmi.
+  // Setiap baris dicocokkan memakai label baris DAN daftar pemain yang terbaca
+  // AI (kecocokan lewat pemain jauh lebih teliti daripada teks label semata).
   const validated: ParsedTeamResult[] = deduped.map((t) => {
     if (roster.length === 0) {
       return {
@@ -179,7 +185,11 @@ export async function parseScoreboard(
         matchedPlayer: null,
       }
     }
-    const m = matchRosterEntry(t.rawName, roster, aliases)
+    const m = matchRosterRow(
+      t.rawName,
+      t.players.map((p) => p.name),
+      roster
+    )
     return {
       ...t,
       teamName: m.status === 'ok' && m.officialName ? m.officialName : t.rawName,
@@ -189,6 +199,24 @@ export async function parseScoreboard(
       matchedPlayer: m.matchedPlayer ?? null,
     }
   })
+
+  // Baris yang sama-sama terpetakan ke satu tim resmi hanya boleh satu:
+  // pertahankan baris dengan rank terkecil, sisanya ditandai ulang agar admin
+  // memeriksa (mencegah dua baris IGN berbeda membuat tim ganda).
+  const claimed = new Set<string>()
+  for (const row of validated) {
+    if (row.rosterStatus !== 'ok' || !row.rosterName) continue
+    const key = normalizeName(row.rosterName)
+    if (!claimed.has(key)) {
+      claimed.add(key)
+      continue
+    }
+    row.rosterStatus = 'unknown'
+    row.rosterName = null
+    row.teamName = row.rawName
+    row.matchedBy = null
+    row.matchedPlayer = null
+  }
 
   const unknownCount = validated.filter((t) => t.rosterStatus === 'unknown').length
   return { results: validated, unknownCount, raw: messageContent }

@@ -29,7 +29,6 @@ import { Separator } from '@/components/ui/separator'
 import { useToast } from '@/hooks/use-toast'
 import {
   AlertTriangle,
-  ArrowLeftRight,
   Calculator,
   Camera,
   Check,
@@ -52,7 +51,6 @@ import {
 import { placementPoint, type MatchWithResults } from '@/lib/tournament'
 import {
   matchRosterEntry,
-  parseAliasLines,
   parseRosterLines,
   formatRosterLine,
   type RosterTeam,
@@ -133,11 +131,6 @@ export function AdminPanel({
   const [botExpiry, setBotExpiry] = useState<string | null>(null)
   const [botLoading, setBotLoading] = useState(false)
   const [, setBotTick] = useState(0)
-
-  // Alias nama tim
-  const [aliasDraft, setAliasDraft] = useState('')
-  const [aliasCount, setAliasCount] = useState(0)
-  const [savingAlias, setSavingAlias] = useState(false)
 
   // Kode akses panitia (/scorer)
   const [scorerCodeDraft, setScorerCodeDraft] = useState('')
@@ -236,10 +229,9 @@ export function AdminPanel({
   }, [botExpiry])
 
   // ---------------- Validasi roster ----------------
-  const aliasList = useMemo(() => parseAliasLines(aliasDraft), [aliasDraft])
   const flagFor = (name: string) => {
     if (roster.length === 0 || !name.trim()) return null
-    return matchRosterEntry(name, roster, aliasList)
+    return matchRosterEntry(name, roster)
   }
   const rosterPlayerCount = useMemo(
     () => roster.reduce((total, team) => total + (team.players?.length ?? 0), 0),
@@ -250,7 +242,7 @@ export function AdminPanel({
     .map((r) => r.teamName.trim())
   const unknownCount = unknownTeams.length
 
-  // ---------------- Muat alias & riwayat versi ----------------
+  // ---------------- Muat riwayat versi ----------------
   const refreshLogs = useCallback((tid: string) => {
     if (!tid) return
     fetch(`/api/logs?tournamentId=${encodeURIComponent(tid)}`)
@@ -261,25 +253,10 @@ export function AdminPanel({
 
   useEffect(() => {
     if (!tournamentId) {
-      setAliasDraft('')
-      setAliasCount(0)
       setLogs([])
       return
     }
-    let cancelled = false
-    fetch(`/api/tournaments/${tournamentId}/aliases`)
-      .then((r) => (r.ok ? r.json() : { aliases: [] }))
-      .then((data) => {
-        if (cancelled) return
-        const list: Array<{ alias: string; officialName: string }> = data?.aliases ?? []
-        setAliasCount(list.length)
-        setAliasDraft(list.map((a) => `${a.alias} = ${a.officialName}`).join('\n'))
-      })
-      .catch(() => {})
     refreshLogs(tournamentId)
-    return () => {
-      cancelled = true
-    }
   }, [tournamentId, matches.length, refreshLogs])
 
   // Muat kode akses panitia (hanya dikirim server ke admin)
@@ -355,7 +332,6 @@ export function AdminPanel({
         body: JSON.stringify({
           images: active,
           rosterTeams: roster,
-          aliases: aliasList,
           tournamentId,
           matchNumber: Number(matchNumber) || null,
         }),
@@ -384,7 +360,6 @@ export function AdminPanel({
             : `${results.length} tim terdeteksi. Periksa dan edit bila perlu sebelum menyimpan.`,
       })
       const duplicates = (data?.duplicates ?? []) as Array<{ matchNumber: number | null }>
-      const learned = Number(data?.learned ?? 0)
       if (duplicates.length > 0) {
         const nums = duplicates
           .map((d) => (d.matchNumber ? `Match ${d.matchNumber}` : 'match tanpa nomor'))
@@ -393,11 +368,6 @@ export function AdminPanel({
           title: '⚠️ Screenshot sudah pernah dipakai',
           description: `Gambar ini tercatat sebelumnya (${nums}). Cek nomor match agar tidak tersimpan dua kali.`,
           variant: 'destructive',
-        })
-      } else if (learned > 0) {
-        toast({
-          title: `${learned} nama baru dipelajari`,
-          description: 'Nama tim/pemain tadi disimpan sebagai alias otomatis untuk match berikutnya.',
         })
       }
     } catch (e) {
@@ -824,64 +794,6 @@ export function AdminPanel({
     }
   }
 
-  // ---------------- Alias nama tim ----------------
-  const saveAlias = async () => {
-    if (!tournamentId) {
-      toast({ title: 'Pilih seri dulu', variant: 'destructive' })
-      return
-    }
-    const aliases: Array<{ alias: string; officialName: string }> = []
-    for (const line of aliasDraft.split('\n')) {
-      const t = line.trim()
-      if (!t) continue
-      const sepIdx = t.search(/=|:/)
-      if (sepIdx === -1) {
-        toast({
-          title: 'Format alias salah',
-          description: `Baris "${t}" tidak memakai tanda =. Contoh benar: EVOS = EVOS Legends`,
-          variant: 'destructive',
-        })
-        return
-      }
-      const alias = t.slice(0, sepIdx).trim()
-      const officialName = t.slice(sepIdx + 1).trim()
-      if (!alias || !officialName) {
-        toast({
-          title: 'Format alias salah',
-          description: `Baris "${t}" tidak lengkap. Contoh benar: EVOS = EVOS Legends`,
-          variant: 'destructive',
-        })
-        return
-      }
-      aliases.push({ alias, officialName })
-    }
-    setSavingAlias(true)
-    try {
-      const res = await fetch(`/api/tournaments/${tournamentId}/aliases`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ aliases }),
-      })
-      const data = await res.json()
-      if (!res.ok) throw new Error(data?.error || 'Gagal menyimpan alias.')
-      const list: Array<{ alias: string; officialName: string }> = data?.aliases ?? []
-      setAliasCount(list.length)
-      setAliasDraft(list.map((a) => `${a.alias} = ${a.officialName}`).join('\n'))
-      toast({
-        title: 'Alias tersimpan',
-        description: `${list.length} alias aktif — dipakai otomatis saat menyimpan match di seri ini.`,
-      })
-    } catch (e) {
-      toast({
-        title: 'Gagal menyimpan alias',
-        description: e instanceof Error ? e.message : 'Terjadi kesalahan.',
-        variant: 'destructive',
-      })
-    } finally {
-      setSavingAlias(false)
-    }
-  }
-
   // ---------------- Kode akses panitia ----------------
   const saveScorerCode = async () => {
     const code = scorerCodeDraft.trim()
@@ -983,7 +895,7 @@ export function AdminPanel({
                 <AlertDialogContent>
                   <AlertDialogHeader>
                     <AlertDialogTitle>{locked ? 'Buka kembali sesi ini?' : selectedSession.status === 'AKAN_DATANG' ? 'Mulai sesi ini?' : 'Tutup sesi ini?'}</AlertDialogTitle>
-                    <AlertDialogDescription>{locked ? 'Admin dan panitia dapat mengoreksi hasil. Arsip sebelumnya tetap tersimpan sampai sesi ditutup kembali.' : 'Penutupan menyimpan snapshot klasemen dan mengunci perubahan match, tim, dan alias.'}</AlertDialogDescription>
+                    <AlertDialogDescription>{locked ? 'Admin dan panitia dapat mengoreksi hasil. Arsip sebelumnya tetap tersimpan sampai sesi ditutup kembali.' : 'Penutupan menyimpan snapshot klasemen dan mengunci perubahan match dan tim.'}</AlertDialogDescription>
                   </AlertDialogHeader>
                   <AlertDialogFooter>
                     <AlertDialogCancel>Batal</AlertDialogCancel>
@@ -1131,13 +1043,13 @@ export function AdminPanel({
                 <table className="w-full text-sm">
                   <thead className="sticky top-0 bg-[#0b0d14] text-xs uppercase tracking-wide text-zinc-400">
                     <tr>
-                      <th className="w-16 px-2 py-2 text-center font-semibold">Rank</th>
+                      <th className="w-12 px-1.5 py-2 text-center font-semibold sm:w-14 sm:px-2">Rank</th>
                       <th className="px-2 py-2 text-left font-semibold">Nama Tim</th>
-                      <th className="w-20 px-2 py-2 text-center font-semibold">Kill</th>
-                      <th className="w-14 px-2 py-2 text-center font-semibold">PP</th>
-                      <th className="w-14 px-2 py-2 text-center font-semibold">KP</th>
-                      <th className="w-16 px-2 py-2 text-center font-semibold text-amber-300">TP</th>
-                      <th className="w-10 px-2 py-2" />
+                      <th className="w-12 px-1.5 py-2 text-center font-semibold sm:w-16 sm:px-2">Kill</th>
+                      <th className="hidden w-14 px-2 py-2 text-center font-semibold sm:table-cell">PP</th>
+                      <th className="hidden w-14 px-2 py-2 text-center font-semibold sm:table-cell">KP</th>
+                      <th className="w-12 px-1.5 py-2 text-center font-semibold text-amber-300 sm:w-16 sm:px-2">TP</th>
+                      <th className="w-8 px-1 py-2 sm:w-10 sm:px-2" />
                     </tr>
                   </thead>
                   <tbody>
@@ -1149,17 +1061,18 @@ export function AdminPanel({
                       return (
                         <tr
                           key={i}
-                          className="border-t border-white/5 [&_input]:h-8 [&_input]:rounded-md [&_input]:border [&_input]:border-white/10 [&_input]:bg-black/40 [&_input]:px-2 [&_input]:text-sm [&_input]:text-zinc-100"
+                          className="border-t border-white/5 [&_input]:h-10 [&_input]:rounded-md [&_input]:border [&_input]:border-white/10 [&_input]:bg-black/40 [&_input]:px-2 [&_input]:text-base [&_input]:text-zinc-100 sm:[&_input]:h-8 sm:[&_input]:text-sm"
                         >
-                          <td className="px-2 py-1.5 text-center">
+                          <td className="px-1.5 py-1.5 text-center sm:px-2">
                             <input
                               type="number"
+                              inputMode="numeric"
                               min={1}
                               value={row.rank}
                               onChange={(e) =>
                                 updateRow(i, { rank: e.target.value })
                               }
-                              className="w-12 text-center"
+                              className="w-10 text-center sm:w-12"
                               aria-label={`Rank tim baris ${i + 1}`}
                             />
                           </td>
@@ -1169,7 +1082,7 @@ export function AdminPanel({
                               onChange={(e) =>
                                 updateRow(i, { teamName: e.target.value })
                               }
-                              className={`w-full ${
+                              className={`w-full min-w-0 ${
                                 flagFor(row.teamName)?.status === 'unknown'
                                   ? 'border-red-400/60'
                                   : ''
@@ -1203,28 +1116,29 @@ export function AdminPanel({
                               return null
                             })()}
                           </td>
-                          <td className="px-2 py-1.5 text-center">
+                          <td className="px-1.5 py-1.5 text-center sm:px-2">
                             <input
                               type="number"
+                              inputMode="numeric"
                               min={0}
                               value={row.kills}
                               onChange={(e) =>
                                 updateRow(i, { kills: e.target.value })
                               }
-                              className="w-14 text-center"
+                              className="w-11 text-center sm:w-14"
                               aria-label={`Kill tim baris ${i + 1}`}
                             />
                           </td>
-                          <td className="px-2 py-1.5 text-center tabular-nums text-zinc-400">
+                          <td className="hidden px-2 py-1.5 text-center tabular-nums text-zinc-400 sm:table-cell">
                             {rank > 0 ? pp : '–'}
                           </td>
-                          <td className="px-2 py-1.5 text-center tabular-nums text-zinc-400">
+                          <td className="hidden px-2 py-1.5 text-center tabular-nums text-zinc-400 sm:table-cell">
                             {kills}
                           </td>
-                          <td className="px-2 py-1.5 text-center font-bold tabular-nums text-amber-300">
+                          <td className="px-1.5 py-1.5 text-center font-bold tabular-nums text-amber-300 sm:px-2">
                             {tp}
                           </td>
-                          <td className="px-2 py-1.5 text-center">
+                          <td className="px-1 py-1.5 text-center sm:px-2">
                             <button
                               type="button"
                               onClick={() => removeRow(i)}
@@ -1594,54 +1508,6 @@ export function AdminPanel({
           </CardContent>
         </Card>
 
-        {/* Alias nama tim */}
-        <Card className="glass rounded-2xl border-white/10">
-          <CardHeader className="pb-3">
-            <CardTitle className="flex items-center gap-2 text-base">
-              <ArrowLeftRight className="h-5 w-5 text-amber-300" />
-              Alias Nama Tim
-              <Badge variant="secondary" className="border border-amber-300/25 bg-amber-400/10 text-amber-200">
-                {aliasCount}
-              </Badge>
-            </CardTitle>
-            <CardDescription className="text-zinc-400">
-              Petakan nama singkat tim ke nama resmi per seri. Contoh:{' '}
-              <span className="text-amber-200">EVOS = EVOS Legends</span> — saat match
-              disimpan, nama di screenshot otomatis diganti nama resmi supaya akumulasi
-              poin tidak terpecah. Untuk nama pemain (mis. Siycho), isi di kartu Daftar Tim
-              Resmi dengan format NamaTim=Perwakilan.
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="space-y-2">
-            <Textarea
-              value={aliasDraft}
-              onChange={(e) => setAliasDraft(e.target.value)}
-              placeholder={'EVOS = EVOS Legends\nRRQ = RRQ Kazu\nBTR = BTR Alter Ego'}
-              rows={4}
-              className="border-white/10 bg-black/40 font-mono text-sm text-zinc-100 placeholder:text-zinc-600 focus-visible:ring-amber-300/40"
-              aria-label="Alias nama tim"
-            />
-            <Button
-              onClick={saveAlias}
-              disabled={savingAlias || !tournamentId || locked}
-              size="sm"
-              className="btn-gold w-full rounded-full border-0 font-black"
-            >
-              {savingAlias ? (
-                <>
-                  <RefreshCcw className="mr-2 h-4 w-4 animate-spin" />
-                  Menyimpan...
-                </>
-              ) : (
-                <>
-                  <Check className="mr-2 h-4 w-4" />
-                  Simpan Alias
-                </>
-              )}
-            </Button>
-          </CardContent>
-        </Card>
-
         {/* Bot WhatsApp/Telegram */}
         <Card className="glass rounded-2xl border-white/10">
           <CardHeader className="pb-3">
@@ -1837,7 +1703,7 @@ export function AdminPanel({
               </Button>
             </div>
             <p className="text-xs leading-relaxed text-zinc-500">
-              Backup JSON berisi seluruh match, roster, alias, dan riwayat versi seri
+              Backup JSON berisi seluruh match, roster, dan riwayat versi seri
               aktif — simpan sebagai arsip atau untuk pemindahan data.
             </p>
           </CardContent>

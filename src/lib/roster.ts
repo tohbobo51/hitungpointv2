@@ -15,12 +15,6 @@ export interface RosterTeam {
   players?: string[]
 }
 
-/** Alias nama tim per seri: "EVOS" -> "EVOS Legends" */
-export interface RosterAlias {
-  alias: string
-  officialName: string
-}
-
 export interface RosterMatchResult {
   status: RosterStatus
   /** Nama resmi di roster (ada saat status ok/similar) */
@@ -28,13 +22,13 @@ export interface RosterMatchResult {
   /** Skor kemiripan 0-1 */
   score: number
   /** Kebetulan lewat mana nama dikenali */
-  matchedBy?: 'team' | 'player' | 'alias'
+  matchedBy?: 'team' | 'player'
   /** Nama pemain yang cocok (jika matchedBy = player) */
   matchedPlayer?: string
 }
 
 export interface MatchRosterOptions {
-  /** Ambang auto-match untuk kemiripan nama tim/alias (default 0.8) */
+  /** Ambang auto-match untuk kemiripan nama tim (default 0.8) */
   autoThreshold?: number
 }
 
@@ -179,36 +173,16 @@ export function formatRosterLine(team: RosterTeam): string {
   return players.length > 0 ? `${team.name}=${players.join(', ')}` : team.name
 }
 
-/** Baca textarea alias: "EVOS = EVOS Legends" (separator = atau :) */
-export function parseAliasLines(text: string): RosterAlias[] {
-  const map = new Map<string, RosterAlias>()
-  for (const line of text.split('\n')) {
-    const trimmed = line.trim()
-    if (!trimmed) continue
-    const sepIdx = trimmed.search(/[=:]/)
-    if (sepIdx === -1) continue
-    const alias = trimmed.slice(0, sepIdx).trim().replace(/\s+/g, ' ').slice(0, 60)
-    const officialName = trimmed.slice(sepIdx + 1).trim().replace(/\s+/g, ' ').slice(0, 60)
-    const key = normalizeName(alias)
-    if (!alias || !officialName || !key || map.has(key)) continue
-    map.set(key, { alias, officialName })
-    if (map.size >= 100) break
-  }
-  return Array.from(map.values())
-}
-
 /**
- * Cocokkan satu nama (bisa nama tim, nama pemain, atau alias) ke roster resmi.
+ * Cocokkan satu nama (nama tim ATAU nama pemain) ke roster resmi.
  * Urutan keputusan:
  *   1. Nama tim persis / mengandung nama resmi  -> ok (ejaan dikoreksi)
  *   2. Nama pemain muncul di baris              -> ok (diterjemahkan ke nama tim)
- *   3. Alias persis                             -> ok
- *   4. Kemiripan fuzzy (tim, pemain, alias)     -> ok / similar / unknown
+ *   3. Kemiripan fuzzy (tim, pemain)            -> ok / similar / unknown
  */
 export function matchRosterEntry(
   teamName: string,
   roster: RosterTeam[],
-  aliases: RosterAlias[] = [],
   options: MatchRosterOptions = {}
 ): RosterMatchResult {
   const target = normalizeName(teamName)
@@ -244,14 +218,7 @@ export function matchRosterEntry(
     }
   }
 
-  // 3) Alias persis
-  for (const alias of aliases) {
-    if (normalizeName(alias.alias) === target) {
-      return { status: 'ok', officialName: alias.officialName.trim(), score: 1, matchedBy: 'alias' }
-    }
-  }
-
-  // 4) Kemiripan fuzzy
+  // 3) Kemiripan fuzzy
   let bestName = ''
   let bestScore = 0
   let bestBy: RosterMatchResult['matchedBy']
@@ -271,9 +238,11 @@ export function matchRosterEntry(
     const cand = normalizeName(official)
     if (!cand) continue
 
-    // Satu nama memuat yang lain (mis. "TIM ALFA" vs "ALFA") → anggap sama
+    // Satu nama memuat yang lain (mis. "TIM ALFA" vs "ALFA") → anggap sama.
+    // Sisi terpendek minimal 4 karakter supaya label generik seperti "TIM ?"
+    // (placeholder AI) tidak sembarangan dicocokkan ke tim "TIM xxx" apa pun.
     const contained = target.includes(cand) || cand.includes(target)
-    if (contained && Math.min(cand.length, target.length) >= 3) {
+    if (contained && Math.min(cand.length, target.length) >= 4) {
       // Skor tinggi tapi proporsional panjang agar pilih kandidat terbaik
       consider(0.9 + Math.min(cand.length, target.length) / (Math.max(cand.length, target.length) * 20), official, 'team')
       continue
@@ -287,18 +256,6 @@ export function matchRosterEntry(
       const score = similarity(target, np)
       if (score >= PLAYER_SIMILAR_THRESHOLD) consider(score, official, 'player', player)
     }
-  }
-
-  for (const alias of aliases) {
-    const official = alias.officialName.trim()
-    const cand = normalizeName(alias.alias)
-    if (!cand) continue
-    const contained = target.includes(cand) || cand.includes(target)
-    if (contained && Math.min(cand.length, target.length) >= 3) {
-      consider(0.9 + Math.min(cand.length, target.length) / (Math.max(cand.length, target.length) * 20), official, 'alias')
-      continue
-    }
-    consider(similarity(target, cand), official, 'alias')
   }
 
   // Pencocokan lewat nama pemain butuh keyakinan lebih tinggi sebelum
@@ -316,15 +273,13 @@ export function matchRosterEntry(
 
 /**
  * Versi lama (string[]) — tetap disediakan agar kode lama tidak rusak.
- * Bisa juga menerima RosterTeam[] dan alias.
  */
 export function matchRoster(
   teamName: string,
-  roster: string[] | RosterTeam[],
-  aliases: RosterAlias[] = []
+  roster: string[] | RosterTeam[]
 ): RosterMatchResult {
   const teams = normalizeRosterInput(roster)
-  return matchRosterEntry(teamName, teams, aliases)
+  return matchRosterEntry(teamName, teams)
 }
 
 /**
@@ -332,11 +287,47 @@ export function matchRoster(
  * Hanya menerima kecocokan persis / nama pemain / kemiripan sangat tinggi,
  * supaya tim baru yang sengaja diketik admin tidak ikut berubah.
  */
-export function resolveOfficialName(
-  input: string,
-  roster: RosterTeam[],
-  aliases: RosterAlias[] = []
-): string {
-  const m = matchRosterEntry(input, roster, aliases, { autoThreshold: 0.9 })
+export function resolveOfficialName(input: string, roster: RosterTeam[]): string {
+  const m = matchRosterEntry(input, roster, { autoThreshold: 0.9 })
   return m.status === 'ok' && m.officialName ? m.officialName : input
+}
+
+/**
+ * Cocokkan SATU BARIS papan skor ke roster resmi memakai semua petunjuk yang ada:
+ *   1. Label baris (nama tim / IGN kapten yang terbaca AI)
+ *   2. Daftar nama pemain yang terbaca AI pada baris tersebut — jika salah satu
+ *      pemainnya ada di daftar resmi, baris ini jelas milik tim tersebut.
+ * Ini membuat pembacaan jauh lebih teliti: papan skor Free Fire sering
+ * menampilkan IGN, dan kecocokan lewat daftar pemain jauh lebih pasti
+ * daripada kemiripan teks semata.
+ */
+export function matchRosterRow(
+  rawName: string,
+  rowPlayers: string[],
+  roster: RosterTeam[],
+  options: MatchRosterOptions = {}
+): RosterMatchResult {
+  // 1) Cocokkan lewat label baris dulu
+  const byLabel = matchRosterEntry(rawName, roster, options)
+  if (byLabel.status === 'ok') return byLabel
+
+  // 2) Cocokkan lewat nama pemain yang terbaca pada baris ini
+  let best: RosterMatchResult | null = null
+  for (const player of rowPlayers) {
+    const m = matchRosterEntry(player, roster, {
+      autoThreshold: Math.max(options.autoThreshold ?? AUTO_MATCH_THRESHOLD, PLAYER_FUZZY_THRESHOLD),
+    })
+    if (m.status === 'ok' && m.officialName) {
+      const candidate: RosterMatchResult = {
+        ...m,
+        matchedBy: 'player',
+        matchedPlayer: m.matchedBy === 'player' ? m.matchedPlayer : player,
+      }
+      if (!best || candidate.score > best.score) best = candidate
+    }
+  }
+  if (best) return best
+
+  // 3) Tidak yakin — kembalikan hasil label (ok/similar/unknown) apa adanya
+  return byLabel
 }

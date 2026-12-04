@@ -171,3 +171,21 @@ Work Log:
 Stage Summary:
 - Panitia bisa input skor dari chat (bot), match ganda terdeteksi sebelum tersimpan, salah hapus bisa dipulihkan, klasemen live tanpa refresh, tren poin & MVP tampil publik.
 - Env opsional untuk bot: TELEGRAM_BOT_TOKEN / WHATSAPP_TOKEN+WHATSAPP_PHONE_NUMBER_ID (tanpa itu fitur bot menampilkan panduan, fitur lain tetap jalan).
+
+Task ID: 8
+Agent: Super Z (main agent)
+Task: AI lebih teliti (kunci ke daftar tim resmi), hapus fitur alias team, kolom Nama Tim review lebih lebar di HP, perintah bot baru (/daftarteamresmi dll).
+
+Work Log:
+- src/lib/roster.ts: fitur alias dihapus total (RosterAlias, parseAliasLines, parameter aliases). Tambahan matchRosterRow(): mencocokkan SATU baris papan skor lewat label baris ATAU daftar nama pemain yang terbaca AI (kecocokan lewat pemain jauh lebih pasti daripada teks label). Containment rule diperketat dari 3 ke 4 karakter agar placeholder "TIM ?" tidak sembarangan dicocokkan ke tim "TIM xxx" mana pun.
+- src/lib/parse-service.ts: prompt diperketat — setiap baris WAJIB dipetakan ke salah satu tim daftar resmi (lewat nama tim ATAU pemainnya), dilarang mengarang nama baru, ejaan simbol/typo harus mengikuti ejaan resmi ("SPIDERMAN`" → "SPIDERMAN"), baris yang tak teridentifikasi ditulis "TIM ?", satu tim hanya boleh sekali, jumlah baris maksimal sebanyak tim di daftar. Validasi server memakai matchRosterRow; dua baris yang terpetakan ke tim resmi yang sama: baris rank terkecil dipertahankan, sisanya ditandai ulang unknown agar diperiksa admin. Daftar resmi diberitahu jumlah timnya di prompt (maks N baris).
+- src/lib/match-service.ts: PENGAMAN DAFTAR RESMI — bila seri punya daftar tim resmi, menyimpan match dengan tim di luar daftar kini DITOLAK (422) dengan pesan daftar tim bermasalah; inilah pengaman utama agar klasemen tidak bisa berisi lebih dari 12 tim karena salah baca AI. Belajar alias otomatis dihapus.
+- Alias dihapus dari seluruh alur: /api/parse (learnAliases), /api/tournaments/[id]/aliases (file dihapus), backup JSON (version 2, tanpa alias), bot, admin panel (kartu Alias Nama Tim + state + toast "dipelajari"), drizzle (tabel TeamAlias), Prisma (model TeamAlias), SCHEMA_SQL kini DROP TABLE IF EXISTS "TeamAlias" (tervalidasi idempoten 2x via PGlite; tabel lama otomatis dibuang saat deploy).
+- UI review (scorer/page.tsx + admin-panel.tsx): input nama tim/kill/rank lebih besar di HP (h-10, text-base agar tidak zoom di iOS), kolom PP/KP yang hanya turunan disembunyikan di layar <sm, lebar kolom Rank/Kill/TP dipangkas — kolom Nama Tim jadi jauh lebih lega, tetap nyaman di desktop.
+- Bot (src/lib/bot.ts): perintah baru DAFTARTEAMRESMI (daftar tim resmi + pemain), KLASAMEN (klasemen sementara dari match tersimpan), MATCH (daftar match tersimpan + isi), HAPUS <nomor> (soft delete, bisa dipulihkan admin di website), BANTUAN/HELP/START; HELP_TEXT diperbarui; formatSummary kini memakai placementPoint matriks resmi yang sama dengan website.
+- Uji: tsc & eslint bersih, next build sukses, test roster 31/31 lulus (termasuk kasus nyata: "henz emgees`", "acaaa†", "NEXUS★STAR〰", label "TIM ?" + pemain), SCHEMA_SQL idempoten (PGlite 2x, TeamAlias tidak ada setelah migrasi).
+
+Stage Summary:
+- Salah baca AI tidak lagi bisa menambah tim baru di seri berdaftar resmi: AI dipaksa memetakan ke 12 tim resmi, dan kalau tetap ada nama asing, penyimpanan ditolak dengan pesan yang jelas (bot atau web).
+- Klasemen tidak akan lagi memunculkan tim ganda seperti SPIDERMAN vs SPIDERMAN` atau henz emgees dua kali.
+- Panel admin lebih ramping (alias dihapus), input review jauh lebih nyaman di HP, dan panitia bisa cek daftar resmi/klasemen/riwayat langsung dari chat bot.

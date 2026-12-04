@@ -973,12 +973,12 @@ function MatchBlockCard({
             <table className="w-full text-sm">
               <thead className="sticky top-0 bg-[#0b0d14] text-xs uppercase tracking-wide text-zinc-400">
                 <tr>
-                  <th className="w-16 px-2 py-2 text-center font-semibold">Rank</th>
+                  <th className="w-12 px-1.5 py-2 text-center font-semibold sm:w-14 sm:px-2">Rank</th>
                   <th className="px-2 py-2 text-left font-semibold">Nama Tim</th>
-                  <th className="w-20 px-2 py-2 text-center font-semibold">Kill</th>
-                  <th className="w-14 px-2 py-2 text-center font-semibold">PP</th>
-                  <th className="w-16 px-2 py-2 text-center font-semibold text-amber-300">TP</th>
-                  <th className="w-10 px-2 py-2" />
+                  <th className="w-12 px-1.5 py-2 text-center font-semibold sm:w-16 sm:px-2">Kill</th>
+                  <th className="hidden w-14 px-2 py-2 text-center font-semibold sm:table-cell">PP</th>
+                  <th className="w-12 px-1.5 py-2 text-center font-semibold text-amber-300 sm:w-16 sm:px-2">TP</th>
+                  <th className="w-8 px-1 py-2 sm:w-10 sm:px-2" />
                 </tr>
               </thead>
               <tbody>
@@ -990,15 +990,16 @@ function MatchBlockCard({
                   return (
                     <tr
                       key={i}
-                      className="border-t border-white/5 [&_input]:h-8 [&_input]:rounded-md [&_input]:border [&_input]:border-white/10 [&_input]:bg-black/40 [&_input]:px-2 [&_input]:text-sm [&_input]:text-zinc-100"
+                      className="border-t border-white/5 [&_input]:h-10 [&_input]:rounded-md [&_input]:border [&_input]:border-white/10 [&_input]:bg-black/40 [&_input]:px-2 [&_input]:text-base [&_input]:text-zinc-100 sm:[&_input]:h-8 sm:[&_input]:text-sm"
                     >
-                      <td className="px-2 py-1.5 text-center">
+                      <td className="px-1.5 py-1.5 text-center sm:px-2">
                         <input
                           type="number"
+                          inputMode="numeric"
                           min={1}
                           value={row.rank}
                           onChange={(e) => updateRow(i, { rank: e.target.value })}
-                          className="w-12 text-center"
+                          className="w-10 text-center sm:w-12"
                           aria-label={`Rank baris ${i + 1} match ${block.matchNumber}`}
                         />
                       </td>
@@ -1006,7 +1007,7 @@ function MatchBlockCard({
                         <input
                           value={row.teamName}
                           onChange={(e) => updateRow(i, { teamName: e.target.value })}
-                          className={`w-full ${f?.status === 'unknown' ? 'border-red-400/60' : ''}`}
+                          className={`w-full min-w-0 ${f?.status === 'unknown' ? 'border-red-400/60' : ''}`}
                           placeholder="Nama tim..."
                           aria-label={`Nama tim baris ${i + 1} match ${block.matchNumber}`}
                         />
@@ -1026,23 +1027,24 @@ function MatchBlockCard({
                           </button>
                         )}
                       </td>
-                      <td className="px-2 py-1.5 text-center">
+                      <td className="px-1.5 py-1.5 text-center sm:px-2">
                         <input
                           type="number"
+                          inputMode="numeric"
                           min={0}
                           value={row.kills}
                           onChange={(e) => updateRow(i, { kills: e.target.value })}
-                          className="w-14 text-center"
+                          className="w-11 text-center sm:w-14"
                           aria-label={`Kill baris ${i + 1} match ${block.matchNumber}`}
                         />
                       </td>
-                      <td className="px-2 py-1.5 text-center tabular-nums text-zinc-400">
+                      <td className="hidden px-2 py-1.5 text-center tabular-nums text-zinc-400 sm:table-cell">
                         {rank > 0 ? pp : '–'}
                       </td>
-                      <td className="px-2 py-1.5 text-center font-bold tabular-nums text-amber-300">
+                      <td className="px-1.5 py-1.5 text-center font-bold tabular-nums text-amber-300 sm:px-2">
                         {pp + kills}
                       </td>
-                      <td className="px-2 py-1.5 text-center">
+                      <td className="px-1 py-1.5 text-center sm:px-2">
                         <button
                           type="button"
                           onClick={() => removeRow(i)}

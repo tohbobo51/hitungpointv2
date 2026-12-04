@@ -2,15 +2,14 @@
 // Layanan inti penyimpanan match — dipakai bersama oleh:
 //   - POST /api/matches (web admin/panitia)
 //   - Bot WhatsApp/Telegram (/api/bot/*)
-// Fitur: alias + roster + nama pemain, deteksi duplikat antar match,
-// belajar alias otomatis, soft delete friendly, riwayat MatchLog.
+// Fitur: roster + nama pemain, deteksi duplikat antar match,
+// soft delete friendly, riwayat MatchLog.
 // ============================================================
 
 import { and, asc, eq, isNull, ne } from 'drizzle-orm'
 import { calculateResult, type RawTeamResult } from '@/lib/tournament'
-import { resolveOfficialName, type RosterAlias, type RosterTeam } from '@/lib/roster'
+import { resolveOfficialName, type RosterTeam } from '@/lib/roster'
 import {
-  aliases,
   ensureIdentity,
   lockEditableSession,
   matches,
@@ -41,7 +40,6 @@ export interface SaveMatchOutput {
     matchNumber: number
     createdAt: string
   }
-  learned: number
   /** Nomor match lain yang hasilnya identik (bila ada dan diterima) */
   duplicateOf: number | null
 }
@@ -85,8 +83,9 @@ async function findDuplicateMatch(
 
 /**
  * Simpan (upsert) satu match lengkap dengan validasi ketat.
- * - Alias nama tim + nama pemain diterjemahkan ke nama resmi.
- * - Alias baru yang ditemukan otomatis dipelajari (source 'otomatis').
+ * - Nama tim dicocokkan ke Daftar Tim Resmi (ejaan baku, IGN → nama tim).
+ * - Tim di luar daftar resmi DITOLAK bila seri punya daftar resmi — supaya
+ *   pembacaan AI yang salah tidak menciptakan tim ganda/tambahan.
  * - Match dengan susunan hasil identik ditolak kecuali confirmDuplicate.
  * - Match yang sebelumnya dihapus lunak akan dipulihkan otomatis saat disimpan ulang.
  */
@@ -101,19 +100,16 @@ export async function saveMatch(input: SaveMatchInput): Promise<SaveMatchOutput>
   return sessionDb.transaction(async (tx) => {
     await lockEditableSession(tx, tournamentId)
 
-    const aliasRows = await tx.select().from(aliases).where(eq(aliases.tournamentId, tournamentId))
-    const aliasList: RosterAlias[] = aliasRows.map((a) => ({ alias: a.alias, officialName: a.officialName }))
-    const aliasMap = new Map(aliasRows.map((a) => [normalizeTeam(a.alias), a.officialName.trim()]))
-
     const rosterRows = await tx.select().from(teams).where(eq(teams.tournamentId, tournamentId))
     const rosterTeams: RosterTeam[] = rosterRows.map((t) => ({ name: t.name, players: t.players ?? [] }))
+    const rosterNames = new Set(rosterRows.map((t) => normalizeTeam(t.name)))
 
     const seenRanks = new Set<number>()
     const cleaned: Array<RawTeamResult & { inputName: string; playerKills: PlayerKill[] | null }> = raw
       .map((r) => {
         const rank = Math.round(Number(r?.rank))
         const inputName = String(r?.teamName ?? '').trim().replace(/\s+/g, ' ').slice(0, 60)
-        const teamName = aliasMap.get(normalizeTeam(inputName)) ?? resolveOfficialName(inputName, rosterTeams, aliasList)
+        const teamName = resolveOfficialName(inputName, rosterTeams)
         const kills = Math.round(Number(r?.kills))
         if (!Number.isFinite(rank) || rank < 1 || rank > 50)
           throw new SessionError(`Rank tidak valid pada tim "${teamName || '?'}".`, 400)
@@ -141,6 +137,21 @@ export async function saveMatch(input: SaveMatchInput): Promise<SaveMatchOutput>
       names.add(key)
     }
 
+    // Pengaman daftar resmi: bila seri punya daftar tim resmi, tidak boleh ada
+    // tim di luar daftar. Ini mencegah bacaan AI yang salah (mis. nama pemain
+    // dianggap tim) menciptakan tim baru sehingga klasemen jadi lebih banyak
+    // dari jumlah tim resmi.
+    if (rosterNames.size > 0) {
+      const foreign = cleaned.filter((row) => !rosterNames.has(normalizeTeam(row.teamName)))
+      if (foreign.length > 0) {
+        const list = foreign.map((row) => `rank ${row.rank}: "${row.teamName}"`).join(', ')
+        throw new SessionError(
+          `Tim berikut tidak ada di Daftar Tim Resmi: ${list}. Perbaiki namanya di tabel review (pilih dari daftar resmi), atau tambahkan tim tersebut ke Daftar Tim Resmi terlebih dulu.`,
+          422
+        )
+      }
+    }
+
     // Deteksi hasil identik dengan match lain (screen shot sama dipakai dua kali)
     const signature = cleaned.map((r) => JSON.stringify([r.rank, normalizeTeam(r.teamName), r.kills])).join('')
     const duplicateOf = await findDuplicateMatch(tx, tournamentId, matchNumber, signature)
@@ -149,30 +160,6 @@ export async function saveMatch(input: SaveMatchInput): Promise<SaveMatchOutput>
         `Hasil identik dengan Match ${duplicateOf} — kemungkinan screenshot sama dipakai dua kali. Ubah nomor match, atau simpan ulang dengan konfirmasi bila memang benar.`,
         409
       )
-    }
-
-    // Belajar alias otomatis dari koreksi nama (batas 150 alias per seri)
-    let learned = 0
-    const aliasCount = aliasRows.length
-    if (aliasCount < 150) {
-      const changed = new Set<string>()
-      for (const row of cleaned) {
-        const key = normalizeTeam(row.inputName)
-        if (!key || key === normalizeTeam(row.teamName)) continue
-        if (changed.has(key)) continue
-        changed.add(key)
-        await tx
-          .insert(aliases)
-          .values({
-            id: newId(),
-            tournamentId,
-            alias: row.inputName,
-            officialName: row.teamName,
-            source: 'otomatis',
-          })
-          .onConflictDoNothing({ target: [aliases.tournamentId, aliases.alias] })
-        learned++
-      }
     }
 
     // Identitas tim (Tim) dari roster dan hasil match sebelumnya
@@ -264,7 +251,6 @@ export async function saveMatch(input: SaveMatchInput): Promise<SaveMatchOutput>
         matchNumber,
         createdAt: saved.createdAt.toISOString(),
       },
-      learned,
       duplicateOf,
     }
   })
