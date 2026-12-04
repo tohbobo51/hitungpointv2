@@ -130,3 +130,24 @@ Stage Summary:
 - Presentasi live: trend ▲▼ + animasi kilat + terakhir update; mode terang/gelap
 - Backup JSON satu klik per seri; edit match tersimpan tanpa upload ulang
 - Data demo: seri "TURNAMEN FREE FIRE" kini punya Match 3 (dibuat via /scorer, kill ESPORTS ID sengaja diubah ke 30 untuk uji riwayat) — bisa dihapus via admin
+
+---
+Task ID: 6
+Agent: Super Z (main agent)
+Task: Perbaikan bug produksi (skema database & Gemini 503) + daftar tim resmi dengan perwakilan/pemain (NamaTeam=NamaPerwakilan, build otomatis dari screenshot).
+
+Work Log:
+- Log Vercel: 6 klaster error — Prisma P2022 kolom Tournament.status tidak ada (GET/POST /api/tournaments & /riwayat), DATABASE_URL kosong di satu deployment lama, dan Gemini 503 "model high demand". 503 bukan API key invalid; pesan lama menyesatkan.
+- Skema DB: build Vercel sudah tidak menjalankan prisma db push (commit sebelumnya), sehingga migrasi session_archive tidak pernah diterapkan. Ditambah src/lib/schema-bootstrap.ts (DDL idempoten: enum SessionStatus, kolom status/startedAt/closedAt/reopenedAt/reopenedBy, tabel Tim/SessionSnapshot/HasilSesi/SessionAudit, kolom Team.timId/Team.players/TeamResult.timId, indeks) + src/instrumentation.ts yang memanggilnya saat server cold-start. Endpoint admin POST /api/admin/sync-schema untuk memeriksa/memperbaiki manual.
+- Gemini: src/lib/gemini.ts — retry 3x per model, fallback GEMINI_FALLBACK_MODELS, env GEMINI_MODEL, klasifikasi error (API key salah vs 503 sibuk vs 429 kuota vs 404 model). Pesan 503 kini menjelaskan API key tidak bermasalah.
+- Fitur roster: model Team.players (text[]) + Drizzle & Prisma schema sinkron. API /api/tournaments/[id]/teams kini GET/PUT {teams:[{name,players}]} (masih menerima {names} lama).
+- src/lib/roster.ts: matchRosterEntry — mengenali nama tim, typo, alias, DAN nama pemain (IGN) lalu menerjemahkannya ke nama tim resmi (mis. "ONIC Siycho" → "ONIC RAVEN"). parseRosterLines/formatRosterLine untuk format NamaTeam=Perwakilan1, Perwakilan2. resolveOfficialName dipakai saat menyimpan match.
+- API baru POST /api/parse/roster: admin/panitia kirim 1-2 screenshot daftar tim + perwakilan → AI mengembalikan {teams:[{name,players}]}.
+- /api/parse: menerima rosterTeams + aliases; prompt AI diberi aturan nama pemain → nama tim; validasi server-side memakai matchRosterEntry.
+- Admin panel: kartu Daftar Tim Resmi mendukung format NamaTim=Perwakilan, badge jumlah tim+pemain, tombol "Bangun dari Screenshot (AI)" (langsung mengisi & menyimpan daftar). Alias tetap untuk nama tim singkat.
+- Scorer page & backup JSON ikut membawa nama pemain.
+- Uji: 26/26 test pencocokan roster lulus (scripts/test_roster.ts), DDL divalidasi 2x berjalan dengan PGlite (idempoten, text[] & enum bekerja), tsc & eslint bersih, next build sukses.
+
+Stage Summary:
+- Bug produksi: kolom/tabel yang hilang diperbaiki otomatis saat deploy; error Gemini 503 kadir retry + pesan benar.
+- Daftar tim resmi: bisa diketik "NamaTeam=Perwakilan" atau dibangun dari screenshot; AI papan skor otomatis mengubah nama player menjadi nama tim.

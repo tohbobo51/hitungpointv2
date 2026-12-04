@@ -4,6 +4,7 @@ import { db } from '@/lib/db'
 import { getActor, actorLabel } from '@/lib/access'
 import { calculateResult, type RawTeamResult } from '@/lib/tournament'
 import { aliases, ensureIdentity, lockEditableSession, matches, matchLogs, newId, normalizeTeam, results, sessionDb, SessionError, teams } from '@/lib/session-db'
+import { resolveOfficialName, type RosterAlias, type RosterTeam } from '@/lib/roster'
 
 export const dynamic = 'force-dynamic'
 
@@ -32,12 +33,16 @@ export async function POST(request: NextRequest) {
     const match = await sessionDb.transaction(async (tx) => {
       await lockEditableSession(tx, tournamentId)
       const aliasRows = await tx.select().from(aliases).where(eq(aliases.tournamentId, tournamentId))
+      const aliasList: RosterAlias[] = aliasRows.map((a) => ({ alias: a.alias, officialName: a.officialName }))
       const aliasMap = new Map(aliasRows.map((a) => [normalizeTeam(a.alias), a.officialName.trim()]))
+      // Roster + nama pemain: "Siycho" otomatis menjadi "ONIC RAVEN"
+      const rosterRows = await tx.select().from(teams).where(eq(teams.tournamentId, tournamentId))
+      const rosterTeams: RosterTeam[] = rosterRows.map((t) => ({ name: t.name, players: t.players ?? [] }))
       const seenRanks = new Set<number>()
       const cleaned: RawTeamResult[] = raw.map((r) => {
         const rank = Math.round(Number(r?.rank))
         const inputName = String(r?.teamName ?? '').trim().replace(/\s+/g, ' ').slice(0, 60)
-        const teamName = aliasMap.get(normalizeTeam(inputName)) ?? inputName
+        const teamName = aliasMap.get(normalizeTeam(inputName)) ?? resolveOfficialName(inputName, rosterTeams, aliasList)
         const kills = Math.round(Number(r?.kills))
         if (!Number.isFinite(rank) || rank < 1 || rank > 50) throw new SessionError(`Rank tidak valid pada tim "${teamName || '?'}".`, 400)
         if (!teamName) throw new SessionError(`Nama tim kosong pada rank ${rank}.`, 400)

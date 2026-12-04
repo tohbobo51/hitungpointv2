@@ -9,7 +9,7 @@ export const tournaments = pgTable('Tournament', {
   id: text('id').primaryKey(), name: text('name').notNull(), createdAt: timestamp('createdAt').notNull(), status: status('status').notNull(),
   startedAt: timestamp('startedAt'), closedAt: timestamp('closedAt'), reopenedAt: timestamp('reopenedAt'), reopenedBy: text('reopenedBy'),
 })
-export const teams = pgTable('Team', { id: text('id').primaryKey(), tournamentId: text('tournamentId').notNull(), name: text('name').notNull(), timId: text('timId') })
+export const teams = pgTable('Team', { id: text('id').primaryKey(), tournamentId: text('tournamentId').notNull(), name: text('name').notNull(), timId: text('timId'), players: text('players').array().notNull().default([]) })
 export const aliases = pgTable('TeamAlias', { id: text('id').primaryKey(), tournamentId: text('tournamentId').notNull(), alias: text('alias').notNull(), officialName: text('officialName').notNull() })
 export const matches = pgTable('Match', { id: serial('id').primaryKey(), tournamentId: text('tournamentId').notNull(), matchNumber: integer('matchNumber').notNull(), createdAt: timestamp('createdAt').notNull() })
 export const results = pgTable('TeamResult', { id: text('id').primaryKey(), matchId: integer('matchId').notNull(), rank: integer('rank').notNull(), teamName: text('teamName').notNull(), kills: integer('kills').notNull(), placementPoint: integer('placementPoint').notNull(), killPoint: integer('killPoint').notNull(), totalPoint: integer('totalPoint').notNull(), timId: text('timId') })

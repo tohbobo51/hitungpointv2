@@ -28,7 +28,7 @@ import { useToast } from '@/hooks/use-toast'
 import { ThemeToggle } from '@/components/tournament/theme-toggle'
 import { RecapPoster } from '@/components/tournament/poster'
 import { exportPosterToPng } from '@/lib/poster-export'
-import { matchRoster } from '@/lib/roster'
+import { matchRosterEntry, type RosterTeam } from '@/lib/roster'
 import { placementPoint, type MatchWithResults, type StandingRow } from '@/lib/tournament'
 
 interface DraftRow {
@@ -69,7 +69,7 @@ export default function ScorerPage() {
   const [selectedId, setSelectedId] = useState('')
   const [matches, setMatches] = useState<MatchWithResults[]>([])
   const [standings, setStandings] = useState<StandingRow[]>([])
-  const [roster, setRoster] = useState<string[]>([])
+  const [roster, setRoster] = useState<RosterTeam[]>([])
   const [loading, setLoading] = useState(false)
 
   // ---- Mode input ----
@@ -209,7 +209,14 @@ export default function ScorerPage() {
     refreshData(selectedId)
     fetch(`/api/tournaments/${selectedId}/teams`)
       .then((r) => (r.ok ? r.json() : { teams: [] }))
-      .then((data) => setRoster((data?.teams ?? []).map((t: { name: string }) => t.name)))
+      .then((data) =>
+        setRoster(
+          (data?.teams ?? []).map((t: { name: string; players?: string[] }) => ({
+            name: t.name,
+            players: t.players ?? [],
+          }))
+        )
+      )
       .catch(() => {})
   }, [selectedId, code, refreshData])
 
@@ -320,7 +327,7 @@ export default function ScorerPage() {
       const res = await fetch('/api/parse', {
         method: 'POST',
         headers: authHeaders(),
-        body: JSON.stringify({ images: active, roster }),
+        body: JSON.stringify({ images: active, rosterTeams: roster }),
       })
       const data = await res.json()
       if (!res.ok) throw new Error(data?.error || 'Gagal memproses screenshot.')
@@ -427,7 +434,7 @@ export default function ScorerPage() {
 
   const flagFor = (name: string) => {
     if (roster.length === 0 || !name.trim()) return null
-    return matchRoster(name, roster)
+    return matchRosterEntry(name, roster)
   }
 
   const downloadRekap = async () => {

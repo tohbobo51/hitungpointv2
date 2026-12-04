@@ -98,6 +98,9 @@ model Team {
   name         String
   timId        String?
   tim          Tim?       @relation(fields: [timId], references: [id], onDelete: Restrict)
+  // Nama pemain/perwakilan tim — dipakai AI untuk mengenali tim
+  // saat papan skor hanya menampilkan nama pemain (mis. "ONIC Siycho").
+  players      String[]   @default([])
 
   @@unique([tournamentId, name])
   @@index([timId])

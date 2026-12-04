@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { compressToDataUrl } from '@/lib/compress-image'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -48,7 +48,13 @@ import {
   X,
 } from 'lucide-react'
 import { placementPoint, type MatchWithResults } from '@/lib/tournament'
-import { matchRoster } from '@/lib/roster'
+import {
+  matchRosterEntry,
+  parseAliasLines,
+  parseRosterLines,
+  formatRosterLine,
+  type RosterTeam,
+} from '@/lib/roster'
 import type { TournamentInfo } from '@/app/page'
 
 interface DraftRow {
@@ -101,11 +107,13 @@ export function AdminPanel({
   const [parsing, setParsing] = useState(false)
   const [saving, setSaving] = useState(false)
 
-  // Daftar tim resmi (roster) seri aktif
-  const [roster, setRoster] = useState<string[]>([])
+  // Daftar tim resmi (roster) seri aktif: nama tim + nama pemain/perwakilan
+  const [roster, setRoster] = useState<RosterTeam[]>([])
   const [rosterDraft, setRosterDraft] = useState('')
   const [rosterLoading, setRosterLoading] = useState(false)
   const [savingRoster, setSavingRoster] = useState(false)
+  const [buildingRoster, setBuildingRoster] = useState(false)
+  const rosterImageRef = useRef<HTMLInputElement>(null)
   const [confirmSaveOpen, setConfirmSaveOpen] = useState(false)
 
   // Alias nama tim
@@ -147,9 +155,10 @@ export function AdminPanel({
       .then((r) => r.json())
       .then((data) => {
         if (cancelled) return
-        const teams: Array<{ name: string }> = data?.teams ?? []
-        setRoster(teams.map((t) => t.name))
-        setRosterDraft(teams.map((t) => t.name).join('\n'))
+        const teams: Array<{ name: string; players?: string[] }> = data?.teams ?? []
+        const next: RosterTeam[] = teams.map((t) => ({ name: t.name, players: t.players ?? [] }))
+        setRoster(next)
+        setRosterDraft(next.map(formatRosterLine).join('\n'))
       })
       .catch(() => {})
       .finally(() => {
@@ -161,10 +170,15 @@ export function AdminPanel({
   }, [tournamentId])
 
   // ---------------- Validasi roster ----------------
+  const aliasList = useMemo(() => parseAliasLines(aliasDraft), [aliasDraft])
   const flagFor = (name: string) => {
     if (roster.length === 0 || !name.trim()) return null
-    return matchRoster(name, roster)
+    return matchRosterEntry(name, roster, aliasList)
   }
+  const rosterPlayerCount = useMemo(
+    () => roster.reduce((total, team) => total + (team.players?.length ?? 0), 0),
+    [roster]
+  )
   const unknownTeams = rows
     .filter((r) => flagFor(r.teamName)?.status === 'unknown')
     .map((r) => r.teamName.trim())
@@ -272,7 +286,7 @@ export function AdminPanel({
       const res = await fetch('/api/parse', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ images: active, roster }),
+        body: JSON.stringify({ images: active, rosterTeams: roster, aliases: aliasList }),
       })
       if (res.status === 401) {
         throw new Error('Sesi admin habis. Muat ulang halaman lalu login kembali.')
@@ -555,43 +569,113 @@ export function AdminPanel({
   }
 
   // ---------------- Daftar tim resmi ----------------
-  const saveRoster = async () => {
+  const applyRoster = (teams: Array<{ name: string; players?: string[] }>) => {
+    const next: RosterTeam[] = teams.map((t) => ({ name: t.name, players: t.players ?? [] }))
+    setRoster(next)
+    setRosterDraft(next.map(formatRosterLine).join('\n'))
+    return next
+  }
+
+  const persistRoster = async (parsed: RosterTeam[]): Promise<boolean> => {
     if (!tournamentId) {
       toast({
         title: 'Pilih seri dulu',
         description: 'Klik salah satu chip seri sebelum mengisi daftar tim.',
         variant: 'destructive',
       })
-      return
+      return false
     }
-    const names = rosterDraft
-      .split('\n')
-      .map((s) => s.trim())
-      .filter(Boolean)
     setSavingRoster(true)
     try {
       const res = await fetch(`/api/tournaments/${tournamentId}/teams`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ names }),
+        body: JSON.stringify({
+          teams: parsed.map((t) => ({ name: t.name, players: t.players ?? [] })),
+        }),
       })
       const data = await res.json()
       if (!res.ok) throw new Error(data?.error || 'Gagal menyimpan daftar tim.')
-      const teams: Array<{ name: string }> = data?.teams ?? []
-      setRoster(teams.map((t) => t.name))
-      setRosterDraft(teams.map((t) => t.name).join('\n'))
+      const teams: Array<{ name: string; players?: string[] }> = data?.teams ?? []
+      applyRoster(teams)
       toast({
         title: 'Daftar tim resmi tersimpan',
-        description: `${teams.length} tim terdaftar untuk ${tournamentName}. AI hanya menerima tim dari daftar ini.`,
+        description: `${teams.length} tim terdaftar untuk ${tournamentName}. AI mengenali nama tim maupun nama pemainnya.`,
       })
+      return true
     } catch (e) {
       toast({
         title: 'Gagal menyimpan daftar tim',
         description: e instanceof Error ? e.message : 'Terjadi kesalahan.',
         variant: 'destructive',
       })
+      return false
     } finally {
       setSavingRoster(false)
+    }
+  }
+
+  const saveRoster = async () => {
+    const parsed = parseRosterLines(rosterDraft)
+    if (parsed.length === 0) {
+      toast({
+        title: 'Daftar masih kosong',
+        description: 'Tulis nama tim per baris, atau NamaTim=Perwakilan1, Perwakilan2.',
+        variant: 'destructive',
+      })
+      return
+    }
+    await persistRoster(parsed)
+  }
+
+  // Bangun daftar tim + perwakilan otomatis dari screenshot (AI)
+  const buildRosterFromImages = async (files: FileList | null) => {
+    if (!files || files.length === 0) return
+    if (files.length > 2) {
+      toast({
+        title: 'Terlalu banyak gambar',
+        description: 'Maksimal 2 screenshot daftar tim.',
+        variant: 'destructive',
+      })
+      return
+    }
+    setBuildingRoster(true)
+    try {
+      const images = await Promise.all(
+        Array.from(files).map(async (file) => {
+          if (!file.type.startsWith('image/')) throw new Error('File harus berupa gambar.')
+          if (file.size > 8 * 1024 * 1024) throw new Error('Maksimal 8MB per gambar.')
+          return compressToDataUrl(file)
+        })
+      )
+      const res = await fetch('/api/parse/roster', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ images }),
+      })
+      if (res.status === 401) throw new Error('Sesi admin habis. Muat ulang halaman lalu login kembali.')
+      const data = await res.json()
+      if (!res.ok) throw new Error(data?.error || 'Gagal membaca daftar tim.')
+      const teams: Array<{ name: string; players?: string[] }> = data?.teams ?? []
+      if (teams.length === 0) throw new Error('AI tidak menemukan daftar tim pada screenshot.')
+      const parsed: RosterTeam[] = teams.map((t) => ({ name: t.name, players: t.players ?? [] }))
+      applyRoster(parsed)
+      // Langsung simpan supaya daftar resmi terisi otomatis (masih bisa diedit lalu disimpan ulang)
+      const saved = await persistRoster(parsed)
+      if (saved) {
+        toast({
+          title: `${teams.length} tim terbaca dari screenshot`,
+          description: 'Daftar tim resmi sudah terisi dan tersimpan. Periksa kembali bila ada yang keliru.',
+        })
+      }
+    } catch (e) {
+      toast({
+        title: 'Gagal membangun daftar tim',
+        description: e instanceof Error ? e.message : 'Terjadi kesalahan.',
+        variant: 'destructive',
+      })
+    } finally {
+      setBuildingRoster(false)
     }
   }
 
@@ -1280,6 +1364,7 @@ export function AdminPanel({
               Daftar Tim Resmi
               <Badge variant="secondary" className="border border-amber-300/25 bg-amber-400/10 text-amber-200">
                 {roster.length} tim
+                {rosterPlayerCount > 0 ? ` · ${rosterPlayerCount} pemain` : ''}
               </Badge>
             </CardTitle>
             <CardDescription className="text-zinc-400">
@@ -1287,19 +1372,57 @@ export function AdminPanel({
               <span className="font-semibold text-amber-200">
                 {tournamentName || 'seri ini'}
               </span>
-              , satu nama per baris. Saat screenshot diproses AI, tim yang tidak ada di
-              daftar ini (mis. tim dari C2) otomatis ditandai dan tidak langsung tersimpan.
+              . Bisa sekalian nama pemain/perwakilan dengan format{' '}
+              <span className="font-mono text-amber-200">NamaTim=Perwakilan1, Perwakilan2</span>
+              . AI memakai nama pemain itu untuk mengenali tim saat papan skor hanya menampilkan
+              nama player (mis. &quot;ONIC Siycho&quot; → ONIC RAVEN).
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-2">
             <Textarea
               value={rosterDraft}
               onChange={(e) => setRosterDraft(e.target.value)}
-              placeholder={'TIM ALFA ESPORTS\nTIM BRAVO\nTIM CHARLIE\n...'}
-              rows={7}
+              placeholder={'ONIC RAVEN=Siycho, Clover\nEVOS Legends=Botts, Khan\nRRQ KAZU=Velix\n...'}
+              rows={8}
               className="border-white/10 bg-black/40 font-mono text-sm text-zinc-100 placeholder:text-zinc-600 focus-visible:ring-amber-300/40"
               aria-label="Daftar tim resmi"
             />
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                ref={rosterImageRef}
+                type="file"
+                accept="image/*"
+                multiple
+                className="hidden"
+                onChange={(e) => {
+                  void buildRosterFromImages(e.target.files)
+                  e.target.value = ''
+                }}
+              />
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => rosterImageRef.current?.click()}
+                disabled={buildingRoster || !tournamentId || locked}
+                className="border-amber-300/30 bg-black/30 text-amber-200 hover:bg-amber-400/10 hover:text-amber-100"
+              >
+                {buildingRoster ? (
+                  <>
+                    <RefreshCcw className="mr-2 h-4 w-4 animate-spin" />
+                    Membaca daftar...
+                  </>
+                ) : (
+                  <>
+                    <Camera className="mr-2 h-4 w-4" />
+                    Bangun dari Screenshot (AI)
+                  </>
+                )}
+              </Button>
+              <span className="text-xs text-zinc-500">
+                Kirim 1-2 screenshot daftar tim + perwakilan, AI mengisinya otomatis.
+              </span>
+            </div>
             <Button
               onClick={saveRoster}
               disabled={savingRoster || rosterLoading || !tournamentId || locked}
@@ -1319,8 +1442,9 @@ export function AdminPanel({
               )}
             </Button>
             <p className="text-xs leading-relaxed text-zinc-500">
-              Cukup diisi sekali per seri. Nama di daftar ini juga dipakai AI sebagai
-              ejaan baku, jadi klasemen tidak terpecah karena beda ejaan/typo.
+              Cukup diisi sekali per seri. Nama tim di daftar ini dipakai AI sebagai ejaan baku;
+              nama pemain dipakai untuk menerjemahkan baris papan skor yang hanya menampilkan IGN.
+              Tim di luar daftar tetap ditandai merah.
             </p>
           </CardContent>
         </Card>
@@ -1336,10 +1460,11 @@ export function AdminPanel({
               </Badge>
             </CardTitle>
             <CardDescription className="text-zinc-400">
-              Petakan nama singkat ke nama resmi per seri. Contoh:{' '}
+              Petakan nama singkat tim ke nama resmi per seri. Contoh:{' '}
               <span className="text-amber-200">EVOS = EVOS Legends</span> — saat match
               disimpan, nama di screenshot otomatis diganti nama resmi supaya akumulasi
-              poin tidak terpecah.
+              poin tidak terpecah. Untuk nama pemain (mis. Siycho), isi di kartu Daftar Tim
+              Resmi dengan format NamaTim=Perwakilan.
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-2">

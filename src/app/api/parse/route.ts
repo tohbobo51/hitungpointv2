@@ -1,12 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getActor } from '@/lib/access'
-import { matchRoster } from '@/lib/roster'
 import { takePublicQuota } from '@/lib/public-quota'
+import { extractJson, GeminiError, generateJson, type GeminiPart } from '@/lib/gemini'
+import { matchRosterEntry, normalizeRosterInput, type RosterAlias, type RosterTeam } from '@/lib/roster'
 
 export const maxDuration = 120
-
-const GEMINI_MODEL = 'gemini-3.8-flash'
-const GEMINI_URL = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`
 
 const SYSTEM_PROMPT = `Kamu adalah sistem AI parser otomatis khusus untuk turnamen Free Fire. Tugas utama kamu adalah membaca screenshot papan skor (leaderboard) match, mengekstrak data pemain/tim, dan mengembalikan hasil dalam format JSON murni.
 
@@ -20,16 +18,24 @@ ATURAN EKSTRAKSI:
 7. JANGAN menghitung placement point / kill point / total point — sistem akan menghitungnya otomatis. Kamu HANYA mengekstrak rank, nama tim, dan kill.
 
 ATURAN DAFTAR TIM RESMI (hanya jika daftar diberikan di bawah):
-8. Jika user memberikan DAFTAR TIM RESMI, maka nama tim yang terbaca di screenshot WAJIB dicocokkan ke daftar tersebut: jika sama atau mirip (beda huruf besar/kecil, spasi, tanda baca, atau typo ringan), gunakan EJAAN PERSIS seperti yang tertera di daftar.
-9. Jika ada baris di screenshot yang jelas BUKAN bagian dari daftar tim resmi, tetap ekstrak apa adanya — sistem akan menandainya untuk diperiksa admin.
+8. Daftar resmi berisi NAMA TIM dan nama pemain/perwakilannya. Papan skor Free Fire SERING menampilkan NAMA PEMAIN (IGN) di baris tim, bukan nama tim. Jika nama yang terbaca adalah salah satu PEMAIN pada daftar, keluarkan NAMA TIM resminya pada kolom team_name, BUKAN nama pemain. Contoh: terbaca "ONIC Siycho", daftar tim ONIC RAVEN berisi pemain Siycho → team_name = "ONIC RAVEN".
+9. Cocokkan ejaan nama tim ke daftar resmi: jika sama atau mirip (beda huruf besar/kecil, spasi, tanda baca, atau typo ringan), gunakan EJAAN PERSIS seperti yang tertera di daftar.
+10. Jika ada baris di screenshot yang jelas BUKAN bagian dari daftar tim resmi dan bukan nama pemainnya, tetap ekstrak apa adanya — sistem akan menandainya untuk diperiksa admin.
 
 FORMAT OUTPUT (WAJIB):
 Kembalikan HANYA objek JSON murni tanpa teks pengantar, tanpa markdown, tanpa code block. Struktur:
 {"results": [{"rank": 1, "team_name": "Nama Tim", "kills": 15}]}
 Urutkan "results" berdasarkan rank dari kecil ke besar.`
 
-function buildRosterPrompt(roster: string[]): string {
-  const list = roster.map((n, i) => `${i + 1}. ${n}`).join('\n')
+function buildRosterPrompt(roster: RosterTeam[]): string {
+  const list = roster
+    .map((team, i) => {
+      const players = team.players ?? []
+      return players.length > 0
+        ? `${i + 1}. ${team.name} — pemain/perwakilan: ${players.join(', ')}`
+        : `${i + 1}. ${team.name}`
+    })
+    .join('\n')
   return `\n\nDAFTAR TIM RESMI untuk match ini (wajib dipakai sebagai ejaan baku):\n${list}`
 }
 
@@ -39,25 +45,16 @@ interface ParsedTeam {
   kills: number
 }
 
-function extractJson(text: string): ParsedTeam[] | null {
-  if (!text) return null
-  let raw = text.trim()
-  // Buang code block markdown jika ada
-  raw = raw.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '')
-  // Ambil bagian dari { pertama sampai } terakhir
-  const start = raw.indexOf('{')
-  const end = raw.lastIndexOf('}')
-  if (start === -1 || end === -1 || end <= start) return null
-  raw = raw.slice(start, end + 1)
-  try {
-    const obj = JSON.parse(raw)
-    if (obj && Array.isArray(obj.results)) return obj.results as ParsedTeam[]
-    // Fallback: mungkin langsung array di root
-    if (Array.isArray(obj)) return obj as ParsedTeam[]
-    return null
-  } catch {
-    return null
-  }
+function toDataUrlParts(images: string[]): GeminiPart[] {
+  return images.map((url) => {
+    const comma = url.indexOf(',')
+    return {
+      inlineData: {
+        mimeType: url.slice('data:'.length, url.indexOf(';')),
+        data: url.slice(comma + 1),
+      },
+    }
+  })
 }
 
 export async function POST(request: NextRequest) {
@@ -67,8 +64,18 @@ export async function POST(request: NextRequest) {
   try {
     const body = await request.json()
     const images: string[] = Array.isArray(body?.images) ? body.images : []
-    const roster: string[] = Array.isArray(body?.roster)
-      ? body.roster.map((n: unknown) => String(n ?? '').trim().slice(0, 60)).filter(Boolean).slice(0, 50)
+    const roster: RosterTeam[] = normalizeRosterInput(body?.rosterTeams ?? body?.roster)
+    const aliases: RosterAlias[] = Array.isArray(body?.aliases)
+      ? body.aliases
+          .map((a: unknown) => {
+            const rec = (a ?? {}) as Record<string, unknown>
+            return {
+              alias: String(rec.alias ?? '').trim().slice(0, 60),
+              officialName: String(rec.officialName ?? '').trim().slice(0, 60),
+            }
+          })
+          .filter((a: RosterAlias) => a.alias && a.officialName)
+          .slice(0, 100)
       : []
 
     if (images.length === 0) {
@@ -93,14 +100,6 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    const apiKey = process.env.GEMINI_API_KEY
-    if (!apiKey) {
-      return NextResponse.json(
-        { error: 'GEMINI_API_KEY belum diisi di server.' },
-        { status: 500 }
-      )
-    }
-
     if (!actor) {
       if (images.some((img) => img.length > 1_500_000)) {
         return NextResponse.json({ error: 'Ukuran gambar terlalu besar.' }, { status: 413 })
@@ -119,45 +118,18 @@ export async function POST(request: NextRequest) {
         : 'Berikut screenshot papan skor match Free Fire. Ekstrak semua tim sesuai aturan, lalu kembalikan JSON murni.') +
       (roster.length > 0 ? buildRosterPrompt(roster) : '')
 
-    const imageParts = images.map((url) => {
-      const comma = url.indexOf(',')
-      return {
-        inlineData: {
-          mimeType: url.slice('data:'.length, url.indexOf(';')),
-          data: url.slice(comma + 1),
-        },
-      }
-    })
+    const { text: messageContent } = await generateJson(SYSTEM_PROMPT, [
+      { text: introText },
+      ...toDataUrlParts(images),
+    ])
 
-    const response = await fetch(GEMINI_URL, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
-      body: JSON.stringify({
-        systemInstruction: { parts: [{ text: SYSTEM_PROMPT }] },
-        contents: [{ role: 'user', parts: [{ text: introText }, ...imageParts] }],
-        generationConfig: { responseMimeType: 'application/json' },
-      }),
-      signal: AbortSignal.timeout(90_000),
-    })
+    const parsedJson = extractJson(messageContent) as { results?: ParsedTeam[] } | ParsedTeam[] | null
+    const parsed: ParsedTeam[] | null = Array.isArray(parsedJson)
+      ? parsedJson
+      : Array.isArray(parsedJson?.results)
+        ? parsedJson.results
+        : null
 
-    if (!response.ok) {
-      console.error('Gemini error:', response.status, await response.text())
-      const error =
-        response.status === 429
-          ? 'Kuota Gemini habis atau terlalu sering. Coba lagi sebentar.'
-          : `Gemini menolak permintaan (kode ${response.status}). Periksa GEMINI_API_KEY.`
-      return NextResponse.json({ error }, { status: 502 })
-    }
-
-    const completion = await response.json()
-    const parts: Array<{ text?: string; thought?: boolean }> =
-      completion?.candidates?.[0]?.content?.parts ?? []
-    const messageContent = parts
-      .filter((part) => !part.thought)
-      .map((part) => part.text ?? '')
-      .join('')
-
-    const parsed = extractJson(messageContent)
     if (!parsed || parsed.length === 0) {
       return NextResponse.json(
         {
@@ -189,22 +161,30 @@ export async function POST(request: NextRequest) {
     // Lapisan validasi kedua (server-side): cocokkan ke roster resmi seri.
     // 'ok' = tim terdaftar (ejaan dikoreksi ke ejaan resmi bila perlu),
     // 'similar' = mirip tapi perlu konfirmasi admin, 'unknown' = tidak ada di daftar.
-    const validated = roster.length > 0
-      ? deduped.map((t) => {
-          const m = matchRoster(t.teamName, roster)
-          return {
-            ...t,
-            teamName: m.status === 'ok' && m.officialName ? m.officialName : t.teamName,
-            rosterStatus: m.status,
-            rosterName: m.officialName ?? null,
-          }
-        })
-      : deduped.map((t) => ({ ...t, rosterStatus: 'none' as const, rosterName: null }))
+    // Nama pemain (mis. "Siycho") otomatis diterjemahkan ke nama tim resminya.
+    const validated = deduped.map((t) => {
+      if (roster.length === 0) {
+        return { ...t, rosterStatus: 'none' as const, rosterName: null, matchedBy: null, matchedPlayer: null }
+      }
+      const m = matchRosterEntry(t.teamName, roster, aliases)
+      return {
+        ...t,
+        teamName: m.status === 'ok' && m.officialName ? m.officialName : t.teamName,
+        rosterStatus: m.status,
+        rosterName: m.officialName ?? null,
+        matchedBy: m.matchedBy ?? null,
+        matchedPlayer: m.matchedPlayer ?? null,
+      }
+    })
 
     const unknownCount = validated.filter((t) => t.rosterStatus === 'unknown').length
 
     return NextResponse.json({ results: validated, unknownCount, raw: messageContent })
   } catch (error) {
+    if (error instanceof GeminiError) {
+      console.error('Gemini error:', error.code, error.status)
+      return NextResponse.json({ error: error.message, code: error.code }, { status: error.status })
+    }
     console.error('Parse error:', error)
     return NextResponse.json(
       { error: 'Gagal memproses screenshot dengan AI. Coba lagi.' },
