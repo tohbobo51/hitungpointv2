@@ -38,6 +38,7 @@ import {
   ImagePlus,
   KeyRound,
   Layers,
+  MessageSquare,
   Pencil,
   Plus,
   RefreshCcw,
@@ -45,6 +46,7 @@ import {
   ShieldCheck,
   Sparkles,
   Trash2,
+  Undo2,
   X,
 } from 'lucide-react'
 import { placementPoint, type MatchWithResults } from '@/lib/tournament'
@@ -71,6 +73,12 @@ export interface MatchLogEntry {
   before: string | null
   after: string | null
   createdAt: string
+}
+
+interface DeletedMatch {
+  matchNumber: number
+  deletedAt: string | null
+  deletedBy: string | null
 }
 
 interface AdminPanelProps {
@@ -115,6 +123,16 @@ export function AdminPanel({
   const [buildingRoster, setBuildingRoster] = useState(false)
   const rosterImageRef = useRef<HTMLInputElement>(null)
   const [confirmSaveOpen, setConfirmSaveOpen] = useState(false)
+
+  // Match terhapus (soft delete) + pulihkan
+  const [deletedMatches, setDeletedMatches] = useState<DeletedMatch[]>([])
+  const [restoring, setRestoring] = useState<number | null>(null)
+
+  // Bot WhatsApp/Telegram
+  const [botCode, setBotCode] = useState('')
+  const [botExpiry, setBotExpiry] = useState<string | null>(null)
+  const [botLoading, setBotLoading] = useState(false)
+  const [, setBotTick] = useState(0)
 
   // Alias nama tim
   const [aliasDraft, setAliasDraft] = useState('')
@@ -168,6 +186,54 @@ export function AdminPanel({
       cancelled = true
     }
   }, [tournamentId])
+
+  // ---------------- Muat match terhapus (soft delete) ----------------
+  useEffect(() => {
+    if (!tournamentId) {
+      setDeletedMatches([])
+      return
+    }
+    let cancelled = false
+    fetch(`/api/matches?tournamentId=${encodeURIComponent(tournamentId)}&includeDeleted=1`)
+      .then((r) => (r.ok ? r.json() : { matches: [] }))
+      .then((data) => {
+        if (cancelled) return
+        const all = (data?.matches ?? []) as DeletedMatch[]
+        setDeletedMatches(all.filter((m) => m.deletedAt))
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [tournamentId, matches.length])
+
+  // ---------------- Kode pairing bot aktif ----------------
+  useEffect(() => {
+    if (!tournamentId) {
+      setBotCode('')
+      setBotExpiry(null)
+      return
+    }
+    let cancelled = false
+    fetch(`/api/bot/pairing?tournamentId=${encodeURIComponent(tournamentId)}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (cancelled) return
+        setBotCode(data?.code ?? '')
+        setBotExpiry(data?.expiresAt ?? null)
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [tournamentId, matches.length])
+
+  // Detik kedaluwarsa kode bot
+  useEffect(() => {
+    if (!botExpiry) return
+    const t = setInterval(() => setBotTick((v) => v + 1), 1000)
+    return () => clearInterval(t)
+  }, [botExpiry])
 
   // ---------------- Validasi roster ----------------
   const aliasList = useMemo(() => parseAliasLines(aliasDraft), [aliasDraft])
@@ -286,7 +352,13 @@ export function AdminPanel({
       const res = await fetch('/api/parse', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ images: active, rosterTeams: roster, aliases: aliasList }),
+        body: JSON.stringify({
+          images: active,
+          rosterTeams: roster,
+          aliases: aliasList,
+          tournamentId,
+          matchNumber: Number(matchNumber) || null,
+        }),
       })
       if (res.status === 401) {
         throw new Error('Sesi admin habis. Muat ulang halaman lalu login kembali.')
@@ -311,6 +383,23 @@ export function AdminPanel({
             ? `${results.length} tim terdeteksi — ${foreign} tim TIDAK ada di daftar resmi seri ini (tanda merah).`
             : `${results.length} tim terdeteksi. Periksa dan edit bila perlu sebelum menyimpan.`,
       })
+      const duplicates = (data?.duplicates ?? []) as Array<{ matchNumber: number | null }>
+      const learned = Number(data?.learned ?? 0)
+      if (duplicates.length > 0) {
+        const nums = duplicates
+          .map((d) => (d.matchNumber ? `Match ${d.matchNumber}` : 'match tanpa nomor'))
+          .join(', ')
+        toast({
+          title: '⚠️ Screenshot sudah pernah dipakai',
+          description: `Gambar ini tercatat sebelumnya (${nums}). Cek nomor match agar tidak tersimpan dua kali.`,
+          variant: 'destructive',
+        })
+      } else if (learned > 0) {
+        toast({
+          title: `${learned} nama baru dipelajari`,
+          description: 'Nama tim/pemain tadi disimpan sebagai alias otomatis untuk match berikutnya.',
+        })
+      }
     } catch (e) {
       toast({
         title: 'Parsing AI gagal',
@@ -440,6 +529,62 @@ export function AdminPanel({
         description: e instanceof Error ? e.message : 'Terjadi kesalahan.',
         variant: 'destructive',
       })
+    }
+  }
+
+  // ---------------- Pulihkan match terhapus ----------------
+  const restoreMatch = async (num: number) => {
+    setRestoring(num)
+    try {
+      const res = await fetch(
+        `/api/matches/${num}/restore?tournamentId=${encodeURIComponent(tournamentId)}`,
+        { method: 'POST' }
+      )
+      const data = await res.json()
+      if (!res.ok) throw new Error(data?.error || 'Gagal memulihkan match.')
+      toast({
+        title: `Match ${num} dipulihkan`,
+        description: 'Hasil match kembali masuk ke klasemen.',
+      })
+      refreshLogs(tournamentId)
+      await onDataChanged()
+    } catch (e) {
+      toast({
+        title: 'Gagal memulihkan',
+        description: e instanceof Error ? e.message : 'Terjadi kesalahan.',
+        variant: 'destructive',
+      })
+    } finally {
+      setRestoring(null)
+    }
+  }
+
+  // ---------------- Bot WhatsApp/Telegram ----------------
+  const createBotPairing = async () => {
+    if (!tournamentId) return
+    setBotLoading(true)
+    try {
+      const res = await fetch('/api/bot/pairing', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ tournamentId }),
+      })
+      const data = await res.json()
+      if (!res.ok) throw new Error(data?.error || 'Gagal membuat kode pairing.')
+      setBotCode(data.code)
+      setBotExpiry(data.expiresAt)
+      toast({
+        title: 'Kode pairing dibuat',
+        description: 'Kode berlaku 15 menit — kirim BIND <KODE> ke bot dari chat panitia.',
+      })
+    } catch (e) {
+      toast({
+        title: 'Gagal membuat kode',
+        description: e instanceof Error ? e.message : 'Terjadi kesalahan.',
+        variant: 'destructive',
+      })
+    } finally {
+      setBotLoading(false)
     }
   }
 
@@ -1494,6 +1639,144 @@ export function AdminPanel({
                 </>
               )}
             </Button>
+          </CardContent>
+        </Card>
+
+        {/* Bot WhatsApp/Telegram */}
+        <Card className="glass rounded-2xl border-white/10">
+          <CardHeader className="pb-3">
+            <CardTitle className="flex items-center gap-2 text-base">
+              <MessageSquare className="h-5 w-5 text-amber-300" />
+              Bot WhatsApp/Telegram
+            </CardTitle>
+            <CardDescription className="text-zinc-400">
+              Hubungkan chat panitia ke seri ini: buat kode, kirim{' '}
+              <span className="font-mono text-amber-200">BIND KODE</span> ke bot, lalu screenshot
+              yang dikirim langsung dibaca AI dan tersimpan otomatis ke klasemen.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            {botCode ? (
+              <div className="flex flex-wrap items-center gap-3 rounded-xl border border-amber-300/30 bg-amber-400/10 px-4 py-3">
+                <div className="min-w-0">
+                  <p className="text-[10px] font-black uppercase tracking-[0.25em] text-amber-200/80">
+                    Kode Pairing
+                  </p>
+                  <p className="font-mono text-2xl font-black tracking-[0.3em] text-amber-200">{botCode}</p>
+                  <p className="text-xs text-zinc-400">
+                    {botExpiry
+                      ? (() => {
+                          const sisa = Math.max(0, Math.floor((new Date(botExpiry).getTime() - Date.now()) / 1000))
+                          const jam = new Date(botExpiry).toLocaleTimeString('id-ID', {
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          })
+                          return sisa > 0 ? `Kedaluwarsa ${jam} (${Math.floor(sisa / 60)}m ${sisa % 60}s lagi)` : 'Kode kedaluwarsa'
+                        })()
+                      : ''}
+                  </p>
+                </div>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    void navigator.clipboard?.writeText(botCode)
+                    toast({ title: 'Kode disalin', description: 'Kirim BIND <KODE> ke bot dari chat panitia.' })
+                  }}
+                  className="ml-auto rounded-full border-white/15 bg-black/30 text-zinc-200 hover:bg-white/10"
+                >
+                  <Copy className="mr-1.5 h-4 w-4" />
+                  Salin
+                </Button>
+              </div>
+            ) : (
+              <p className="text-xs text-zinc-500">Belum ada kode aktif — buat kode baru di bawah.</p>
+            )}
+            <Button
+              onClick={createBotPairing}
+              disabled={botLoading || !tournamentId || locked}
+              size="sm"
+              className="btn-gold w-full rounded-full border-0 font-black"
+            >
+              {botLoading ? (
+                <>
+                  <RefreshCcw className="mr-2 h-4 w-4 animate-spin" />
+                  Membuat kode...
+                </>
+              ) : (
+                <>
+                  <MessageSquare className="mr-2 h-4 w-4" />
+                  {botCode ? 'Buat Kode Baru' : 'Buat Kode Pairing'}
+                </>
+              )}
+            </Button>
+            <p className="text-xs leading-relaxed text-zinc-500">
+              Perintah bot: <span className="font-mono text-zinc-300">BIND KODE</span> ·{' '}
+              <span className="font-mono text-zinc-300">SIMPAN NOMOR</span> ·{' '}
+              <span className="font-mono text-zinc-300">STATUS</span> ·{' '}
+              <span className="font-mono text-zinc-300">BATAL</span> ·{' '}
+              <span className="font-mono text-zinc-300">UNBIND</span>. Bot butuh env{' '}
+              <span className="font-mono text-zinc-300">TELEGRAM_BOT_TOKEN</span> atau{' '}
+              <span className="font-mono text-zinc-300">WHATSAPP_TOKEN + WHATSAPP_PHONE_NUMBER_ID</span> di Vercel.
+            </p>
+          </CardContent>
+        </Card>
+
+        {/* Match terhapus (soft delete) */}
+        <Card className="glass rounded-2xl border-white/10">
+          <CardHeader className="pb-3">
+            <CardTitle className="flex items-center gap-2 text-base">
+              <Trash2 className="h-5 w-5 text-amber-300" />
+              Match Terhapus
+              <Badge variant="secondary" className="border border-amber-300/25 bg-amber-400/10 text-amber-200">
+                {deletedMatches.length}
+              </Badge>
+            </CardTitle>
+            <CardDescription className="text-zinc-400">
+              Menghapus match kini hanya menyembunyikannya — data bisa dipulihkan bila terlanjur salah.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-2">
+            {deletedMatches.length === 0 ? (
+              <p className="text-xs text-zinc-500">Tidak ada match terhapus di seri ini.</p>
+            ) : (
+              deletedMatches.map((m) => (
+                <div
+                  key={m.matchNumber}
+                  className="flex items-center justify-between gap-3 rounded-xl border border-white/10 bg-black/30 px-3 py-2.5"
+                >
+                  <div className="min-w-0 text-xs text-zinc-400">
+                    <span className="font-black text-zinc-200">Match {m.matchNumber}</span>
+                    {m.deletedAt && (
+                      <span className="ml-2">
+                        dihapus{' '}
+                        {new Date(m.deletedAt).toLocaleString('id-ID', {
+                          day: 'numeric',
+                          month: 'short',
+                          hour: '2-digit',
+                          minute: '2-digit',
+                        })}
+                        {m.deletedBy ? ` oleh ${m.deletedBy}` : ''}
+                      </span>
+                    )}
+                  </div>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={restoring !== null || locked}
+                    onClick={() => void restoreMatch(m.matchNumber)}
+                    className="rounded-full border-emerald-400/30 bg-emerald-400/10 text-emerald-300 hover:bg-emerald-400/20 hover:text-emerald-200"
+                  >
+                    {restoring === m.matchNumber ? (
+                      <RefreshCcw className="mr-1.5 h-4 w-4 animate-spin" />
+                    ) : (
+                      <Undo2 className="mr-1.5 h-4 w-4" />
+                    )}
+                    Pulihkan
+                  </Button>
+                </div>
+              ))
+            )}
           </CardContent>
         </Card>
 

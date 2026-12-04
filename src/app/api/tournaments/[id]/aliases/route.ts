@@ -11,7 +11,7 @@ export async function GET(_request: NextRequest, context: RouteContext) {
   if (!await getAdminSession()) return NextResponse.json({ error: 'Akses ditolak. Silakan login.' }, { status: 401 })
   const { id } = await context.params
   try {
-    const found = await db.teamAlias.findMany({ where: { tournamentId: id }, orderBy: { alias: 'asc' }, select: { id: true, alias: true, officialName: true } })
+    const found = await db.teamAlias.findMany({ where: { tournamentId: id }, orderBy: { alias: 'asc' }, select: { id: true, alias: true, officialName: true, source: true } })
     return NextResponse.json({ aliases: found })
   } catch (error) {
     console.error('GET /api/tournaments/[id]/aliases error:', error)
@@ -39,9 +39,28 @@ export async function PUT(request: NextRequest, context: RouteContext) {
     }
     const found = await sessionDb.transaction(async (tx) => {
       await lockEditableSession(tx, id)
+      // Sumber alias dipertahankan: 'otomatis' tetap otomatis bila nilainya sama
+      const previous = await tx.select().from(aliases).where(eq(aliases.tournamentId, id))
+      const sourceMap = new Map(
+        previous.map((a) => [`${a.alias.trim().toLowerCase()}|${a.officialName.trim().toLowerCase()}`, a.source])
+      )
       await tx.delete(aliases).where(eq(aliases.tournamentId, id))
-      if (cleaned.length) await tx.insert(aliases).values(cleaned.map((a) => ({ id: newId(), tournamentId: id, ...a })))
-      return tx.select({ id: aliases.id, alias: aliases.alias, officialName: aliases.officialName }).from(aliases).where(eq(aliases.tournamentId, id)).orderBy(asc(aliases.alias))
+      if (cleaned.length) {
+        await tx.insert(aliases).values(
+          cleaned.map((a) => ({
+            id: newId(),
+            tournamentId: id,
+            alias: a.alias,
+            officialName: a.officialName,
+            source: sourceMap.get(`${a.alias.toLowerCase()}|${a.officialName.toLowerCase()}`) ?? 'manual',
+          }))
+        )
+      }
+      return tx
+        .select({ id: aliases.id, alias: aliases.alias, officialName: aliases.officialName, source: aliases.source })
+        .from(aliases)
+        .where(eq(aliases.tournamentId, id))
+        .orderBy(asc(aliases.alias))
     })
     return NextResponse.json({ aliases: found })
   } catch (error) {

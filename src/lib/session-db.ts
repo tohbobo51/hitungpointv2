@@ -4,20 +4,30 @@ import { pgTable, pgEnum, text, integer, serial, timestamp, jsonb } from 'drizzl
 import { Pool } from 'pg'
 import { eq } from 'drizzle-orm'
 
+/** Struktur kill per pemain pada satu match (dipakai untuk statistik MVP) */
+export interface PlayerKill {
+  name: string
+  kills: number
+}
+
 const status = pgEnum('SessionStatus', ['AKAN_DATANG', 'BERLANGSUNG', 'SELESAI'])
 export const tournaments = pgTable('Tournament', {
   id: text('id').primaryKey(), name: text('name').notNull(), createdAt: timestamp('createdAt').notNull(), status: status('status').notNull(),
   startedAt: timestamp('startedAt'), closedAt: timestamp('closedAt'), reopenedAt: timestamp('reopenedAt'), reopenedBy: text('reopenedBy'),
 })
 export const teams = pgTable('Team', { id: text('id').primaryKey(), tournamentId: text('tournamentId').notNull(), name: text('name').notNull(), timId: text('timId'), players: text('players').array().notNull().default([]) })
-export const aliases = pgTable('TeamAlias', { id: text('id').primaryKey(), tournamentId: text('tournamentId').notNull(), alias: text('alias').notNull(), officialName: text('officialName').notNull() })
-export const matches = pgTable('Match', { id: serial('id').primaryKey(), tournamentId: text('tournamentId').notNull(), matchNumber: integer('matchNumber').notNull(), createdAt: timestamp('createdAt').notNull() })
-export const results = pgTable('TeamResult', { id: text('id').primaryKey(), matchId: integer('matchId').notNull(), rank: integer('rank').notNull(), teamName: text('teamName').notNull(), kills: integer('kills').notNull(), placementPoint: integer('placementPoint').notNull(), killPoint: integer('killPoint').notNull(), totalPoint: integer('totalPoint').notNull(), timId: text('timId') })
+export const aliases = pgTable('TeamAlias', { id: text('id').primaryKey(), tournamentId: text('tournamentId').notNull(), alias: text('alias').notNull(), officialName: text('officialName').notNull(), source: text('source').notNull().default('manual') })
+export const matches = pgTable('Match', { id: serial('id').primaryKey(), tournamentId: text('tournamentId').notNull(), matchNumber: integer('matchNumber').notNull(), createdAt: timestamp('createdAt').notNull(), deletedAt: timestamp('deletedAt'), deletedBy: text('deletedBy') })
+export const results = pgTable('TeamResult', { id: text('id').primaryKey(), matchId: integer('matchId').notNull(), rank: integer('rank').notNull(), teamName: text('teamName').notNull(), kills: integer('kills').notNull(), placementPoint: integer('placementPoint').notNull(), killPoint: integer('killPoint').notNull(), totalPoint: integer('totalPoint').notNull(), timId: text('timId'), playerKills: jsonb('playerKills').$type<PlayerKill[] | null>() })
 export const matchLogs = pgTable('MatchLog', { id: text('id').primaryKey(), tournamentId: text('tournamentId').notNull(), matchNumber: integer('matchNumber').notNull(), action: text('action').notNull(), actor: text('actor').notNull(), before: text('before'), after: text('after') })
 export const identities = pgTable('Tim', { id: text('id').primaryKey(), name: text('name').notNull(), normalizedName: text('normalizedName').notNull() })
 export const snapshots = pgTable('SessionSnapshot', { id: text('id').primaryKey(), tournamentId: text('tournamentId').notNull(), version: integer('version').notNull(), tournamentName: text('tournamentName').notNull(), matches: jsonb('matches').notNull(), closedAt: timestamp('closedAt').notNull(), closedBy: text('closedBy').notNull() })
 export const sessionResults = pgTable('HasilSesi', { id: text('id').primaryKey(), snapshotId: text('snapshotId').notNull(), timId: text('timId').notNull(), teamName: text('teamName').notNull(), position: integer('position').notNull(), matchesPlayed: integer('matchesPlayed').notNull(), kills: integer('kills').notNull(), placementPoints: integer('placementPoints').notNull(), killPoints: integer('killPoints').notNull(), totalPoints: integer('totalPoints').notNull(), bestRank: integer('bestRank').notNull(), wins: integer('wins').notNull() })
 export const audits = pgTable('SessionAudit', { id: text('id').primaryKey(), tournamentId: text('tournamentId').notNull(), action: text('action').notNull(), actor: text('actor').notNull() })
+export const screenshotHashes = pgTable('ScreenshotHash', { id: text('id').primaryKey(), tournamentId: text('tournamentId').notNull(), matchNumber: integer('matchNumber'), hash: text('hash').notNull(), createdAt: timestamp('createdAt').notNull().defaultNow() })
+export const botBindings = pgTable('BotBinding', { id: text('id').primaryKey(), provider: text('provider').notNull(), chatId: text('chatId').notNull(), tournamentId: text('tournamentId').notNull(), createdAt: timestamp('createdAt').notNull().defaultNow() })
+export const botPairings = pgTable('BotPairing', { id: text('id').primaryKey(), code: text('code').notNull(), tournamentId: text('tournamentId').notNull(), expiresAt: timestamp('expiresAt').notNull(), usedAt: timestamp('usedAt'), createdAt: timestamp('createdAt').notNull().defaultNow() })
+export const botPending = pgTable('BotPending', { id: text('id').primaryKey(), provider: text('provider').notNull(), chatId: text('chatId').notNull(), images: jsonb('images').$type<string[]>().notNull(), updatedAt: timestamp('updatedAt').notNull().defaultNow() })
 
 const globalDb = globalThis as unknown as { sessionPool?: Pool }
 const pool = globalDb.sessionPool ?? new Pool({ connectionString: process.env.DATABASE_URL })

@@ -151,3 +151,23 @@ Work Log:
 Stage Summary:
 - Bug produksi: kolom/tabel yang hilang diperbaiki otomatis saat deploy; error Gemini 503 kadir retry + pesan benar.
 - Daftar tim resmi: bisa diketik "NamaTeam=Perwakilan" atau dibangun dari screenshot; AI papan skor otomatis mengubah nama player menjadi nama tim.
+
+---
+Task ID: 7
+Agent: Super Z (main agent)
+Task: Batch 7 fitur — bot WhatsApp/Telegram, statistik pemain & MVP, soft delete + restore match, deteksi screenshot duplikat (hash), notifikasi real-time SSE, grafik tren poin, koreksi nama otomatis dari riwayat.
+
+Work Log:
+- Skema: Match.deletedAt/deletedBy (soft delete), TeamResult.playerKills (JSONB kill per pemain), TeamAlias.source ('manual'|'otomatis'), tabel baru ScreenshotHash, BotBinding, BotPairing, BotPending → semua masuk SCHEMA_SQL idempoten (validasi 2x berjalan via PGlite) + Drizzle + Prisma.
+- src/lib/match-service.ts: logika simpan match diekstrak dari /api/matches agar dipakai web & bot. Fitur: resolusi alias/roster/nama pemain, penolakan hasil identik antar match (signature rank+tim+kill, 409 konfirmasi), belajar alias otomatis (source 'otomatis', batas 150/seri), restore saat match terhapus disimpan ulang, softDeleteMatch/restoreMatch + log RESTORE.
+- src/lib/parse-service.ts: inti parsing Gemini dipisah dari route (dipakai web & bot). Prompt baru mengekstrak kill per pemain (players[]) → total kill tim dihitung ulang server dari jumlah pemain. /api/parse: terima tournamentId+matchNumber, hash SHA-256 tiap gambar → deteksi + catat ScreenshotHash (respons duplicates[]), belajar alias otomatis (matchedBy player / skor >=0.95), respons learned.
+- Bot: src/lib/bot.ts + webhook /api/bot/telegram & /api/bot/whatsapp (Cloud API, GET verifikasi hub.challenge) + /api/bot/pairing (kode 6 digit, 15 menit). Alur: BIND kode → kirim 1-2 screenshot → AI parse → saveMatch otomatis (nomor otomatis/caption `SIMPAN N`) → balasan ringkasan kill/TP + peringatan tim asing. Env: TELEGRAM_BOT_TOKEN (+TELEGRAM_WEBHOOK_SECRET), WHATSAPP_TOKEN+WHATSAPP_PHONE_NUMBER_ID+WHATSAPP_VERIFY_TOKEN. Proses async via after().
+- Real-time: /api/stream (SSE, polling signature murah tiap 4s, lifetime 45s auto-reconnect) → halaman publik kini refetch hanya saat ada perubahan; fallback polling 15s; badge "Real-time" saat live.
+- Statistik: tab publik baru "Statistik & MVP" (stats-panel.tsx) — MVP pemain (top 3 + tabel), MVP tiap match, konsistensi tim (σ posisi), head-to-head W-L-T + selisih TP; data kill per pemain dari TeamResult.playerKills; edit match dari web mempertahankan playerKills lama.
+- Grafik: tab publik "Grafik Tren Poin" (trend-chart.tsx, recharts) — poin kumulatif per tim per match, toggle 8 besar/semua.
+- Admin panel: kartu Bot WhatsApp/Telegram (kode pairing + countdown + salin), kartu Match Terhapus (daftar + Pulihkan), toast peringatan screenshot duplikat & alias dipelajari; /api/tournaments & /api/standings kini mengecualikan match terhapus.
+- Uji: tsc & eslint bersih, DDL idempoten tervalidasi PGlite (kolom JSONB bekerja), next build sukses, 26/26 test roster lulus.
+
+Stage Summary:
+- Panitia bisa input skor dari chat (bot), match ganda terdeteksi sebelum tersimpan, salah hapus bisa dipulihkan, klasemen live tanpa refresh, tren poin & MVP tampil publik.
+- Env opsional untuk bot: TELEGRAM_BOT_TOKEN / WHATSAPP_TOKEN+WHATSAPP_PHONE_NUMBER_ID (tanpa itu fitur bot menampilkan panduan, fitur lain tetap jalan).

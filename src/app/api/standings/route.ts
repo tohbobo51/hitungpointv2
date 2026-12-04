@@ -9,7 +9,7 @@ export async function GET(request: NextRequest) {
   try {
     const tournamentId = request.nextUrl.searchParams.get('tournamentId') ?? undefined
     const matches = await db.match.findMany({
-      where: tournamentId ? { tournamentId } : undefined,
+      where: tournamentId ? { tournamentId, deletedAt: null } : { deletedAt: null },
       orderBy: { matchNumber: 'asc' },
       include: { results: { orderBy: { rank: 'asc' } } },
     })

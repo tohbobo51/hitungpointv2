@@ -26,6 +26,8 @@ import { AdminPanel } from '@/components/tournament/admin-panel'
 import { Podium } from '@/components/tournament/podium'
 import { StandingsTable } from '@/components/tournament/standings-table'
 import { RecapPoster } from '@/components/tournament/poster'
+import { TrendChart } from '@/components/tournament/trend-chart'
+import { StatsPanel } from '@/components/tournament/stats-panel'
 import { ThemeToggle } from '@/components/tournament/theme-toggle'
 import { exportPosterToPng } from '@/lib/poster-export'
 import { computeTrend, type MatchWithResults, type StandingRow } from '@/lib/tournament'
@@ -40,7 +42,9 @@ import {
   History,
   ImageDown,
   LayoutList,
+  LineChart,
   LogOut,
+  Medal,
   Menu,
   Settings2,
   Shield,
@@ -80,9 +84,11 @@ export default function Home() {
   const [lastUpdateAt, setLastUpdateAt] = useState<string | null>(null)
   const [posterOpen, setPosterOpen] = useState(false)
   const [, setTick] = useState(0)
+  const [sseLive, setSseLive] = useState(false)
+  const sseLiveRef = useRef(false)
 
   // ---- Navigasi ----
-  const [view, setView] = useState<'klasemen' | 'hitung' | 'admin'>('klasemen')
+  const [view, setView] = useState<'klasemen' | 'grafik' | 'statistik' | 'hitung' | 'admin'>('klasemen')
   const [menuOpen, setMenuOpen] = useState(false)
   const [tournamentsLoaded, setTournamentsLoaded] = useState(false)
   // Sesi yang sedang dipilih, untuk membuang balasan fetch dari sesi sebelumnya
@@ -234,17 +240,38 @@ export default function Home() {
     }
   }, [tournamentsLoaded, tournaments, selectTournament])
 
-  // Polling live setiap 5 detik + ticker "X menit lalu" tiap 30 detik
+  // Real-time via SSE: server memberi tahu saat data berubah, klien refetch.
+  // Fallback polling 15 detik bila SSE tidak tersambung (mis. proxy lama).
   useEffect(() => {
     fetchData(selectedId)
-    const interval = setInterval(() => {
-      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+    let es: EventSource | null = null
+    if (selectedId && typeof window !== 'undefined' && typeof window.EventSource === 'function') {
+      es = new EventSource(`/api/stream?tournamentId=${encodeURIComponent(selectedId)}`)
+      es.addEventListener('update', () => {
+        if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+          sseLiveRef.current = true
+          setSseLive(true)
+          fetchData(selectedId)
+        }
+      })
+      es.onopen = () => {
+        sseLiveRef.current = true
+        setSseLive(true)
+      }
+      es.onerror = () => {
+        sseLiveRef.current = false
+        setSseLive(false)
+      }
+    }
+    const fallback = setInterval(() => {
+      if (!sseLiveRef.current && typeof document !== 'undefined' && document.visibilityState === 'visible') {
         fetchData(selectedId)
       }
-    }, 5000)
+    }, 15000)
     const ticker = setInterval(() => setTick((t) => t + 1), 30000)
     return () => {
-      clearInterval(interval)
+      es?.close()
+      clearInterval(fallback)
       clearInterval(ticker)
     }
   }, [selectedId, fetchData])
@@ -439,6 +466,28 @@ export default function Home() {
               active={view === 'hitung'}
               onClick={openHitung}
             />
+            {selected && (
+              <>
+                <MenuItem
+                  icon={<LineChart className="h-4 w-4" />}
+                  label="Grafik Tren Poin"
+                  active={view === 'grafik'}
+                  onClick={() => {
+                    setMenuOpen(false)
+                    setView('grafik')
+                  }}
+                />
+                <MenuItem
+                  icon={<Medal className="h-4 w-4" />}
+                  label="Statistik & MVP"
+                  active={view === 'statistik'}
+                  onClick={() => {
+                    setMenuOpen(false)
+                    setView('statistik')
+                  }}
+                />
+              </>
+            )}
             <MenuItem
               icon={<Settings2 className="h-4 w-4" />}
               label="Admin"
@@ -560,6 +609,12 @@ export default function Home() {
                       title="Klasemen Lengkap"
                       noLine
                     />
+                  {sseLive && (
+                    <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-400/40 bg-emerald-400/10 px-2.5 py-1 text-[10px] font-black uppercase tracking-widest text-emerald-300">
+                      <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-400" />
+                      Real-time
+                    </span>
+                  )}
                   {/* Export poster */}
                   <Button
                     size="sm"
@@ -639,6 +694,46 @@ export default function Home() {
                 )}
               </>
             )}
+          </div>
+        )}
+
+        {/* ---------- GRAFIK TREN POIN ---------- */}
+        {view === 'grafik' && selected && (
+          <div className="space-y-6">
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={openList}
+              className="rounded-full border-white/15 bg-white/[0.03] text-zinc-300 hover:bg-white/10 hover:text-amber-200"
+            >
+              <ArrowLeft className="mr-1.5 h-4 w-4" />
+              Daftar Sesi
+            </Button>
+            <SectionTitle
+              icon={<LineChart className="h-4 w-4 text-amber-300" />}
+              title="Grafik Tren Poin"
+            />
+            <TrendChart matches={matches} standings={standings} />
+          </div>
+        )}
+
+        {/* ---------- STATISTIK & MVP ---------- */}
+        {view === 'statistik' && selected && (
+          <div className="space-y-6">
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={openList}
+              className="rounded-full border-white/15 bg-white/[0.03] text-zinc-300 hover:bg-white/10 hover:text-amber-200"
+            >
+              <ArrowLeft className="mr-1.5 h-4 w-4" />
+              Daftar Sesi
+            </Button>
+            <SectionTitle
+              icon={<Medal className="h-4 w-4 text-amber-300" />}
+              title="Statistik & MVP"
+            />
+            <StatsPanel matches={matches} standings={standings} />
           </div>
         )}
 
@@ -756,7 +851,7 @@ export default function Home() {
           <span className="gold-line w-40" aria-hidden />
           <p className="text-center text-xs leading-relaxed text-zinc-500">
             Sistem Klasemen Turnamen Free Fire · Parsing screenshot via AI Vision
-            (Gemini) · Klasemen diperbarui otomatis setiap 5 detik
+            (Gemini) · Klasemen terbarui real-time via Server-Sent Events
           </p>
           <p className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-[0.3em] text-amber-200/60">
             <Timer className="h-3 w-3" /> Booyah Royale Scoring

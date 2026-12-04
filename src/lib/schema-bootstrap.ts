@@ -87,6 +87,69 @@ ALTER TABLE "Team" ADD COLUMN IF NOT EXISTS "timId" TEXT;
 ALTER TABLE "Team" ADD COLUMN IF NOT EXISTS "players" TEXT[] NOT NULL DEFAULT ARRAY[]::TEXT[];
 ALTER TABLE "TeamResult" ADD COLUMN IF NOT EXISTS "timId" TEXT;
 
+-- Soft delete match: data tetap ada, bisa dipulihkan admin
+ALTER TABLE "Match" ADD COLUMN IF NOT EXISTS "deletedAt" TIMESTAMP(3);
+ALTER TABLE "Match" ADD COLUMN IF NOT EXISTS "deletedBy" TEXT;
+
+-- Kill per pemain (untuk statistik MVP) disimpan sebagai JSON
+ALTER TABLE "TeamResult" ADD COLUMN IF NOT EXISTS "playerKills" JSONB;
+
+-- Sumber alias: 'manual' (diisi admin) atau 'otomatis' (dipelajari sistem)
+ALTER TABLE "TeamAlias" ADD COLUMN IF NOT EXISTS "source" TEXT NOT NULL DEFAULT 'manual';
+
+-- Sidik jari screenshot: mencegah match ganda karena gambar yang sama
+CREATE TABLE IF NOT EXISTS "ScreenshotHash" (
+  "id" TEXT NOT NULL,
+  "tournamentId" TEXT NOT NULL,
+  "matchNumber" INTEGER,
+  "hash" TEXT NOT NULL,
+  "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT "ScreenshotHash_pkey" PRIMARY KEY ("id")
+);
+CREATE UNIQUE INDEX IF NOT EXISTS "ScreenshotHash_tournamentId_hash_key"
+  ON "ScreenshotHash"("tournamentId", "hash");
+CREATE INDEX IF NOT EXISTS "ScreenshotHash_tournamentId_createdAt_idx"
+  ON "ScreenshotHash"("tournamentId", "createdAt");
+
+-- Bot WhatsApp/Telegram: chat panitia terikat ke satu seri
+CREATE TABLE IF NOT EXISTS "BotBinding" (
+  "id" TEXT NOT NULL,
+  "provider" TEXT NOT NULL,
+  "chatId" TEXT NOT NULL,
+  "tournamentId" TEXT NOT NULL,
+  "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT "BotBinding_pkey" PRIMARY KEY ("id")
+);
+CREATE UNIQUE INDEX IF NOT EXISTS "BotBinding_provider_chatId_key"
+  ON "BotBinding"("provider", "chatId");
+CREATE INDEX IF NOT EXISTS "BotBinding_tournamentId_idx"
+  ON "BotBinding"("tournamentId");
+
+CREATE TABLE IF NOT EXISTS "BotPairing" (
+  "id" TEXT NOT NULL,
+  "code" TEXT NOT NULL,
+  "tournamentId" TEXT NOT NULL,
+  "expiresAt" TIMESTAMP(3) NOT NULL,
+  "usedAt" TIMESTAMP(3),
+  "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT "BotPairing_pkey" PRIMARY KEY ("id")
+);
+CREATE UNIQUE INDEX IF NOT EXISTS "BotPairing_code_key" ON "BotPairing"("code");
+CREATE INDEX IF NOT EXISTS "BotPairing_tournamentId_idx"
+  ON "BotPairing"("tournamentId");
+
+-- Buffer 1-2 screenshot yang sedang menunggu diproses oleh bot
+CREATE TABLE IF NOT EXISTS "BotPending" (
+  "id" TEXT NOT NULL,
+  "provider" TEXT NOT NULL,
+  "chatId" TEXT NOT NULL,
+  "images" JSONB NOT NULL,
+  "updatedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT "BotPending_pkey" PRIMARY KEY ("id")
+);
+CREATE UNIQUE INDEX IF NOT EXISTS "BotPending_provider_chatId_key"
+  ON "BotPending"("provider", "chatId");
+
 CREATE INDEX IF NOT EXISTS "Tournament_status_closedAt_id_idx"
   ON "Tournament"("status", "closedAt", "id");
 

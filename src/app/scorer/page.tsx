@@ -327,7 +327,12 @@ export default function ScorerPage() {
       const res = await fetch('/api/parse', {
         method: 'POST',
         headers: authHeaders(),
-        body: JSON.stringify({ images: active, rosterTeams: roster }),
+        body: JSON.stringify({
+          images: active,
+          rosterTeams: roster,
+          tournamentId: selectedId,
+          matchNumber,
+        }),
       })
       const data = await res.json()
       if (!res.ok) throw new Error(data?.error || 'Gagal memproses screenshot.')
@@ -343,6 +348,17 @@ export default function ScorerPage() {
             ? `${foreign} tim TIDAK ada di daftar resmi seri ini — periksa baris merah.`
             : 'Periksa dan edit bila perlu sebelum menyimpan.',
       })
+      const duplicates = (data?.duplicates ?? []) as Array<{ matchNumber: number | null }>
+      if (duplicates.length > 0) {
+        const nums = duplicates
+          .map((d) => (d.matchNumber ? `Match ${d.matchNumber}` : 'match lain'))
+          .join(', ')
+        toast({
+          title: `⚠️ Screenshot sudah pernah dipakai (${nums})`,
+          description: 'Jangan simpan dua kali — cek nomor match sebelum menyimpan.',
+          variant: 'destructive',
+        })
+      }
     } catch (e) {
       toast({
         title: `Match ${matchNumber}: parsing gagal`,

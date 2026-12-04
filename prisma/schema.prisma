@@ -112,6 +112,9 @@ model Match {
   tournamentId String
   tournament   Tournament   @relation(fields: [tournamentId], references: [id], onDelete: Cascade)
   createdAt    DateTime     @default(now())
+  // Soft delete: data dipertahankan agar bisa dipulihkan admin
+  deletedAt    DateTime?
+  deletedBy    String?
   results      TeamResult[]
 
   @@unique([tournamentId, matchNumber])
@@ -129,6 +132,8 @@ model TeamResult {
   totalPoint     Int
   timId          String?
   tim            Tim?   @relation(fields: [timId], references: [id], onDelete: Restrict)
+  // Kill per pemain [{"name":"Siycho","kills":4}] — untuk statistik MVP
+  playerKills    Json?
 
   @@index([timId])
 }
@@ -146,8 +151,8 @@ model MatchLog {
   id           String   @id @default(cuid())
   tournamentId String
   matchNumber  Int
-  action       String // CREATE | UPDATE | DELETE
-  actor        String // "admin:email" atau "panitia"
+  action       String // CREATE | UPDATE | DELETE | RESTORE
+  actor        String // "admin:email", "panitia", atau "bot:telegram"
   before       String? // JSON snapshot hasil sebelum perubahan
   after        String? // JSON snapshot hasil sesudah perubahan
   createdAt    DateTime @default(now())
@@ -162,8 +167,57 @@ model TeamAlias {
   tournamentId String
   alias        String
   officialName String
+  // 'manual' = diisi admin, 'otomatis' = dipelajari sistem dari nama pemain
+  source       String @default("manual")
 
   @@unique([tournamentId, alias])
+}
+
+// Sidik jari screenshot: mendeteksi gambar yang sama dipakai ulang di match lain
+model ScreenshotHash {
+  id           String   @id @default(cuid())
+  tournamentId String
+  matchNumber  Int?
+  hash         String
+  createdAt    DateTime @default(now())
+
+  @@unique([tournamentId, hash])
+  @@index([tournamentId, createdAt])
+}
+
+// Chat panitia yang terikat ke satu seri lewat kode pairing bot
+model BotBinding {
+  id           String   @id @default(cuid())
+  provider     String // 'telegram' | 'whatsapp'
+  chatId       String
+  tournamentId String
+  createdAt    DateTime @default(now())
+
+  @@unique([provider, chatId])
+  @@index([tournamentId])
+}
+
+// Kode sementara untuk menghubungkan chat ke sebuah seri (15 menit)
+model BotPairing {
+  id           String    @id @default(cuid())
+  code         String    @unique
+  tournamentId String
+  expiresAt    DateTime
+  usedAt       DateTime?
+  createdAt    DateTime  @default(now())
+
+  @@index([tournamentId])
+}
+
+// Screenshot yang menunggu gambar kedua / perintah SIMPAN dari bot
+model BotPending {
+  id        String   @id @default(cuid())
+  provider  String
+  chatId    String
+  images    Json
+  updatedAt DateTime @default(now())
+
+  @@unique([provider, chatId])
 }
 
 // Penghitung baca screenshot harian untuk pengunjung tanpa login

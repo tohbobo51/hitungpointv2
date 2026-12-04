@@ -1,81 +1,141 @@
+import { createHash } from 'crypto'
+import { eq } from 'drizzle-orm'
 import { NextRequest, NextResponse } from 'next/server'
-import { getActor } from '@/lib/access'
+import { getActor, type Actor } from '@/lib/access'
 import { takePublicQuota } from '@/lib/public-quota'
-import { extractJson, GeminiError, generateJson, type GeminiPart } from '@/lib/gemini'
-import { matchRosterEntry, normalizeRosterInput, type RosterAlias, type RosterTeam } from '@/lib/roster'
+import { GeminiError } from '@/lib/gemini'
+import { parseScoreboard, type ParsedTeamResult } from '@/lib/parse-service'
+import { normalizeRosterInput, parseAliasLines, type RosterAlias, type RosterTeam } from '@/lib/roster'
+import { aliases as aliasesTable, newId, screenshotHashes, sessionDb } from '@/lib/session-db'
 
 export const maxDuration = 120
 
-const SYSTEM_PROMPT = `Kamu adalah sistem AI parser otomatis khusus untuk turnamen Free Fire. Tugas utama kamu adalah membaca screenshot papan skor (leaderboard) match, mengekstrak data pemain/tim, dan mengembalikan hasil dalam format JSON murni.
-
-ATURAN EKSTRAKSI:
-1. Baca setiap baris tim pada papan skor: nomor peringkat (rank), nama tim (atau nama pemain utama/kapten jika nama tim tidak terlihat), dan jumlah kill.
-2. Kill tim = jumlah total kill dari keempat anggota (4 pemain) di dalam tim tersebut. Jika papan skor menampilkan kill per pemain, JUMLAHKAN kill 4 anggotanya. Jika sudah ada kolom total kill tim, gunakan angka tersebut.
-3. ATURAN PENGGABUNGAN: User bisa mengirim 1 atau 2 screenshot untuk 1 match (screenshot pertama biasanya memperlihatkan Rank 1-10/11, screenshot kedua memperlihatkan rank sisanya). Gabungkan data dari semua gambar menjadi 1 list lengkap hingga 12 tim (Rank 1 sampai 12).
-4. Jika ada tim yang terduplikasi di antara gambar, ambil data dari posisi rank yang paling tepat dan JANGAN dihitung dua kali.
-5. Abaikan elemen UI lain (avatar, badge, ikon, header, tombol) — hanya fokus pada data rank, nama tim, dan kill.
-6. Jika nama tim tidak terbaca sama sekali, gunakan tulisan "TIM ?" sebagai nama.
-7. JANGAN menghitung placement point / kill point / total point — sistem akan menghitungnya otomatis. Kamu HANYA mengekstrak rank, nama tim, dan kill.
-
-ATURAN DAFTAR TIM RESMI (hanya jika daftar diberikan di bawah):
-8. Daftar resmi berisi NAMA TIM dan nama pemain/perwakilannya. Papan skor Free Fire SERING menampilkan NAMA PEMAIN (IGN) di baris tim, bukan nama tim. Jika nama yang terbaca adalah salah satu PEMAIN pada daftar, keluarkan NAMA TIM resminya pada kolom team_name, BUKAN nama pemain. Contoh: terbaca "ONIC Siycho", daftar tim ONIC RAVEN berisi pemain Siycho → team_name = "ONIC RAVEN".
-9. Cocokkan ejaan nama tim ke daftar resmi: jika sama atau mirip (beda huruf besar/kecil, spasi, tanda baca, atau typo ringan), gunakan EJAAN PERSIS seperti yang tertera di daftar.
-10. Jika ada baris di screenshot yang jelas BUKAN bagian dari daftar tim resmi dan bukan nama pemainnya, tetap ekstrak apa adanya — sistem akan menandainya untuk diperiksa admin.
-
-FORMAT OUTPUT (WAJIB):
-Kembalikan HANYA objek JSON murni tanpa teks pengantar, tanpa markdown, tanpa code block. Struktur:
-{"results": [{"rank": 1, "team_name": "Nama Tim", "kills": 15}]}
-Urutkan "results" berdasarkan rank dari kecil ke besar.`
-
-function buildRosterPrompt(roster: RosterTeam[]): string {
-  const list = roster
-    .map((team, i) => {
-      const players = team.players ?? []
-      return players.length > 0
-        ? `${i + 1}. ${team.name} — pemain/perwakilan: ${players.join(', ')}`
-        : `${i + 1}. ${team.name}`
-    })
-    .join('\n')
-  return `\n\nDAFTAR TIM RESMI untuk match ini (wajib dipakai sebagai ejaan baku):\n${list}`
+interface DuplicateHit {
+  matchNumber: number | null
+  createdAt: string
 }
 
-interface ParsedTeam {
-  rank: number
-  team_name: string
-  kills: number
-}
-
-function toDataUrlParts(images: string[]): GeminiPart[] {
-  return images.map((url) => {
-    const comma = url.indexOf(',')
-    return {
-      inlineData: {
-        mimeType: url.slice('data:'.length, url.indexOf(';')),
-        data: url.slice(comma + 1),
-      },
-    }
+function imageHashes(images: string[]): string[] {
+  return images.map((img) => {
+    const comma = img.indexOf(',')
+    const payload = img.slice(comma + 1)
+    return createHash('sha256').update(Buffer.from(payload, 'base64')).digest('hex')
   })
+}
+
+/** Cek + catat sidik jari screenshot untuk satu seri (mencegah match ganda) */
+async function checkScreenshotDuplicates(
+  tournamentId: string,
+  hashes: string[],
+  matchNumber: number | null
+): Promise<DuplicateHit[]> {
+  try {
+    const existing = await sessionDb
+      .select({
+        hash: screenshotHashes.hash,
+        matchNumber: screenshotHashes.matchNumber,
+        createdAt: screenshotHashes.createdAt,
+      })
+      .from(screenshotHashes)
+      .where(eq(screenshotHashes.tournamentId, tournamentId))
+    const known = new Map(existing.map((row) => [row.hash, row]))
+    const hits: DuplicateHit[] = []
+    for (const hash of hashes) {
+      const row = known.get(hash)
+      if (row) {
+        hits.push({
+          matchNumber: row.matchNumber,
+          createdAt: row.createdAt.toISOString(),
+        })
+      } else {
+        await sessionDb
+          .insert(screenshotHashes)
+          .values({
+            id: newId(),
+            tournamentId,
+            matchNumber,
+            hash,
+          })
+          .onConflictDoNothing({ target: [screenshotHashes.tournamentId, screenshotHashes.hash] })
+      }
+    }
+    return hits
+  } catch (error) {
+    // Deteksi duplikat tidak boleh menggagalkan parse
+    console.error('Screenshot hash check failed:', error)
+    return []
+  }
+}
+
+/**
+ * Belajar alias otomatis: nama pemain/tim yang dikenali AI dipetakan permanen
+ * ke nama tim resmi, supaya match berikutnya langsung cocok persis.
+ */
+async function learnAliases(
+  tournamentId: string,
+  roster: RosterTeam[],
+  results: ParsedTeamResult[]
+): Promise<number> {
+  if (roster.length === 0) return 0
+  try {
+    const existing = await sessionDb
+      .select({ alias: aliasesTable.alias })
+      .from(aliasesTable)
+      .where(eq(aliasesTable.tournamentId, tournamentId))
+    if (existing.length >= 150) return 0
+    const known = new Set(existing.map((row) => row.alias.toLowerCase()))
+
+    let learned = 0
+    const seen = new Set<string>()
+    for (const row of results) {
+      const confident =
+        row.matchedBy === 'player' ||
+        (row.rosterStatus === 'ok' && row.rosterName === row.teamName && row.matchedBy !== null)
+      const changed = row.teamName && row.rawName && row.teamName !== row.rawName
+      if (!confident || !changed) continue
+      const key = row.rawName.toLowerCase()
+      if (known.has(key) || seen.has(key)) continue
+      seen.add(key)
+      await sessionDb
+        .insert(aliasesTable)
+        .values({
+          id: newId(),
+          tournamentId,
+          alias: row.rawName,
+          officialName: row.teamName,
+          source: 'otomatis',
+        })
+        .onConflictDoNothing({ target: [aliasesTable.tournamentId, aliasesTable.alias] })
+      known.add(key)
+      learned++
+    }
+    return learned
+  } catch (error) {
+    console.error('Alias learning failed:', error)
+    return 0
+  }
 }
 
 export async function POST(request: NextRequest) {
   // Admin/panitia tanpa batas; pengunjung biasa dibatasi per hari
-  const actor = await getActor(request)
+  const actor: Actor = await getActor(request)
 
   try {
     const body = await request.json()
     const images: string[] = Array.isArray(body?.images) ? body.images : []
     const roster: RosterTeam[] = normalizeRosterInput(body?.rosterTeams ?? body?.roster)
-    const aliases: RosterAlias[] = Array.isArray(body?.aliases)
-      ? body.aliases
-          .map((a: unknown) => {
-            const rec = (a ?? {}) as Record<string, unknown>
-            return {
-              alias: String(rec.alias ?? '').trim().slice(0, 60),
-              officialName: String(rec.officialName ?? '').trim().slice(0, 60),
-            }
-          })
-          .filter((a: RosterAlias) => a.alias && a.officialName)
-          .slice(0, 100)
+    const tournamentId = typeof body?.tournamentId === 'string' ? body.tournamentId.trim() : ''
+    const rawMatchNumber = Math.round(Number(body?.matchNumber))
+    const matchNumber = Number.isFinite(rawMatchNumber) && rawMatchNumber >= 1 && rawMatchNumber <= 50 ? rawMatchNumber : null
+    const aliasesInput: RosterAlias[] = Array.isArray(body?.aliases)
+      ? parseAliasLines(
+          body.aliases
+            .map((a: unknown) => {
+              const rec = (a ?? {}) as Record<string, unknown>
+              return `${String(rec.alias ?? '')} = ${String(rec.officialName ?? '')}`
+            })
+            .join('\n')
+        )
       : []
 
     if (images.length === 0) {
@@ -112,25 +172,31 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    const introText =
-      (images.length === 2
-        ? 'Berikut 2 screenshot papan skor untuk 1 match Free Fire (gambar 1 lalu gambar 2). Gabungkan keduanya menjadi 1 daftar lengkap tim sesuai aturan, lalu kembalikan JSON murni.'
-        : 'Berikut screenshot papan skor match Free Fire. Ekstrak semua tim sesuai aturan, lalu kembalikan JSON murni.') +
-      (roster.length > 0 ? buildRosterPrompt(roster) : '')
+    // Sidik jari screenshot (hanya untuk seri dengan panitia/admin)
+    let duplicates: DuplicateHit[] = []
+    if (tournamentId && actor) {
+      duplicates = await checkScreenshotDuplicates(tournamentId, imageHashes(images), matchNumber)
+    }
 
-    const { text: messageContent } = await generateJson(SYSTEM_PROMPT, [
-      { text: introText },
-      ...toDataUrlParts(images),
-    ])
+    const { results, unknownCount, raw } = await parseScoreboard(images, { roster, aliases: aliasesInput })
 
-    const parsedJson = extractJson(messageContent) as { results?: ParsedTeam[] } | ParsedTeam[] | null
-    const parsed: ParsedTeam[] | null = Array.isArray(parsedJson)
-      ? parsedJson
-      : Array.isArray(parsedJson?.results)
-        ? parsedJson.results
-        : null
+    // Belajar alias otomatis (hanya admin/panitia, hanya seri yang punya roster)
+    let learned = 0
+    if (tournamentId && actor) {
+      learned = await learnAliases(tournamentId, roster, results)
+    }
 
-    if (!parsed || parsed.length === 0) {
+    const payload: Record<string, unknown> = { results, unknownCount, raw, learned }
+    if (duplicates.length > 0) payload.duplicates = duplicates
+
+    return NextResponse.json(payload)
+  } catch (error) {
+    if (error instanceof GeminiError) {
+      console.error('Gemini error:', error.code, error.status)
+      return NextResponse.json({ error: error.message, code: error.code }, { status: error.status })
+    }
+    const code = (error as { code?: string })?.code
+    if (code === 'EMPTY_PARSE') {
       return NextResponse.json(
         {
           error:
@@ -138,52 +204,6 @@ export async function POST(request: NextRequest) {
         },
         { status: 422 }
       )
-    }
-
-    // Normalisasi & validasi hasil AI
-    const results = parsed
-      .map((t) => ({
-        rank: Math.min(50, Math.max(1, Math.round(Number(t?.rank) || 0))),
-        teamName: String(t?.team_name ?? 'TIM ?').trim().slice(0, 60) || 'TIM ?',
-        kills: Math.max(0, Math.round(Number(t?.kills) || 0)),
-      }))
-      .filter((t) => t.rank > 0)
-      .sort((a, b) => a.rank - b.rank)
-
-    // Buang rank duplikat (pertahankan entri pertama)
-    const seen = new Set<number>()
-    const deduped = results.filter((t) => {
-      if (seen.has(t.rank)) return false
-      seen.add(t.rank)
-      return true
-    })
-
-    // Lapisan validasi kedua (server-side): cocokkan ke roster resmi seri.
-    // 'ok' = tim terdaftar (ejaan dikoreksi ke ejaan resmi bila perlu),
-    // 'similar' = mirip tapi perlu konfirmasi admin, 'unknown' = tidak ada di daftar.
-    // Nama pemain (mis. "Siycho") otomatis diterjemahkan ke nama tim resminya.
-    const validated = deduped.map((t) => {
-      if (roster.length === 0) {
-        return { ...t, rosterStatus: 'none' as const, rosterName: null, matchedBy: null, matchedPlayer: null }
-      }
-      const m = matchRosterEntry(t.teamName, roster, aliases)
-      return {
-        ...t,
-        teamName: m.status === 'ok' && m.officialName ? m.officialName : t.teamName,
-        rosterStatus: m.status,
-        rosterName: m.officialName ?? null,
-        matchedBy: m.matchedBy ?? null,
-        matchedPlayer: m.matchedPlayer ?? null,
-      }
-    })
-
-    const unknownCount = validated.filter((t) => t.rosterStatus === 'unknown').length
-
-    return NextResponse.json({ results: validated, unknownCount, raw: messageContent })
-  } catch (error) {
-    if (error instanceof GeminiError) {
-      console.error('Gemini error:', error.code, error.status)
-      return NextResponse.json({ error: error.message, code: error.code }, { status: error.status })
     }
     console.error('Parse error:', error)
     return NextResponse.json(
