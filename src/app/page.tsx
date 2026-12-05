@@ -26,6 +26,7 @@ import { AdminPanel } from '@/components/tournament/admin-panel'
 import { Podium } from '@/components/tournament/podium'
 import { StandingsTable } from '@/components/tournament/standings-table'
 import { RecapPoster } from '@/components/tournament/poster'
+import { RecapPosterTemplate } from '@/components/tournament/poster-template'
 import { TrendChart } from '@/components/tournament/trend-chart'
 import { StatsPanel } from '@/components/tournament/stats-panel'
 import { ThemeToggle } from '@/components/tournament/theme-toggle'
@@ -103,6 +104,9 @@ export default function Home() {
   const [loggingIn, setLoggingIn] = useState(false)
 
   const posterRef = useRef<HTMLDivElement>(null)
+  const poster2Ref = useRef<HTMLDivElement>(null)
+  // Pilihan poster di dialog pratinjau: klasemen (Poster 1) atau template FF (Poster 2)
+  const [posterTab, setPosterTab] = useState<'klasemen' | 'template'>('klasemen')
 
   const selected = tournaments.find((t) => t.id === selectedId)
 
@@ -312,13 +316,14 @@ export default function Home() {
   }
 
   const downloadPoster = async () => {
-    if (!posterRef.current) return
+    const target = posterTab === 'template' ? poster2Ref.current : posterRef.current
+    if (!target) return
     setExporting(true)
     try {
       const slug = (selected?.name ?? 'turnamen').toLowerCase().replace(/\s+/g, '-')
       await exportPosterToPng(
-        posterRef.current,
-        `rekap-${slug}-match-${totalMatches}.png`
+        target,
+        `rekap-${slug}-${posterTab}-match-${totalMatches}.png`
       )
       toast({
         title: 'Poster rekap berhasil diunduh',
@@ -822,17 +827,45 @@ export default function Home() {
                 Poster Rekap Hasil Turnamen
               </DialogTitle>
               <DialogDescription className="text-zinc-400">
-                Pratinjau poster yang akan diunduh (PNG, kualitas 2x).
+                Pilih desain poster, lalu unduh (PNG, kualitas 2x).
               </DialogDescription>
             </DialogHeader>
+            <div className="flex gap-2">
+              <Button
+                size="sm"
+                variant={posterTab === 'klasemen' ? 'default' : 'outline'}
+                onClick={() => setPosterTab('klasemen')}
+                className="rounded-full font-bold"
+              >
+                Poster 1 — Klasemen
+              </Button>
+              <Button
+                size="sm"
+                variant={posterTab === 'template' ? 'default' : 'outline'}
+                onClick={() => setPosterTab('template')}
+                className="rounded-full font-bold"
+              >
+                Poster 2 — Template FF
+              </Button>
+            </div>
             <div className="overflow-x-auto rounded-xl border border-white/10">
-              <RecapPoster
-                ref={posterRef}
-                tournamentName={displayName}
-                standings={standings}
-                totalMatches={totalMatches}
-                matches={matches}
-              />
+              {posterTab === 'klasemen' ? (
+                <RecapPoster
+                  ref={posterRef}
+                  tournamentName={displayName}
+                  standings={standings}
+                  totalMatches={totalMatches}
+                  matches={matches}
+                />
+              ) : (
+                <RecapPosterTemplate
+                  ref={poster2Ref}
+                  tournamentName={displayName}
+                  standings={standings}
+                  totalMatches={totalMatches}
+                  matches={matches}
+                />
+              )}
             </div>
             <Button
               onClick={downloadPoster}

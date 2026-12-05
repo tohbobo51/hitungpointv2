@@ -27,6 +27,7 @@ import {
 import { useToast } from '@/hooks/use-toast'
 import { ThemeToggle } from '@/components/tournament/theme-toggle'
 import { RecapPoster } from '@/components/tournament/poster'
+import { RecapPosterTemplate } from '@/components/tournament/poster-template'
 import { exportPosterToPng } from '@/lib/poster-export'
 import { matchRosterEntry, type RosterTeam } from '@/lib/roster'
 import { placementPoint, type MatchWithResults, type StandingRow } from '@/lib/tournament'
@@ -82,6 +83,7 @@ export default function ScorerPage() {
   const [dataLoadedFor, setDataLoadedFor] = useState('')
 
   const posterRef = useRef<HTMLDivElement>(null)
+  const poster2Ref = useRef<HTMLDivElement>(null)
   const fileRefs = useRef<Map<string, HTMLInputElement | null>>(new Map())
 
   const selected = tournaments.find((t) => t.id === selectedId)
@@ -474,6 +476,28 @@ export default function ScorerPage() {
     }
   }
 
+  // Poster 2 — desain template FF (canvas)
+  const downloadRekapTemplate = async () => {
+    if (!poster2Ref.current) return
+    setExporting(true)
+    try {
+      const slug = (selected?.name ?? 'turnamen').toLowerCase().replace(/\s+/g, '-')
+      await exportPosterToPng(
+        poster2Ref.current,
+        `rekap-${slug}-template-${matches.length}.png`
+      )
+      toast({ title: 'Poster FF berhasil diunduh', description: 'File PNG disimpan.' })
+    } catch {
+      toast({
+        title: 'Gagal membuat gambar',
+        description: 'Coba lagi atau gunakan screenshot manual.',
+        variant: 'destructive',
+      })
+    } finally {
+      setExporting(false)
+    }
+  }
+
   // ================= Render =================
   if (!authChecked) {
     return (
@@ -616,6 +640,14 @@ export default function ScorerPage() {
               <ImageDown className="mr-1.5 h-4 w-4" />
               {exporting ? 'Membuat gambar...' : 'Download Rekap PNG'}
             </Button>
+            <Button
+              onClick={downloadRekapTemplate}
+              disabled={exporting}
+              className="btn-gold shrink-0 rounded-full border-0 font-black"
+            >
+              <ImageDown className="mr-1.5 h-4 w-4" />
+              {exporting ? 'Membuat gambar...' : 'Download Poster FF'}
+            </Button>
           </div>
         )}
 
@@ -686,6 +718,13 @@ export default function ScorerPage() {
         <div aria-hidden className="pointer-events-none fixed left-[-9999px] top-0 opacity-0">
           <RecapPoster
             ref={posterRef}
+            tournamentName={selected?.name ?? 'TURNAMEN FREE FIRE'}
+            standings={standings}
+            totalMatches={matches.length}
+            matches={matches}
+          />
+          <RecapPosterTemplate
+            ref={poster2Ref}
             tournamentName={selected?.name ?? 'TURNAMEN FREE FIRE'}
             standings={standings}
             totalMatches={matches.length}

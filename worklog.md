@@ -206,3 +206,15 @@ Stage Summary:
 - Salah baca AI tidak lagi menambah tim baru: nama disanitasi dari simbol, tim dikenali dari rekan setimnya, dan (setelah daftar ada — otomatis dari match pertama atau isi ADDDAFTARTEAM) tim di luar daftar ditolak.
 - Panitia bisa mengelola Daftar Tim Resmi langsung dari chat (teks manual dengan spasi bebas, atau gambar dibaca AI).
 - Poster rekap jauh lebih informatif: per-match PP/K/TP per tim, total akumulasi TP & TK, dan kotak champion bergaya Free Fire.
+
+Task ID: 10
+Agent: Super Z (main agent)
+Task: Poster kedua (template gambar FF "Fast Tournament") — file poster.tsx + template dari user dijadikan Poster 2, keterangan disamakan dengan Poster 1 (PP/K/TP, TP/TK, legenda).
+
+Work Log:
+- Template user (1536x2752) di-resize ke 1438x2576 -> public/poster-template.jpg.
+- Komponen baru src/components/tournament/poster-template.tsx (export RecapPosterTemplate): menggambar semua teks di <canvas> di atas template gambar (Anton + Roboto Condensed via next/font, aman untuk html2canvas).
+- KALIBRASI ULANG koordinat ke grid template asli (mock render PIL diverifikasi visual): kolom match dipusatkan tepat di kolom grid (597/767/942), TOTAL AKUMULASI membentang kolom 4-5 (x 1215), header strip y 1272, nama turnamen di pita emas kosong y 314 (sebelumnya menimpa judul template), legenda di kotak bawah y 2437/2479, podium PP/K/TP di atas dua kotak statistik.
+- KETERANGAN DISAMAKAN DENGAN POSTER 1 (permintaan user): header per match "PP / K / TP" (bukan "R / K / TP"), isi sel per match = placementPoint / kills / totalPoint; kolom total "TP / TK" = totalPoints / kills (tanpa R/KP); podium juara menampilkan label "PP / K / TP" + nilai pp/k/tp; sub-judul "Total Akumulasi TP (M1-Mn) dan TK (Total Kill)"; legenda dua baris: "PP : Point Placement  K : Kill" dan "TP : Total Point  TK : Total Kill".
+- UI: dialog pratinjau di halaman publik kini punya pilihan "Poster 1 - Klasemen" / "Poster 2 - Template FF" (unduh sesuai tab aktif, nama file ...-klasemen/-template); halaman scorer mendapat tombol kedua "Download Poster FF" (rekap klasemen tetap tersedia); kedua poster dirender tersembunyi untuk ekspor.
+- Uji: tsc & eslint bersih, next build sukses (font Google termuat saat build), kalibrasi diverifikasi lewat mock render.
