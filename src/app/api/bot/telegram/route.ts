@@ -1,13 +1,16 @@
 import { after, NextRequest, NextResponse } from 'next/server'
 import {
   answerCallbackQuery,
+  editTelegramCaption,
   editTelegramMessage,
   getCachedChatMember,
   sendTelegramMessage,
+  sendTelegramPhoto,
   textToTelegramHtml,
   TELEGRAM_ANON_BOT_ID,
 } from '@/lib/telegram'
 import {
+  BIND_PROMPT_MARKER,
   botProviderConfigured,
   downloadTelegramFile,
   handleBotCallback,
@@ -17,6 +20,7 @@ import {
   type BotContext,
   type BotReply,
 } from '@/lib/bot'
+import { handleSlotProof } from '@/lib/bot-slots'
 
 export const dynamic = 'force-dynamic'
 export const maxDuration = 120
@@ -66,10 +70,53 @@ interface TgChat {
 interface TgUser {
   id?: number | string
   is_bot?: boolean
+  first_name?: string
+  last_name?: string
+  username?: string
 }
 
-async function deliverReply(chatId: string, reply: BotReply): Promise<number | null> {
-  return sendTelegramMessage(chatId, textToTelegramHtml(reply.text), reply.keyboard)
+/** Nama tampilan pengirim untuk catatan admin ("Budi (@budi)") */
+function displayNameOf(user: TgUser | undefined): { name?: string; handle?: string } {
+  const name = [user?.first_name, user?.last_name].filter(Boolean).join(' ').trim() || undefined
+  return { name, handle: user?.username?.trim() || undefined }
+}
+
+/**
+ * Kirim satu balasan sebagai PESAN BARU (teks, foto dengan caption, atau
+ * prompt ForceReply). Mengembalikan message_id, atau null bila gagal.
+ */
+async function sendReply(chatId: string, reply: BotReply): Promise<number | null> {
+  const html = textToTelegramHtml(reply.text)
+  if (reply.photo) {
+    // Foto yang sudah ada (file_id) lebih cepat; bila ditolak Telegram, unggah ulang dari data URL
+    let sent = reply.photo.fileId
+      ? await sendTelegramPhoto(
+          chatId,
+          { fileId: reply.photo.fileId, asDocument: reply.photo.asDocument },
+          html,
+          reply.keyboard
+        )
+      : null
+    if (!sent && reply.photo.dataUrl) {
+      sent = await sendTelegramPhoto(
+        chatId,
+        { dataUrl: reply.photo.dataUrl, asDocument: reply.photo.asDocument },
+        html,
+        reply.keyboard
+      )
+    }
+    if (sent && reply.onSent) await reply.onSent({ messageId: sent.messageId, fileId: sent.fileId ?? undefined })
+    return sent?.messageId ?? null
+  }
+  if (reply.forceReplyPlaceholder) {
+    return sendTelegramMessage(chatId, html, undefined, { forceReplyPlaceholder: reply.forceReplyPlaceholder })
+  }
+  return sendTelegramMessage(chatId, html, reply.keyboard)
+}
+
+/** Pesan-pesan lanjutan setelah balasan utama (mis. tombol [Batal] setelah prompt ForceReply) */
+async function sendFollowUps(chatId: string, reply: BotReply): Promise<void> {
+  for (const extra of reply.after ?? []) await sendReply(chatId, extra)
 }
 
 export async function POST(request: NextRequest) {
@@ -130,20 +177,32 @@ export async function POST(request: NextRequest) {
 
     const work = async () => {
       try {
+        const { name: senderName, handle: senderHandle } = displayNameOf(callback.from)
         const ctx: BotContext = {
           provider: 'telegram',
           chatId,
           senderId,
+          senderName,
+          senderHandle,
           isPrivate: chatType === 'private',
           isAdmin,
           baseUrl,
         }
         const result = await handleBotCallback(ctx, callback.data as string, messageId)
-        // SELALU jawab callback (sekali per id), lalu edit pesan
+        // SELALU jawab callback (sekali per id), lalu perbarui pesan
         await answerCallbackQuery(callback.id as string, result.toast, result.showAlert ?? false)
-        if (!result.skipEdit && result.text) {
-          await editTelegramMessage(chatId, messageId, textToTelegramHtml(result.text), result.keyboard ?? null)
+        const html = textToTelegramHtml(result.text)
+        if (result.photo || result.forceReplyPlaceholder || result.sendNew) {
+          // Foto / prompt ForceReply / pesan baru — tidak bisa menggantikan isi pesan lama
+          await sendReply(chatId, result)
+        } else if (!result.skipEdit && result.text) {
+          if (result.editCaption) {
+            await editTelegramCaption(chatId, messageId, html, result.keyboard ?? null)
+          } else {
+            await editTelegramMessage(chatId, messageId, html, result.keyboard ?? null)
+          }
         }
+        await sendFollowUps(chatId, result)
       } catch (error) {
         console.error('Telegram bot callback error:', error)
         await answerCallbackQuery(callback.id as string, 'Terjadi kesalahan internal. Coba lagi.', true).catch(() => {})
@@ -163,6 +222,8 @@ export async function POST(request: NextRequest) {
         chat?: TgChat
         from?: TgUser
         sender_chat?: { id?: number | string }
+        /** Pesan yang dibalas user (dipakai mengenali balasan ke prompt kode pairing) */
+        reply_to_message?: { message_id?: number; from?: TgUser; text?: string }
       }
     | undefined
   const chat = message?.chat
@@ -178,10 +239,13 @@ export async function POST(request: NextRequest) {
   const isAdmin = await isTelegramAdmin(chatId, chatType, senderId, anonymousAdmin)
 
   const work = async () => {
+    const { name: senderName, handle: senderHandle } = displayNameOf(message.from)
     const ctx: BotContext = {
       provider: 'telegram',
       chatId,
       senderId,
+      senderName,
+      senderHandle,
       isPrivate: chatType === 'private',
       isAdmin,
       baseUrl,
@@ -189,22 +253,39 @@ export async function POST(request: NextRequest) {
     try {
       const photo = message.photo
       const document = message.document
-      if (Array.isArray(photo) && photo.length > 0) {
-        const best = photo[photo.length - 1]
-        if (best?.file_id) {
-          const dataUrl = await downloadTelegramFile(best.file_id)
-          const reply = await handleBotPhoto(ctx, dataUrl, message.caption)
-          const sentId = await deliverReply(chatId, reply)
-          if (reply.draftId && sentId) await setDraftMessageId(reply.draftId, sentId)
+      const fileId = Array.isArray(photo) && photo.length > 0 ? photo[photo.length - 1]?.file_id : undefined
+      const docFileId =
+        document && String(document.mime_type ?? '').startsWith('image/') ? document.file_id : undefined
+      if (fileId || docFileId) {
+        // Foto di chat pribadi bisa berupa BUKTI PEMBAYARAN daftar slot — diperiksa
+        // lebih dulu tanpa mengunduh gambar (file_id sudah cukup).
+        const proofFileId = fileId ?? docFileId ?? ''
+        const slotReply = await handleSlotProof(ctx, {
+          fileId: proofFileId,
+          asDocument: !fileId && Boolean(docFileId),
+        })
+        if (slotReply) {
+          await sendReply(chatId, slotReply)
+          await sendFollowUps(chatId, slotReply)
+          return
         }
-      } else if (document && String(document.mime_type ?? '').startsWith('image/') && document.file_id) {
-        const dataUrl = await downloadTelegramFile(document.file_id)
+        const dataUrl = await downloadTelegramFile(proofFileId)
         const reply = await handleBotPhoto(ctx, dataUrl, message.caption)
-        const sentId = await deliverReply(chatId, reply)
+        const sentId = await sendReply(chatId, reply)
+        await sendFollowUps(chatId, reply)
         if (reply.draftId && sentId) await setDraftMessageId(reply.draftId, sentId)
       } else if (typeof message.text === 'string') {
-        const reply = await handleBotText(ctx, message.text)
-        await deliverReply(chatId, reply)
+        // Balasan ke pesan bot "🔐 Kirim kode pairing …" = perintah BIND.
+        // Hanya balasan ke pesan DARI BOT dengan awalan itu yang dihitung,
+        // jadi anggota biasa yang mengetik teks lain tetap diproses normal.
+        const replied = message.reply_to_message
+        const isPairingCodeReply =
+          replied?.from?.is_bot === true &&
+          typeof replied.text === 'string' &&
+          replied.text.startsWith(BIND_PROMPT_MARKER)
+        const reply = await handleBotText(ctx, isPairingCodeReply ? `BIND ${message.text}` : message.text)
+        await sendReply(chatId, reply)
+        await sendFollowUps(chatId, reply)
       }
     } catch (error) {
       console.error('Telegram bot error:', error)

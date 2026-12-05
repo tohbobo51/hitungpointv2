@@ -172,7 +172,8 @@ model ScreenshotHash {
   @@index([tournamentId, createdAt])
 }
 
-// Chat panitia yang terikat ke satu seri lewat kode pairing bot
+// TABEL LAMA (satu seri per chat). Tidak diubah/dihapus; isinya disalin
+// ke BotChatSession satu kali saat chat pertama kali dipakai lagi.
 model BotBinding {
   id           String   @id @default(cuid())
   provider     String // 'telegram' | 'whatsapp'
@@ -181,6 +182,26 @@ model BotBinding {
   createdAt    DateTime @default(now())
 
   @@unique([provider, chatId])
+  @@index([tournamentId])
+}
+
+// Seri yang terhubung ke satu chat bot. Satu chat boleh punya BANYAK seri;
+// tepat satu yang aktif (active = true). Baris tidak dihapus: melepas seri
+// mengisi removedAt. Aturan "maksimal satu seri aktif per chat" dipasang
+// sebagai indeks unik parsial di schema-bootstrap.ts & file migrasi SQL
+// (Prisma belum bisa menuliskan indeks parsial di skema).
+model BotChatSession {
+  id           String    @id @default(cuid())
+  provider     String // 'telegram' | 'whatsapp'
+  chatId       String
+  tournamentId String
+  active       Boolean   @default(false)
+  addedBy      String? // ID admin yang menambahkan seri ini
+  removedAt    DateTime? // terisi bila seri sudah dilepas dari chat
+  createdAt    DateTime  @default(now())
+
+  @@unique([provider, chatId, tournamentId])
+  @@index([provider, chatId])
   @@index([tournamentId])
 }
 
@@ -236,4 +257,91 @@ model BotDraft {
 model AiUsage {
   key   String @id
   count Int    @default(0)
+}
+
+// ============================================================
+// DAFTAR SLOT ONLINE (Tahap 2). Semua tabel di bawah BARU (tambah saja).
+// ============================================================
+
+// Pengaturan daftar slot (satu baris, id = 'main'): nama merchant, gambar
+// QRIS statis (bukan payment gateway), lama tahan slot, batas per peserta.
+model SlotConfig {
+  id            String    @id
+  merchantName  String    @default("")
+  // Gambar QRIS sebagai data URL (diunggah admin, diperkecil di browser)
+  qrisImage     String?
+  // file_id Telegram dari QRIS setelah unggah pertama — kirim ulang lebih cepat
+  qrisFileId    String?
+  qrisUpdatedAt DateTime?
+  holdMinutes   Int       @default(30)
+  maxPerUser    Int       @default(2)
+  updatedAt     DateTime  @default(now())
+}
+
+// Satu jadwal slot (mis. "20:00 C1" tanggal tertentu) untuk satu seri.
+// status: BUKA | TUTUP. Tidak ada FK ke Tournament (mengikuti tabel bot lain).
+model SlotSchedule {
+  id           String   @id @default(cuid())
+  tournamentId String
+  slotDate     String // YYYY-MM-DD
+  slotTime     String // HH:mm (WIB)
+  code         String // label jadwal, mis. "20:00 C1"
+  maxSlots     Int      @default(12)
+  fee          Int      @default(0) // rupiah
+  status       String   @default("TUTUP")
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  @@index([tournamentId])
+  @@index([status])
+  @@index([slotDate, slotTime])
+}
+
+// Satu pendaftaran tim ke satu jadwal slot.
+// status: MENUNGGU_BUKTI | MENUNGGU_VERIFIKASI | DITERIMA | DITOLAK
+//       | KEDALUWARSA | DIBATALKAN
+model SlotRegistration {
+  id           String    @id @default(cuid())
+  scheduleId   String
+  provider     String // 'telegram' | 'whatsapp'
+  chatId       String // chat pribadi peserta (untuk kirim balasan)
+  userId       String // ID pengirim (Telegram from.id)
+  userName     String? // nama tampilan saat mendaftar
+  userHandle   String? // @username Telegram (bila ada)
+  teamName     String
+  representative String // nick perwakilan
+  status       String    @default("MENUNGGU_BUKTI")
+  code         String // kode daftar pendek, unik
+  heldUntil    DateTime? // batas tahan slot (null setelah bukti diterima)
+  overQuota    Boolean   @default(false) // bukti datang saat slot penuh
+  proofFileId  String? // file_id Telegram bukti pembayaran
+  proofAsDocument Boolean @default(false)
+  proofImage   String? // data URL bukti (cadangan / provider lain)
+  proofSentAt  DateTime?
+  decidedAt    DateTime?
+  decidedBy    String?
+  rejectReason String?
+  adminNotices Json? // [{ chatId, messageId }] pesan bukti ke admin
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  @@unique([code])
+  @@index([scheduleId, status])
+  @@index([provider, chatId])
+  @@index([userId, status])
+  @@index([status, heldUntil])
+}
+
+// Keadaan percakapan daftar slot per chat (langkah berikutnya yang ditunggu).
+// step: TIM (menunggu "NamaTeam=Nick") | ALASAN (admin menulis alasan tolak)
+model SlotFlow {
+  provider       String
+  chatId         String
+  step           String
+  scheduleId     String?
+  registrationId String?
+  expiresAt      DateTime
+  updatedAt      DateTime @default(now())
+
+  @@id([provider, chatId])
 }
