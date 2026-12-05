@@ -1,6 +1,16 @@
 // ============================================================
-// Bot WhatsApp/Telegram — panitia kirim screenshot ke bot,
-// bot membaca papan skor via AI dan langsung menyimpan match.
+// Bot WhatsApp/Telegram — panitia kirim screenshot ke bot.
+// TAHAP 1 (bot Telegram):
+//   • Screenshot TIDAK langsung tersimpan — dibaca AI, disimpan
+//     sebagai DRAF, lalu admin konfirmasi lewat tombol:
+//     [✅ Simpan] [❌ Batal] [🔢 Ganti nomor] [✏️ Edit di web].
+//   • Perintah yang mengubah data hanya untuk ADMIN (BIND, UNBIND,
+//     HAPUS, SIMPAN, BATAL, ADDDAFTARTEAM, screenshot hasil, tombol).
+//   • Menu utama dengan tombol, callback aman (anti dobel-klik,
+//     callback_data pendek, tombol lama ditolak).
+//   • Tombol "📤 Bagikan ke WhatsApp" di klasemen & setelah simpan.
+// Logika inti tetap satu tempat di sini; Telegram & WhatsApp Cloud
+// hanya membungkus hasilnya (teks HTML vs teks biasa).
 // ============================================================
 
 import { and, asc, eq, isNull } from 'drizzle-orm'
@@ -9,8 +19,11 @@ import { parseRosterFromImages, parseScoreboard } from '@/lib/parse-service'
 import { saveMatch, softDeleteMatch } from '@/lib/match-service'
 import { computeStandings, placementPoint, type MatchWithResults } from '@/lib/tournament'
 import { sanitizeTeamLabel, type RosterTeam } from '@/lib/roster'
+import { buildShareRedirectUrl } from '@/lib/share-text'
+import type { TgKeyboard } from '@/lib/telegram'
 import {
   botBindings,
+  botDrafts,
   botPairings,
   botPending,
   ensureIdentity,
@@ -23,29 +36,50 @@ import {
   SessionError,
   teams,
   tournaments,
+  type DraftResultRow,
 } from '@/lib/session-db'
 
 export type BotProvider = 'telegram' | 'whatsapp'
+/** Tombol bot — data saja; cara mengirimnya beda per provider */
+export type BotButton = { text: string; callback?: string; url?: string; webApp?: string }
+export type BotKeyboard = TgKeyboard
 
-const PENDING_TTL_MS = 15 * 60 * 1000
+export interface BotContext {
+  provider: BotProvider
+  chatId: string
+  /** ID pengirim (Telegram from.id / nomor WhatsApp) — untuk cek admin */
+  senderId?: string
+  /** Chat pribadi (1:1) atau grup */
+  isPrivate: boolean
+  /** SUDAH diperiksa oleh route (env TELEGRAM_ADMIN_IDS / admin grup / anonim) */
+  isAdmin: boolean
+  /** URL dasar web, mis. https://hitungpointv2.vercel.app */
+  baseUrl: string
+}
+
+export interface BotReply {
+  text: string
+  /** undefined = hapus tombol pesan; ada = ganti tombol pesan */
+  keyboard?: BotKeyboard
+  /** Pesan singkat untuk answerCallbackQuery (toast) */
+  toast?: string
+  showAlert?: boolean
+  /** ID draf baru — dipakai route untuk menyimpan messageId tombol */
+  draftId?: string
+  /** true = jangan edit pesan (mis. callback tidak dikenal) */
+  skipEdit?: boolean
+}
+
+export const DRAFT_TTL_MS = 15 * 60 * 1000
 
 export function botProviderConfigured(provider: BotProvider): boolean {
   if (provider === 'telegram') return Boolean(process.env.TELEGRAM_BOT_TOKEN)
   return Boolean(process.env.WHATSAPP_TOKEN && process.env.WHATSAPP_PHONE_NUMBER_ID)
 }
 
-/** Kirim pesan teks ke chat (Telegram / WhatsApp Cloud API) */
+/** Kirim pesan teks polos ke WhatsApp Cloud API (tanpa tag HTML) */
 export async function sendBotMessage(provider: BotProvider, chatId: string, text: string): Promise<void> {
-  if (provider === 'telegram') {
-    const token = process.env.TELEGRAM_BOT_TOKEN
-    if (!token) return
-    await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ chat_id: chatId, text: text.slice(0, 4000) }),
-    })
-    return
-  }
+  if (provider !== 'whatsapp') return
   const token = process.env.WHATSAPP_TOKEN
   const phoneId = process.env.WHATSAPP_PHONE_NUMBER_ID
   if (!token || !phoneId) return
@@ -90,6 +124,36 @@ export async function downloadWhatsAppMedia(mediaId: string): Promise<string> {
   return `data:${info.mime_type || 'image/jpeg'};base64,${buf.toString('base64')}`
 }
 
+// ============================================================
+// Perintah: terima /bind@NamaBot KODE dan /klasamen (ejaan bebas)
+// ============================================================
+
+export interface ParsedCommand {
+  name: string
+  args: string
+}
+
+/**
+ * Ambil nama perintah + argumen dari teks.
+ * Mendukung: `/bind@NamaBot KODE`, `/klasamen`, `BIND KODE`, `KLASAMEN`.
+ */
+export function parseCommand(text: string): ParsedCommand | null {
+  const trimmed = String(text ?? '').trim()
+  if (!trimmed) return null
+  const body = trimmed.startsWith('/') ? trimmed.slice(1) : trimmed
+  const sp = body.search(/\s/)
+  const word = sp === -1 ? body : body.slice(0, sp)
+  const args = sp === -1 ? '' : body.slice(sp + 1).trim()
+  const at = word.indexOf('@')
+  const name = (at === -1 ? word : word.slice(0, at)).toUpperCase()
+  if (!name) return null
+  return { name, args }
+}
+
+// ============================================================
+// Data pendukung
+// ============================================================
+
 async function getBinding(provider: BotProvider, chatId: string) {
   const [row] = await sessionDb
     .select()
@@ -107,9 +171,18 @@ async function nextMatchNumber(tournamentId: string): Promise<number> {
   const rows = await sessionDb
     .select({ matchNumber: matches.matchNumber })
     .from(matches)
-    .where(and(eq(matches.tournamentId, tournamentId)))
+    .where(and(eq(matches.tournamentId, tournamentId), isNull(matches.deletedAt)))
   const max = rows.reduce((acc, r) => Math.max(acc, r.matchNumber), 0)
   return max + 1
+}
+
+/** Nomor match yang SUDAH terisi (belum dihapus) di satu seri */
+async function occupiedMatchNumbers(tournamentId: string): Promise<Set<number>> {
+  const rows = await sessionDb
+    .select({ matchNumber: matches.matchNumber })
+    .from(matches)
+    .where(and(eq(matches.tournamentId, tournamentId), isNull(matches.deletedAt)))
+  return new Set(rows.map((r) => r.matchNumber))
 }
 
 function parseMatchNumber(text: string): number | null {
@@ -119,23 +192,31 @@ function parseMatchNumber(text: string): number | null {
   return num >= 1 && num <= 50 ? num : null
 }
 
+// ============================================================
+// Teks bantuan & menu
+// ============================================================
+
 const HELP_TEXT = [
   '🤖 *Cara pakai bot skor:*',
-  '1. Admin membuat KODE PAIRING di panel admin (menu Admin).',
-  '2. Kirim pesan: `BIND <KODE>` untuk menghubungkan chat ini ke sebuah seri.',
-  '3. Kirim screenshot papan skor (1-2 gambar). Match langsung tersimpan otomatis.',
+  '1. Admin membuat KODE PAIRING di panel admin web.',
+  '2. Ketik `/BIND <KODE>` untuk menghubungkan chat ini ke sebuah seri.',
+  '3. Admin kirim screenshot papan skor (1-2 gambar) → bot membaca AI →',
+  '    admin tekan *✅ Simpan* untuk memasukkan ke klasemen.',
+  '',
+  '*Menu:* ketik /menu — klasemen, match, daftar tim, hapus match.',
   '',
   'Perintah lain:',
-  '• `DAFTARTEAMRESMI` — lihat daftar tim resmi + pemainnya',
-  '• `ADDDAFTARTEAM` — tambah/perbarui daftar tim resmi (manual atau gambar)',
-  '• `KLASAMEN` — lihat klasemen sementara seri ini',
-  '• `MATCH` — daftar match yang sudah tersimpan',
-  '• `SIMPAN <nomor>` — proses screenshot yang sudah dikirim dengan nomor match tertentu',
-  '• `HAPUS <nomor>` — hapus match salah simpan (bisa dipulihkan admin di website)',
-  '• `STATUS` — lihat seri yang terhubung',
-  '• `BATAL` — buang screenshot yang menunggu',
-  '• `UNBIND` — putuskan hubungan chat ini',
-  '• `BANTUAN` — tampilkan pesan ini',
+  '• `/KLASAMEN` (atau `/klasemen`) — klasemen sementara seri ini',
+  '• `/MATCH` — daftar match yang sudah tersimpan',
+  '• `/DAFTARTIM` — daftar tim resmi + pemainnya',
+  '• `/STATUS` — seri yang terhubung',
+  '• `/ID` — tampilkan ID Telegram kamu (untuk TELEGRAM_ADMIN_IDS)',
+  '',
+  'Khusus admin:',
+  '• `ADDDAFTARTEAM` — tambah/perbarui daftar tim resmi (teks/gambar)',
+  '• `/SIMPAN <nomor>` — simpan draf terakhir dengan nomor tertentu',
+  '• `/HAPUS <nomor>` — hapus match salah simpan (bisa dipulihkan di web)',
+  '• `/UNBIND` — putuskan hubungan chat ini',
   '',
   'Contoh ADDDAFTARTEAM manual (spasi di sekitar `=` bebas):',
   '`ADDDAFTARTEAM` lalu di baris berikutnya:',
@@ -146,9 +227,43 @@ const HELP_TEXT = [
   'Atau kirim GAMBAR daftar tim dengan caption `ADDDAFTARTEAM` — dibaca AI otomatis.',
 ].join('\n')
 
-async function bindChat(provider: BotProvider, chatId: string, text: string): Promise<string> {
-  const code = text.replace(/^\/?(BIND)\b/i, '').trim().toUpperCase()
-  if (!code) return 'Kirim: `BIND <KODE>` — kode pairing dibuat admin di panel Admin.'
+const MENU_TEXT = '🏆 *Menu utama* — pilih di bawah 👇\nPerintah ketik juga tetap berfungsi (mis. /klasamen).'
+
+const ADMIN_ONLY_TEXT = [
+  '⛔ Perintah ini hanya untuk *admin*.',
+  '• Di grup: kamu harus admin grup, ATAU ID Telegram-mu ada di env `TELEGRAM_ADMIN_IDS`.',
+  '• Di chat pribadi: ID-mu harus ada di env `TELEGRAM_ADMIN_IDS` (isi lewat Vercel).',
+  '• Ketik /id untuk melihat ID Telegram kamu.',
+].join('\n')
+
+function menuKeyboard(): BotKeyboard {
+  return [
+    [
+      { text: '🏆 Klasemen', callback: 'm:klasemen' },
+      { text: '📄 Match', callback: 'm:match' },
+    ],
+    [
+      { text: '📋 Daftar Tim', callback: 'm:tim' },
+      { text: 'ℹ️ Status', callback: 'm:status' },
+    ],
+    [
+      { text: '🗑️ Hapus Match', callback: 'm:hapus' },
+      { text: '❓ Bantuan', callback: 'm:bantuan' },
+    ],
+  ]
+}
+
+function shareRow(baseUrl: string, tournamentId: string): BotButton[] {
+  return [{ text: '📤 Bagikan ke WhatsApp', url: buildShareRedirectUrl(baseUrl, tournamentId) }]
+}
+
+// ============================================================
+// BIND / UNBIND
+// ============================================================
+
+async function bindChat(provider: BotProvider, chatId: string, args: string): Promise<string> {
+  const code = args.trim().toUpperCase()
+  if (!code) return 'Kirim: `/BIND <KODE>` — kode pairing dibuat admin di panel Admin web.'
   const [pairing] = await sessionDb.select().from(botPairings).where(eq(botPairings.code, code))
   if (!pairing || pairing.usedAt || pairing.expiresAt.getTime() < Date.now()) {
     return '❌ Kode tidak valid atau sudah kedaluwarsa. Minta kode baru dari admin.'
@@ -161,10 +276,16 @@ async function bindChat(provider: BotProvider, chatId: string, text: string): Pr
       set: { tournamentId: pairing.tournamentId },
     })
   await sessionDb.update(botPairings).set({ usedAt: new Date() }).where(eq(botPairings.id, pairing.id))
-  await sessionDb.delete(botPending).where(and(eq(botPending.provider, provider), eq(botPending.chatId, chatId)))
+  await clearPending(provider, chatId)
   const name = await getTournamentName(pairing.tournamentId)
-  return `✅ Chat terhubung ke seri *${name}*. Kirim screenshot papan skor (1-2 gambar) dan match akan tersimpan otomatis.`
+  return `✅ Chat terhubung ke seri *${name}*.\nAdmin kirim screenshot papan skor (1-2 gambar) → bot baca AI → tekan *✅ Simpan* untuk memasukkan ke klasemen.`
 }
+
+// ============================================================
+// Pending screenshot (buffer gambar ke-2)
+// ============================================================
+
+const PENDING_TTL_MS = DRAFT_TTL_MS
 
 async function clearPending(provider: BotProvider, chatId: string): Promise<void> {
   await sessionDb.delete(botPending).where(and(eq(botPending.provider, provider), eq(botPending.chatId, chatId)))
@@ -192,6 +313,10 @@ async function appendPending(provider: BotProvider, chatId: string, images: stri
     })
   }
 }
+
+// ============================================================
+// Daftar tim resmi (ADDDAFTARTEAM) — admin
+// ============================================================
 
 async function loadRoster(tournamentId: string): Promise<RosterTeam[]> {
   const rosterRows = await sessionDb.select().from(teams).where(eq(teams.tournamentId, tournamentId))
@@ -325,7 +450,7 @@ async function handleAddRosterImage(tournamentId: string, imageDataUrl: string):
   }
 }
 
-/** Teks perintah DAFTARTEAMRESMI: daftar tim resmi + pemainnya */
+/** Teks perintah DAFTARTIM: daftar tim resmi + pemainnya */
 async function rosterText(tournamentId: string): Promise<string> {
   const roster = await loadRoster(tournamentId)
   const name = await getTournamentName(tournamentId)
@@ -335,7 +460,10 @@ async function rosterText(tournamentId: string): Promise<string> {
   return formatRosterList(`📋 *Daftar Tim Resmi* — ${name} (${roster.length} tim):`, roster)
 }
 
-/** Teks perintah KLASAMEN: klasemen sementara dari match tersimpan */
+// ============================================================
+// Klasemen & daftar match
+// ============================================================
+
 async function standingsText(tournamentId: string): Promise<string> {
   const rows = await sessionDb
     .select({
@@ -354,7 +482,7 @@ async function standingsText(tournamentId: string): Promise<string> {
     .orderBy(asc(matches.matchNumber), asc(results.rank))
 
   if (rows.length === 0) {
-    return '🏆 Belum ada match tersimpan di seri ini. Kirim screenshot papan skor untuk mulai.'
+    return '🏆 Belum ada match tersimpan di seri ini. Admin kirim screenshot papan skor untuk mulai.'
   }
   const grouped = new Map<number, MatchWithResults>()
   for (const r of rows) {
@@ -385,7 +513,6 @@ async function standingsText(tournamentId: string): Promise<string> {
   ].join('\n')
 }
 
-/** Teks perintah MATCH: daftar match yang sudah tersimpan */
 async function matchListText(tournamentId: string): Promise<string> {
   const rows = await sessionDb
     .select({ matchNumber: matches.matchNumber, rank: results.rank, teamName: results.teamName })
@@ -401,7 +528,7 @@ async function matchListText(tournamentId: string): Promise<string> {
     byMatch.set(row.matchNumber, list)
   }
   if (byMatch.size === 0) {
-    return '📄 Belum ada match tersimpan. Kirim screenshot papan skor untuk menyimpan match.'
+    return '📄 Belum ada match tersimpan. Admin kirim screenshot papan skor untuk menyimpan match.'
   }
   const name = await getTournamentName(tournamentId)
   const lines = Array.from(byMatch.entries()).map(([num, teams_]) => [
@@ -411,164 +538,611 @@ async function matchListText(tournamentId: string): Promise<string> {
   return [`📄 *Match tersimpan di ${name}*`, '', ...lines.flat()].join('\n')
 }
 
-function formatSummary(
+// ============================================================
+// Draf (konfirmasi sebelum simpan)
+// ============================================================
+
+function draftSummaryText(
   matchNumber: number,
   tournamentName: string,
-  results: Array<{ rank: number; teamName: string; kills: number }>,
-  placementPointOf: (rank: number) => number,
+  rows: DraftResultRow[],
   unknownCount: number,
-  duplicateOf: number | null
+  occupied: boolean
 ): string {
-  const lines = results.slice(0, 12).map((r) => {
-    const tp = r.kills + placementPointOf(r.rank)
-    return `${r.rank}. ${r.teamName} — ${r.kills} kill (TP ${tp})`
-  })
-  const warnings: string[] = []
-  if (unknownCount > 0) warnings.push(`⚠️ ${unknownCount} tim di luar daftar resmi — periksa di website.`)
-  if (duplicateOf !== null) warnings.push(`ℹ️ Hasil identik dengan Match ${duplicateOf} (disimpan dengan konfirmasi otomatis tidak dilakukan — cek website).`)
+  const lines = rows
+    .slice()
+    .sort((a, b) => a.rank - b.rank)
+    .slice(0, 12)
+    .map((r) => `${r.rank}. ${r.teamName} — ${r.kills} kill`)
+  const warns: string[] = []
+  if (unknownCount > 0)
+    warns.push(`⚠️ ${unknownCount} tim di luar Daftar Tim Resmi — periksa dulu (✏️ Edit di web / ADDDAFTARTEAM).`)
+  if (occupied) warns.push(`⚠️ Match ${matchNumber} sudah terisi — tombol *🔢 Ganti nomor* dulu, atau simpan akan menimpanya.`)
   return [
-    `✅ *Match ${matchNumber} tersimpan* di seri ${tournamentName}`,
+    `📸 *Hasil baca Match ${matchNumber}* — ${tournamentName}`,
     '',
     ...lines,
-    ...(warnings.length > 0 ? ['', ...warnings] : []),
+    ...(rows.length > 12 ? ['...'] : []),
+    '',
+    ...warns,
+    '⏳ Draf kedaluwarsa otomatis dalam 15 menit.',
+    'Data masuk klasemen HANYA setelah tombol *✅ Simpan* ditekan admin.',
   ].join('\n')
 }
 
-async function processAndSave(
-  provider: BotProvider,
-  chatId: string,
+function draftMainKeyboard(ctx: BotContext, draftId: string): BotKeyboard {
+  const editUrl = `${ctx.baseUrl.replace(/\/$/, '')}/bot/draft/${draftId}`
+  const editButton: BotButton =
+    ctx.isPrivate
+      ? { text: '✏️ Edit di web', webApp: editUrl } // web_app hanya untuk chat pribadi
+      : { text: '✏️ Edit di web', url: editUrl } // di grup pakai tombol url
+  return [
+    [
+      { text: '✅ Simpan', callback: `d:${draftId}:save` },
+      { text: '❌ Batal', callback: `d:${draftId}:cancel` },
+    ],
+    [{ text: '🔢 Ganti nomor', callback: `d:${draftId}:num:0` }, editButton],
+  ]
+}
+
+/**
+ * Buat DRAF dari hasil bacaan AI. Tidak menyentuh klasemen sampai
+ * tombol ✅ Simpan ditekan.
+ */
+async function createDraft(
+  ctx: BotContext,
   tournamentId: string,
   images: string[],
   matchNumberHint: number | null
-): Promise<string> {
-  const tournamentName = await getTournamentName(tournamentId)
+): Promise<BotReply> {
   if (images.length === 0) {
-    return 'Tidak ada screenshot untuk diproses. Kirim dulu gambarnya.'
+    return { text: 'Tidak ada screenshot untuk diproses. Kirim dulu gambarnya.' }
   }
   try {
     const roster = await loadRoster(tournamentId)
     const parsed = await parseScoreboard(images, { roster })
     if (parsed.results.length === 0) {
-      return '⚠️ AI tidak berhasil membaca papan skor. Kirim gambar yang lebih jelas.'
+      return { text: '⚠️ AI tidak berhasil membaca papan skor. Kirim gambar yang lebih jelas.' }
     }
+    const rows: DraftResultRow[] = parsed.results.map((r) => ({
+      rank: r.rank,
+      teamName: r.teamName,
+      kills: r.kills,
+      players: r.players.map((p) => ({ name: p.name, kills: p.kills })),
+    }))
     const matchNumber = matchNumberHint ?? (await nextMatchNumber(tournamentId))
-    const out = await saveMatch({
+    const occupied = await occupiedMatchNumbers(tournamentId)
+    const id = newId()
+    await sessionDb.insert(botDrafts).values({
+      id,
+      provider: ctx.provider,
+      chatId: ctx.chatId,
+      userId: ctx.senderId ?? null,
       tournamentId,
       matchNumber,
-      results: parsed.results.map((r) => ({
+      results: rows,
+      status: 'AKTIF',
+      expiresAt: new Date(Date.now() + DRAFT_TTL_MS),
+    })
+    await clearPending(ctx.provider, ctx.chatId)
+    const name = await getTournamentName(tournamentId)
+    return {
+      text: draftSummaryText(matchNumber, name, rows, parsed.unknownCount, occupied.has(matchNumber)),
+      keyboard: draftMainKeyboard(ctx, id),
+      draftId: id,
+    }
+  } catch (error) {
+    if (error instanceof SessionError) return { text: `⚠️ ${error.message}` }
+    if (error instanceof GeminiError) return { text: `⚠️ ${error.message}` }
+    console.error('Bot createDraft error:', error)
+    await clearPending(ctx.provider, ctx.chatId)
+    return { text: '⚠️ Gagal memproses screenshot. Coba lagi beberapa saat.' }
+  }
+}
+
+/** Ambil draf AKTIF terakhir di chat ini */
+async function activeDraft(provider: BotProvider, chatId: string) {
+  const [draft] = await sessionDb
+    .select()
+    .from(botDrafts)
+    .where(and(eq(botDrafts.provider, provider), eq(botDrafts.chatId, chatId), eq(botDrafts.status, 'AKTIF')))
+    .orderBy(asc(botDrafts.createdAt))
+  return draft ?? null
+}
+
+/** Klaim draf secara atomik — hanya satu tekan yang berhasil (anti dobel) */
+async function claimDraft(id: string, toStatus: string): Promise<boolean> {
+  const rows = await sessionDb
+    .update(botDrafts)
+    .set({ status: toStatus, updatedAt: new Date() })
+    .where(and(eq(botDrafts.id, id), eq(botDrafts.status, 'AKTIF')))
+    .returning({ id: botDrafts.id })
+  return rows.length > 0
+}
+
+async function markDraftExpiredIfOld(draft: { id: string; status: string; expiresAt: Date }): Promise<boolean> {
+  if (draft.status !== 'AKTIF') return false
+  if (draft.expiresAt.getTime() > Date.now()) return false
+  await sessionDb
+    .update(botDrafts)
+    .set({ status: 'KEDALUWARSA', updatedAt: new Date() })
+    .where(and(eq(botDrafts.id, draft.id), eq(botDrafts.status, 'AKTIF')))
+  return true
+}
+
+function expiredText(): string {
+  return '⏰ Draf sudah *kedaluwarsa* (batas 15 menit).\nKirim ulang screenshot hasil matchnya.'
+}
+
+async function savedReply(ctx: BotContext, tournamentId: string, matchNumber: number, tournamentName: string, rows: DraftResultRow[], duplicateOf: number | null): Promise<BotReply> {
+  const lines = rows
+    .slice()
+    .sort((a, b) => a.rank - b.rank)
+    .slice(0, 12)
+    .map((r) => `${r.rank}. ${r.teamName} — ${r.kills} kill (TP ${r.kills + placementPoint(r.rank)})`)
+  const warns: string[] = []
+  if (duplicateOf !== null) warns.push(`ℹ️ Hasil identik dengan Match ${duplicateOf} — dicek admin di website ya.`)
+  return {
+    text: [
+      `✅ *Match ${matchNumber} tersimpan* di seri ${tournamentName}`,
+      '',
+      ...lines,
+      ...(warns.length > 0 ? ['', ...warns] : []),
+    ].join('\n'),
+    keyboard: [shareRow(ctx.baseUrl, tournamentId)],
+  }
+}
+
+async function saveDraftNow(
+  ctx: BotContext,
+  draft: { id: string; tournamentId: string; matchNumber: number | null; results: DraftResultRow[] }
+): Promise<BotReply> {
+  const tournamentName = await getTournamentName(draft.tournamentId)
+  if (draft.matchNumber === null) {
+    return {
+      text: '⚠️ Nomor match belum ditentukan. Tekan *🔢 Ganti nomor* dulu.',
+      keyboard: draftMainKeyboard(ctx, draft.id),
+      toast: 'Nomor belum ada',
+      showAlert: true,
+    }
+  }
+  const claimed = await claimDraft(draft.id, 'TERSIMPAN')
+  if (!claimed) {
+    return { text: '', toast: 'Draf ini sudah diproses.', showAlert: true, skipEdit: true }
+  }
+  try {
+    const out = await saveMatch({
+      tournamentId: draft.tournamentId,
+      matchNumber: draft.matchNumber,
+      results: draft.results.map((r) => ({
         rank: r.rank,
         teamName: r.teamName,
         kills: r.kills,
         playerKills: r.players.length > 0 ? r.players : null,
       })),
-      actor: `bot:${provider}`,
+      actor: `bot:${ctx.provider}`,
     })
-    // placementPoint dihitung server memakai matriks resmi yang sama dengan website
-    return formatSummary(matchNumber, tournamentName, parsed.results, placementPoint, parsed.unknownCount, out.duplicateOf)
+    return await savedReply(ctx, draft.tournamentId, draft.matchNumber, tournamentName, draft.results, out.duplicateOf)
   } catch (error) {
-    if (error instanceof SessionError) return `⚠️ ${error.message}`
-    if (error instanceof GeminiError) return `⚠️ ${error.message}`
-    console.error('Bot processAndSave error:', error)
-    return '⚠️ Gagal memproses screenshot. Coba lagi beberapa saat.'
+    // Gagal simpan (duplikat / tim asing) → draf dibuka lagi supaya admin
+    // bisa ganti nomor atau edit dulu.
+    await sessionDb
+      .update(botDrafts)
+      .set({ status: 'AKTIF', updatedAt: new Date() })
+      .where(and(eq(botDrafts.id, draft.id), eq(botDrafts.status, 'TERSIMPAN')))
+    if (error instanceof SessionError) {
+      return { text: `⚠️ ${error.message}\n\nDraf masih aktif — gunakan tombol di atas.`, toast: error.message, showAlert: true }
+    }
+    console.error('Bot saveDraftNow error:', error)
+    return { text: '⚠️ Gagal menyimpan match. Draf masih aktif — coba lagi.', toast: 'Gagal menyimpan', showAlert: true }
   }
 }
 
-/** Pesan teks dari panitia: perintah BIND/STATUS/UNBIND/SIMPAN/BATAL/DAFTARTEAMRESMI/... */
-export async function handleBotText(provider: BotProvider, chatId: string, text: string): Promise<string> {
-  const trimmed = text.trim()
-  if (!trimmed) return HELP_TEXT
-  const upper = trimmed.toUpperCase()
+// ============================================================
+// Callback query (tombol)
+// ============================================================
 
-  if (/^\/?(BANTUAN|HELP|MENU|START)$/.test(upper)) return HELP_TEXT
-  if (/^\/?(BIND|PAIR)\b/.test(upper)) return bindChat(provider, chatId, trimmed)
+const NUMBERS_PER_PAGE = 12
+const MAX_MATCH_NUMBER = 50
 
-  const binding = await getBinding(provider, chatId)
-  if (!binding) {
-    return '❌ Chat ini belum terhubung ke seri mana pun.\n\n' + HELP_TEXT
+function numberPickerKeyboard(draftId: string, page: number, occupied: Set<number>): BotKeyboard {
+  const start = page * NUMBERS_PER_PAGE + 1
+  const rows: BotButton[][] = []
+  for (let i = 0; i < NUMBERS_PER_PAGE / 3; i++) {
+    const row: BotButton[] = []
+    for (let j = 0; j < 3; j++) {
+      const n = start + i * 3 + j
+      if (n > MAX_MATCH_NUMBER) break
+      row.push({ text: occupied.has(n) ? `⚠️ ${n}` : `${n}`, callback: `d:${draftId}:pick:${n}` })
+    }
+    rows.push(row)
   }
+  const nav: BotButton[] = []
+  if (page > 0) nav.push({ text: '« Sebelumnya', callback: `d:${draftId}:num:${page - 1}` })
+  if (start + NUMBERS_PER_PAGE <= MAX_MATCH_NUMBER) nav.push({ text: 'Berikutnya »', callback: `d:${draftId}:num:${page + 1}` })
+  if (nav.length > 0) rows.push(nav)
+  rows.push([{ text: '« Kembali', callback: `d:${draftId}:view` }])
+  return rows
+}
 
-  if (/^\/?STATUS$/.test(upper)) {
-    const name = await getTournamentName(binding.tournamentId)
-    return `ℹ️ Chat terhubung ke seri *${name}*. Kirim screenshot untuk menyimpan match.`
+/** Tampilkan ulang ringkasan draf (setelah ganti nomor dsb.) */
+async function draftViewReply(ctx: BotContext, draft: { id: string; tournamentId: string; matchNumber: number | null; results: DraftResultRow[] }): Promise<BotReply> {
+  const tournamentName = await getTournamentName(draft.tournamentId)
+  const matchNumber = draft.matchNumber ?? (await nextMatchNumber(draft.tournamentId))
+  const occupied = await occupiedMatchNumbers(draft.tournamentId)
+  return {
+    text: draftSummaryText(matchNumber, tournamentName, draft.results, 0, occupied.has(matchNumber)),
+    keyboard: draftMainKeyboard(ctx, draft.id),
   }
-  if (/^\/?(ADDDAFTARTEAM|ADDTEAM|TAMBAHDAFTARTEAM)\b/.test(upper)) {
-    const content = trimmed.replace(/^\/?\S+\s*/, '')
-    return handleAddRosterText(binding.tournamentId, content)
+}
+
+async function confirmDeleteKeyboard(tournamentId: string, num: number): Promise<BotReply> {
+  const name = await getTournamentName(tournamentId)
+  return {
+    text: `⚠️ Yakin hapus *Match ${num}* dari seri *${name}*?\nData masih bisa dipulihkan admin di website (menu Match Terhapus).`,
+    keyboard: [
+      [{ text: '✅ Ya, hapus', callback: `m:delok:${num}` }],
+      [{ text: 'Batal', callback: 'm:menu' }],
+    ],
   }
-  if (/^\/?(DAFTARTEAMRESMI|DAFTAR|TEAMRESMI|ROSTER)$/.test(upper)) {
-    return rosterText(binding.tournamentId)
-  }
-  if (/^\/?(KLASAMEN|SKOR|STANDINGS|PUNTING)$/.test(upper)) {
-    return standingsText(binding.tournamentId)
-  }
-  if (/^\/?(MATCH|MATCHES|RIWAYAT)$/.test(upper)) {
-    return matchListText(binding.tournamentId)
-  }
-  if (/^\/?UNBIND$/.test(upper)) {
-    await sessionDb.delete(botBindings).where(and(eq(botBindings.provider, provider), eq(botBindings.chatId, chatId)))
-    await clearPending(provider, chatId)
-    return '✅ Chat diputus dari seri. Gunakan `BIND <KODE>` untuk menghubungkan lagi.'
-  }
-  if (/^\/?BATAL$/.test(upper)) {
-    await clearPending(provider, chatId)
-    return '🗑️ Screenshot yang menunggu dibuang.'
-  }
-  if (/^\/?(SIMPAN|SAVE)\b/.test(upper)) {
-    const [pending] = await sessionDb
-      .select()
-      .from(botPending)
-      .where(and(eq(botPending.provider, provider), eq(botPending.chatId, chatId)))
-    const fresh = pending && Date.now() - pending.updatedAt.getTime() <= PENDING_TTL_MS
-    const images = fresh ? pending?.images ?? [] : []
-    const num = parseMatchNumber(trimmed)
-    await clearPending(provider, chatId)
-    return processAndSave(provider, chatId, binding.tournamentId, images, num)
-  }
-  if (/^\/?(HAPUS|DELETE)\b/.test(upper)) {
-    const num = parseMatchNumber(trimmed)
-    if (num === null) return 'Kirim: `HAPUS <nomor match>` — contoh `HAPUS 3`. Match yang dihapus bisa dipulihkan admin di website.'
-    try {
-      await softDeleteMatch(binding.tournamentId, num, `bot:${provider}`)
-      return `🗑️ Match ${num} dihapus dari seri. Data masih bisa dipulihkan admin lewat website (menu Admin → Match Terhapus).`
-    } catch (error) {
-      if (error instanceof SessionError) return `⚠️ ${error.message}`
-      console.error('Bot HAPUS error:', error)
-      return '⚠️ Gagal menghapus match. Coba lagi.'
+}
+
+/**
+ * Pusat tombol (callback_query). Selalu mengembalikan hasil yang
+ * dijawab dengan answerCallbackQuery oleh route.
+ * Aturan:
+ *  • callback_data pendek (hanya ID) — data lengkap di database.
+ *  • Tombol draf dari chat/pesan lain ditolak.
+ *  • Dobel tekan: klaim status atomik — hanya satu yang berjalan.
+ *  • Tombol yang mengubah data dicek admin LAGI saat ditekan.
+ */
+export async function handleBotCallback(ctx: BotContext, data: string, messageId: number): Promise<BotReply> {
+  const parts = String(data ?? '').split(':')
+  const scope = parts[0]
+
+  if (scope === 'm') {
+    const action = parts[1] ?? ''
+    const binding = await getBinding(ctx.provider, ctx.chatId)
+
+    if (action === 'menu') {
+      return { text: MENU_TEXT, keyboard: menuKeyboard(), toast: 'Menu utama' }
+    }
+    if (!binding) {
+      return { text: '❌ Chat ini belum terhubung ke seri mana pun.\n\n' + HELP_TEXT, keyboard: menuKeyboard(), toast: 'Belum terhubung ke seri' }
+    }
+
+    switch (action) {
+      case 'klasemen':
+        return {
+          text: await standingsText(binding.tournamentId),
+          keyboard: [shareRow(ctx.baseUrl, binding.tournamentId), [{ text: '« Menu', callback: 'm:menu' }]],
+        }
+      case 'match':
+        return { text: await matchListText(binding.tournamentId), keyboard: [[{ text: '« Menu', callback: 'm:menu' }]] }
+      case 'tim':
+        return { text: await rosterText(binding.tournamentId), keyboard: [[{ text: '« Menu', callback: 'm:menu' }]] }
+      case 'status': {
+        const name = await getTournamentName(binding.tournamentId)
+        return {
+          text: `ℹ️ Chat terhubung ke seri *${name}*.\nAdmin kirim screenshot papan skor (1-2 gambar) → bot baca AI → tekan *✅ Simpan*.`,
+          keyboard: [[{ text: '« Menu', callback: 'm:menu' }]],
+        }
+      }
+      case 'bantuan':
+        return { text: HELP_TEXT, keyboard: [[{ text: '« Menu', callback: 'm:menu' }]] }
+      case 'hapus': {
+        if (!ctx.isAdmin) return { text: '', toast: 'Khusus admin.', showAlert: true, skipEdit: true }
+        const rows = await sessionDb
+          .select({ matchNumber: matches.matchNumber })
+          .from(matches)
+          .where(and(eq(matches.tournamentId, binding.tournamentId), isNull(matches.deletedAt)))
+          .orderBy(asc(matches.matchNumber))
+        if (rows.length === 0) {
+          return { text: '📄 Tidak ada match yang bisa dihapus — seri ini masih kosong.', keyboard: [[{ text: '« Menu', callback: 'm:menu' }]] }
+        }
+        const kb: BotKeyboard = rows.slice(0, 12).map((r) => [{ text: `🗑️ Match ${r.matchNumber}`, callback: `m:del:${r.matchNumber}` }])
+        kb.push([{ text: 'Batal', callback: 'm:menu' }])
+        return { text: '🗑️ Pilih match yang mau dihapus:', keyboard: kb }
+      }
+      case 'del': {
+        if (!ctx.isAdmin) return { text: '', toast: 'Khusus admin.', showAlert: true, skipEdit: true }
+        const num = Number(parts[2])
+        if (!Number.isInteger(num) || num < 1 || num > 50) return { text: '', toast: 'Nomor tidak valid.', showAlert: true, skipEdit: true }
+        return await confirmDeleteKeyboard(binding.tournamentId, num)
+      }
+      case 'delok': {
+        if (!ctx.isAdmin) return { text: '', toast: 'Khusus admin.', showAlert: true, skipEdit: true }
+        const num = Number(parts[2])
+        try {
+          await softDeleteMatch(binding.tournamentId, num, `bot:${ctx.provider}`)
+          return {
+            text: `🗑️ Match ${num} dihapus dari seri. Data masih bisa dipulihkan admin lewat website (menu Admin → Match Terhapus).`,
+            toast: `Match ${num} terhapus`,
+          }
+        } catch (error) {
+          if (error instanceof SessionError) return { text: '', toast: error.message, showAlert: true, skipEdit: true }
+          console.error('Bot delok error:', error)
+          return { text: '', toast: 'Gagal menghapus match.', showAlert: true, skipEdit: true }
+        }
+      }
+      default:
+        return { text: '', toast: 'Tombol tidak dikenal.', showAlert: true, skipEdit: true }
     }
   }
-  return HELP_TEXT
+
+  if (scope === 'd') {
+    const draftId = parts[1] ?? ''
+    const action = parts[2] ?? ''
+    const [draft] = await sessionDb.select().from(botDrafts).where(eq(botDrafts.id, draftId))
+    if (!draft || draft.provider !== ctx.provider || draft.chatId !== ctx.chatId) {
+      return { text: '', toast: 'Tombol milik chat lain.', showAlert: true, skipEdit: true }
+    }
+    if (draft.messageId && draft.messageId !== String(messageId)) {
+      return { text: '', toast: 'Tombol sudah kedaluwarsa (pesan lama).', showAlert: true, skipEdit: true }
+    }
+    const expired = await markDraftExpiredIfOld(draft)
+    if (expired) {
+      return { text: expiredText(), toast: 'Draf kedaluwarsa', showAlert: true }
+    }
+    if (draft.status !== 'AKTIF') {
+      return { text: '', toast: 'Draf ini sudah diproses.', showAlert: true, skipEdit: true }
+    }
+
+    switch (action) {
+      case 'view':
+        return await draftViewReply(ctx, draft)
+      case 'save': {
+        if (!ctx.isAdmin) return { text: '', toast: 'Khusus admin — tombol Simpan.', showAlert: true, skipEdit: true }
+        return await saveDraftNow(ctx, draft)
+      }
+      case 'cancel': {
+        if (!ctx.isAdmin) return { text: '', toast: 'Khusus admin — tombol Batal.', showAlert: true, skipEdit: true }
+        const claimed = await claimDraft(draft.id, 'BATAL')
+        if (!claimed) return { text: '', toast: 'Draf ini sudah diproses.', showAlert: true, skipEdit: true }
+        return { text: '❌ Draf dibatalkan — tidak ada data yang masuk klasemen.\nKirim ulang screenshot bila perlu.', toast: 'Draf dibatalkan' }
+      }
+      case 'num': {
+        if (!ctx.isAdmin) return { text: '', toast: 'Khusus admin.', showAlert: true, skipEdit: true }
+        const page = Math.max(0, Math.min(4, Number(parts[3]) || 0))
+        const occupied = await occupiedMatchNumbers(draft.tournamentId)
+        return {
+          text: `🔢 Pilih nomor match untuk draf ini:\n(⚠️ = nomor sudah terisi, tetap bisa dipakai untuk menimpa)`,
+          keyboard: numberPickerKeyboard(draft.id, page, occupied),
+        }
+      }
+      case 'pick': {
+        if (!ctx.isAdmin) return { text: '', toast: 'Khusus admin.', showAlert: true, skipEdit: true }
+        const num = Number(parts[3])
+        if (!Number.isInteger(num) || num < 1 || num > MAX_MATCH_NUMBER) return { text: '', toast: 'Nomor tidak valid.', showAlert: true, skipEdit: true }
+        const occupied = await occupiedMatchNumbers(draft.tournamentId)
+        if (occupied.has(num) && num !== draft.matchNumber) {
+          const name = await getTournamentName(draft.tournamentId)
+          return {
+            text: [
+              `⚠️ *Match ${num} sudah terisi* di seri *${name}*.`,
+              '',
+              'Menyimpan dengan nomor ini akan MENIMPA match lama. Yakin pakai nomor ini?',
+            ].join('\n'),
+            keyboard: [
+              [{ text: `⚠️ Ya, pakai & timpa Match ${num}`, callback: `d:${draft.id}:pickc:${num}` }],
+              [{ text: '« Pilih nomor lain', callback: `d:${draft.id}:num:0` }],
+            ],
+          }
+        }
+        await sessionDb
+          .update(botDrafts)
+          .set({ matchNumber: num, updatedAt: new Date() })
+          .where(and(eq(botDrafts.id, draft.id), eq(botDrafts.status, 'AKTIF')))
+        return await draftViewReply(ctx, { ...draft, matchNumber: num })
+      }
+      case 'pickc': {
+        if (!ctx.isAdmin) return { text: '', toast: 'Khusus admin.', showAlert: true, skipEdit: true }
+        const num = Number(parts[3])
+        if (!Number.isInteger(num) || num < 1 || num > MAX_MATCH_NUMBER) return { text: '', toast: 'Nomor tidak valid.', showAlert: true, skipEdit: true }
+        await sessionDb
+          .update(botDrafts)
+          .set({ matchNumber: num, updatedAt: new Date() })
+          .where(and(eq(botDrafts.id, draft.id), eq(botDrafts.status, 'AKTIF')))
+        return await draftViewReply(ctx, { ...draft, matchNumber: num })
+      }
+      default:
+        return { text: '', toast: 'Tombol tidak dikenal.', showAlert: true, skipEdit: true }
+    }
+  }
+
+  return { text: '', toast: 'Tombol tidak dikenal.', showAlert: true, skipEdit: true }
 }
 
-/** Screenshot dari panitia: buffer 2 gambar, otomatis proses bila lengkap / caption nomor */
+/** Simpan message_id pesan tombol draf (untuk menolak tombol lama) */
+export async function setDraftMessageId(draftId: string, messageId: number): Promise<void> {
+  await sessionDb.update(botDrafts).set({ messageId: String(messageId) }).where(eq(botDrafts.id, draftId))
+}
+
+// ============================================================
+// Pesan teks dari panitia
+// ============================================================
+
+export async function handleBotText(ctx: BotContext, text: string): Promise<BotReply> {
+  const cmd = parseCommand(text)
+  if (!cmd) return { text: HELP_TEXT, keyboard: menuKeyboard() }
+  const { name, args } = cmd
+
+  const isAdmin = ctx.isAdmin
+
+  // Menu & ID: bebas akses, bahkan sebelum bind
+  if (name === 'START') {
+    return { text: HELP_TEXT, keyboard: menuKeyboard() }
+  }
+  if (name === 'MENU') {
+    return { text: MENU_TEXT, keyboard: menuKeyboard() }
+  }
+  if (name === 'BANTUAN' || name === 'HELP') {
+    return { text: HELP_TEXT, keyboard: menuKeyboard() }
+  }
+  if (name === 'ID') {
+    const chatType = ctx.isPrivate ? 'chat pribadi' : 'grup'
+    return {
+      text: [
+        '🆔 *ID Telegram kamu:*',
+        `\`${ctx.senderId ?? '-'}\``,
+        '',
+        `Chat ini (${chatType}) ID: \`${ctx.chatId}\``,
+        '',
+        'Jadikan admin: tambahkan ID-mu ke env `TELEGRAM_ADMIN_IDS` di Vercel',
+        '(pisahkan beberapa ID dengan koma), atau jadilah admin grup ini.',
+      ].join('\n'),
+    }
+  }
+
+  // Perintah admin yang mengubah data
+  const adminCommand = ['BIND', 'PAIR', 'UNBIND', 'HAPUS', 'DELETE', 'SIMPAN', 'SAVE', 'BATAL', 'ADDDAFTARTEAM', 'ADDTEAM', 'TAMBAHDAFTARTEAM'].includes(name)
+  if (adminCommand && !isAdmin) {
+    return { text: ADMIN_ONLY_TEXT }
+  }
+
+  if (name === 'BIND' || name === 'PAIR') return { text: await bindChat(ctx.provider, ctx.chatId, args) }
+
+  const binding = await getBinding(ctx.provider, ctx.chatId)
+  if (!binding) {
+    return { text: '❌ Chat ini belum terhubung ke seri mana pun.\n\n' + HELP_TEXT, keyboard: menuKeyboard() }
+  }
+
+  switch (name) {
+    case 'STATUS': {
+      const nm = await getTournamentName(binding.tournamentId)
+      return { text: `ℹ️ Chat terhubung ke seri *${nm}*.\nAdmin kirim screenshot papan skor (1-2 gambar) → bot baca AI → tekan *✅ Simpan*.`, keyboard: menuKeyboard() }
+    }
+    case 'ADDDAFTARTEAM':
+    case 'ADDTEAM':
+    case 'TAMBAHDAFTARTEAM':
+      return { text: await handleAddRosterText(binding.tournamentId, args) }
+    case 'DAFTARTEAMRESMI':
+    case 'DAFTARTIM':
+    case 'TEAMRESMI':
+    case 'ROSTER':
+      return { text: await rosterText(binding.tournamentId) }
+    case 'KLASAMEN':
+    case 'KLASEMEN':
+    case 'SKOR':
+    case 'STANDINGS':
+    case 'PUNTING':
+      return {
+        text: await standingsText(binding.tournamentId),
+        keyboard: [shareRow(ctx.baseUrl, binding.tournamentId)],
+      }
+    case 'MATCH':
+    case 'MATCHES':
+    case 'RIWAYAT':
+      return { text: await matchListText(binding.tournamentId) }
+    case 'UNBIND': {
+      await sessionDb.delete(botBindings).where(and(eq(botBindings.provider, ctx.provider), eq(botBindings.chatId, ctx.chatId)))
+      await clearPending(ctx.provider, ctx.chatId)
+      await sessionDb
+        .update(botDrafts)
+        .set({ status: 'BATAL', updatedAt: new Date() })
+        .where(and(eq(botDrafts.provider, ctx.provider), eq(botDrafts.chatId, ctx.chatId), eq(botDrafts.status, 'AKTIF')))
+      return { text: '✅ Chat diputus dari seri. Gunakan `/BIND <KODE>` untuk menghubungkan lagi.' }
+    }
+    case 'BATAL': {
+      await clearPending(ctx.provider, ctx.chatId)
+      const draft = await activeDraft(ctx.provider, ctx.chatId)
+      if (draft) {
+        await claimDraft(draft.id, 'BATAL')
+        return { text: '🗑️ Draf dibuang dan screenshot yang menunggu dibersihkan. Tidak ada data masuk klasemen.' }
+      }
+      return { text: '🗑️ Screenshot yang menunggu dibuang.' }
+    }
+    case 'SIMPAN':
+    case 'SAVE': {
+      const draft = await activeDraft(ctx.provider, ctx.chatId)
+      if (!draft) {
+        return { text: 'Tidak ada draf yang menunggu. Admin kirim screenshot hasil match dulu, lalu tekan tombol ✅ Simpan.' }
+      }
+      if (await markDraftExpiredIfOld(draft)) return { text: expiredText() }
+      const num = parseMatchNumber(args)
+      if (num !== null && num !== draft.matchNumber) {
+        const occupied = await occupiedMatchNumbers(draft.tournamentId)
+        if (occupied.has(num)) {
+          return {
+            text: `⚠️ Match ${num} sudah terisi. Timpa lewat tombol: buka drafnya dan tekan *🔢 Ganti nomor* (ada konfirmasi timpa di situ), atau pakai nomor lain.`,
+          }
+        }
+        await sessionDb
+          .update(botDrafts)
+          .set({ matchNumber: num, updatedAt: new Date() })
+          .where(and(eq(botDrafts.id, draft.id), eq(botDrafts.status, 'AKTIF')))
+        return await saveDraftNow(ctx, { ...draft, matchNumber: num })
+      }
+      return await saveDraftNow(ctx, draft)
+    }
+    case 'HAPUS':
+    case 'DELETE': {
+      const num = parseMatchNumber(args)
+      if (num === null)
+        return {
+          text: 'Kirim: `/HAPUS <nomor match>` — contoh `/HAPUS 3`. Match yang dihapus bisa dipulihkan admin di website.',
+          keyboard: [[{ text: '🗑️ Pilih lewat menu', callback: 'm:hapus' }]],
+        }
+      try {
+        await softDeleteMatch(binding.tournamentId, num, `bot:${ctx.provider}`)
+        return {
+          text: `🗑️ Match ${num} dihapus dari seri. Data masih bisa dipulihkan admin lewat website (menu Admin → Match Terhapus).`,
+        }
+      } catch (error) {
+        if (error instanceof SessionError) return { text: `⚠️ ${error.message}` }
+        console.error('Bot HAPUS error:', error)
+        return { text: '⚠️ Gagal menghapus match. Coba lagi.' }
+      }
+    }
+    default:
+      return { text: HELP_TEXT, keyboard: menuKeyboard() }
+  }
+}
+
+// ============================================================
+// Screenshot dari panitia → DRAF + tombol konfirmasi
+// ============================================================
+
 export async function handleBotPhoto(
-  provider: BotProvider,
-  chatId: string,
+  ctx: BotContext,
   imageDataUrl: string,
   caption?: string
-): Promise<string> {
-  const binding = await getBinding(provider, chatId)
+): Promise<BotReply> {
+  const binding = await getBinding(ctx.provider, ctx.chatId)
   if (!binding) {
-    return '❌ Chat ini belum terhubung ke seri mana pun.\n\n' + HELP_TEXT
+    return { text: '❌ Chat ini belum terhubung ke seri mana pun.\n\n' + HELP_TEXT, keyboard: menuKeyboard() }
   }
-  // Caption ADDDAFTARTEAM = gambar daftar tim, bukan papan skor
+  // Caption ADDDAFTARTEAM = gambar daftar tim, bukan papan skor (khusus admin)
   const cap = (caption ?? '').trim()
   if (/^\/?(ADDDAFTARTEAM|ADDTEAM|TAMBAHDAFTARTEAM)\b/i.test(cap)) {
-    return handleAddRosterImage(binding.tournamentId, imageDataUrl)
+    if (!ctx.isAdmin) return { text: ADMIN_ONLY_TEXT }
+    return { text: await handleAddRosterImage(binding.tournamentId, imageDataUrl) }
+  }
+  // Screenshot hasil match = mengubah data → khusus admin
+  if (!ctx.isAdmin) {
+    return {
+      text: [
+        '⛔ Hanya *admin* yang bisa mengirim screenshot hasil match.',
+        '',
+        ADMIN_ONLY_TEXT,
+      ].join('\n'),
+    }
   }
   const num = cap ? parseMatchNumber(cap) : null
-  await appendPending(provider, chatId, [imageDataUrl])
+  await appendPending(ctx.provider, ctx.chatId, [imageDataUrl])
   const [pending] = await sessionDb
     .select()
     .from(botPending)
-    .where(and(eq(botPending.provider, provider), eq(botPending.chatId, chatId)))
+    .where(and(eq(botPending.provider, ctx.provider), eq(botPending.chatId, ctx.chatId)))
   const images = pending?.images ?? [imageDataUrl]
 
   if (num !== null || images.length >= 2) {
-    await clearPending(provider, chatId)
-    return processAndSave(provider, chatId, binding.tournamentId, images, num)
+    return await createDraft(ctx, binding.tournamentId, images, num)
   }
-  return [
-    '📸 Gambar 1 diterima.',
-    'Kirim gambar ke-2 untuk diproses otomatis, atau balas `SIMPAN <nomor match>` untuk memproses dengan 1 gambar ini.',
-  ].join('\n')
+  return {
+    text: [
+      '📸 Gambar 1 diterima.',
+      'Kirim gambar ke-2 untuk diproses otomatis, atau balas `/SIMPAN <nomor match>` untuk memproses dengan 1 gambar ini.',
+    ].join('\n'),
+  }
 }

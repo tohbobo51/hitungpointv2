@@ -28,6 +28,28 @@ export const botBindings = pgTable('BotBinding', { id: text('id').primaryKey(), 
 export const botPairings = pgTable('BotPairing', { id: text('id').primaryKey(), code: text('code').notNull(), tournamentId: text('tournamentId').notNull(), expiresAt: timestamp('expiresAt').notNull(), usedAt: timestamp('usedAt'), createdAt: timestamp('createdAt').notNull().defaultNow() })
 export const botPending = pgTable('BotPending', { id: text('id').primaryKey(), provider: text('provider').notNull(), chatId: text('chatId').notNull(), images: jsonb('images').$type<string[]>().notNull(), updatedAt: timestamp('updatedAt').notNull().defaultNow() })
 
+/** Satu baris hasil dalam draf bot (masuk klasemen hanya setelah konfirmasi) */
+export interface DraftResultRow {
+  rank: number
+  teamName: string
+  kills: number
+  players: { name: string; kills: number }[]
+}
+export const botDrafts = pgTable('BotDraft', {
+  id: text('id').primaryKey(),
+  provider: text('provider').notNull(),
+  chatId: text('chatId').notNull(),
+  messageId: text('messageId'),
+  userId: text('userId'),
+  tournamentId: text('tournamentId').notNull(),
+  matchNumber: integer('matchNumber'),
+  results: jsonb('results').$type<DraftResultRow[]>().notNull(),
+  status: text('status').notNull().default('AKTIF'),
+  createdAt: timestamp('createdAt').notNull().defaultNow(),
+  updatedAt: timestamp('updatedAt').notNull().defaultNow(),
+  expiresAt: timestamp('expiresAt').notNull(),
+})
+
 const globalDb = globalThis as unknown as { sessionPool?: Pool }
 const pool = globalDb.sessionPool ?? new Pool({ connectionString: process.env.DATABASE_URL })
 if (process.env.NODE_ENV !== 'production') globalDb.sessionPool = pool

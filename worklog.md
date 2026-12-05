@@ -68,7 +68,7 @@ Task: Fitur baru — login admin (email+sandi), konfirmasi tiebreaker, multi-ser
 
 Work Log:
 - Schema Prisma: model Tournament baru (name unique); Match.tournamentId FK + @@unique([tournamentId, matchNumber]). Migrasi 3 langkah aman data: push (kolom opsional) → seed script (scripts/seed_tournament.ts: buat turnamen default dari Setting.tournamentName + pindahkan 2 match lama) → push (required + compound unique)
-- src/lib/auth.ts: kredensial tunggal tohbobo51@gmail.com/Admin123 (perbandingan sha256 timing-safe), token sesi HMAC-SHA256 base64url "email|exp", cookie httpOnly ff_admin_session 7 hari, getAdminSession() untuk route handler
+- src/lib/auth.ts: kredensial admin tunggal dibaca dari env (ADMIN_EMAIL/ADMIN_PASSWORD, perbandingan sha256 timing-safe), token sesi HMAC-SHA256 base64url "email|exp", cookie httpOnly ff_admin_session 7 hari, getAdminSession() untuk route handler. [Kredensial lama dihapus dari log ini untuk keamanan]
 - API baru: /api/auth (GET=me, POST=login dengan delay anti-bruteforce, DELETE=logout), /api/tournaments (GET list + _count matches; POST batch ≤50 nama, skip duplikat), /api/tournaments/[id] (PATCH rename, DELETE cascade)
 - Proteksi admin di: POST /api/matches, DELETE /api/matches/[matchNumber], POST /api/tournaments, PATCH/DELETE /api/tournaments/[id], POST /api/parse (AI). GET publik tetap terbuka. Diverifikasi curl: 401 tanpa sesi
 - matches & standings: scope ?tournamentId=; upsert pakai compound key tournamentId_matchNumber; nomor match kini per-turnamen (tiap seri mulai dari Match 1)
@@ -79,7 +79,7 @@ Work Log:
 - Verifikasi Agent Browser end-to-end: login salah → toast merah; login benar → panel + toast; buat seri "Jam 18.00" x3 → 4 chip muncul + auto-select; klik chip C2 → header & data berganti; match uji tiebreaker → podium benar; hapus match uji; logout → form kembali; mobile 375px OK; lint bersih
 
 Stage Summary:
-- Login admin: tohbobo51@gmail.com / Admin123 (cookie sesi 7 hari, semua mutasi terproteksi server-side)
+- Login admin: kredensial dari env ADMIN_EMAIL/ADMIN_PASSWORD (cookie sesi 7 hari, semua mutasi terproteksi server-side). [Kredensial lama dihapus dari log ini untuk keamanan]
 - Multi-seri: tiap seri punya klasemen/match/riwayat/poster sendiri; nomor match per-seri; publik pilih via chip
 - Tiebreaker resmi: TP → Total Kill → Placement terbaik (best rank lintas match)
 - AI parsing tetap z-ai-web-dev-sdk (GLM-4.5V vision) — gratis dalam environment ini
@@ -230,3 +230,20 @@ Work Log:
 - Tombol ditambahkan di banner "Rekap Klasemen Siap" halaman publik dan halaman scorer (di samping tombol download).
 - Lint: set-state-in-effect dihindari dengan pola resmi React reset-state-saat-props-berubah (draft direset setiap dialog dibuka).
 - Uji: tsc & eslint bersih, next build sukses.
+
+Task ID: 12
+Agent: Super Z (main agent)
+Task: Tahap 1 (bot Telegram) — hak akses admin, konfirmasi sebelum simpan (draf + tombol), menu utama, aturan tombol yang aman, tombol "Bagikan ke WhatsApp", webhook terkendali.
+
+Work Log:
+- KEAMANAN: semua perintah/tombol pengubah data (BIND, UNBIND, HAPUS, SIMPAN, BATAL, ADDDAFTARTEAM, kirim screenshot hasil match, tombol Simpan/Batal/Ganti nomor/Hapus) wajib ADMIN. Admin = ID di env TELEGRAM_ADMIN_IDS, admin grup terhubung (getChatMember di-cache 60 detik), atau admin anonim (sender_chat = chat / GroupAnonymousBot). Dicek ULANG saat tombol ditekan. Perintah /id menampilkan ID Telegram pengirim + ID chat.
+- PERINTAH: /klasemen & /klasamen diterima; /perintah@NamaBot dengan argumen (/bind@NamaBot KODE) dikenali (parseCommand di src/lib/bot.ts); edited_message diabaikan di route (tidak menjalankan ulang perintah).
+- FORMAT: Telegram memakai parse_mode HTML — teks di-escape (escapeHtml) dulu lalu *tebal*→<b> dan `kode`→<code> (src/lib/telegram.ts textToTelegramHtml); nama tim/pemain tak bisa jadi HTML. WhatsApp tetap teks polos tanpa tag HTML.
+- WEBHOOK: TELEGRAM_WEBHOOK_SECRET WAJIB (route 503/401 tanpa itu). Tombol "Pasang Webhook Telegram" di panel admin (khusus admin) → POST /api/bot/telegram/webhook → setWebhook dengan secret_token + allowed_updates ["message","callback_query"] + setMyCommands (menu perintah).
+- KONFIRMASI SEBELUM SIMPAN: screenshot tidak lagi langsung masuk klasemen. Hasil bacaan AI disimpan sebagai draf di tabel BARU "BotDraft" (tambah-saja; 12 kolom; indeks provider/chat/status + tournament/status) lalu bot menampilkan ringkasan + tombol [✅ Simpan] [❌ Batal] [🔢 Ganti nomor] [✏️ Edit di web]. Draf kedaluwarsa 15 menit (dicek saat dibaca/ditekan; status KEDALUWARSA). Ganti nomor: picker per halaman 12 nomor, nomor terisi ditandai ⚠️ + peringatan timpa yang harus dikonfirmasi. SIMPAN ketik: tolak nomor terisi (arahkan ke tombol), nomor bebas langsung simpan.
+- Edit di web: halaman /bot/draft/[id] (wajib login admin, ada form login kecil) + API GET/POST /api/bot/draft/[id] (klaim atomik AKTIF→TERSIMPAN; gagal simpan membuka draf lagi). Tombol web_app hanya untuk chat pribadi; di grup pakai tombol url.
+- ATURAN TOMBOL: callback_query selalu dijawab answerCallbackQuery (sekali per id); callback_data pendek (<64 byte, hanya ID draf/aksi); dobel tekan dicegah dengan klaim atomik UPDATE ... WHERE status='AKTIF' RETURNING; tombol dari pesan/chat lain ditolak (pencocokan messageId + chatId); setelah diproses pesan diedit dan tombolnya dihapus/diganti.
+- MENU UTAMA (/start /menu /bantuan): [🏆 Klasemen] [📄 Match] [📋 Daftar Tim] [ℹ️ Status] [🗑️ Hapus Match] [❓ Bantuan]; Hapus Match dua langkah dengan konfirmasi [Ya, hapus] [Batal]; perintah ketik tetap berfungsi.
+- SHARE: pembuat teks WhatsApp dipindah ke src/lib/share-text.ts (dipakai web whatsapp-share.tsx DAN bot). Tombol [📤 Bagikan ke WhatsApp] muncul di bawah klasemen dan setelah match disimpan → URL pendek /api/share?t=<id> yang redirect ke wa.me/?text=... (juara 1-3, total poin, link sesi ?sesi=<id>).
+- Uji: tsc & eslint bersih, next build sukses. Simulasi penuh (PGlite sebagai Postgres via wire + Telegram/Gemini mock): 85/85 PASS — alur 2 gambar→draf→Simpan, tolak bukan admin (teks & tombol & foto), tekan dua kali ditolak, klaim atomik (rebutan), draf kedaluwarsa, ganti nomor + peringatan timpa, hapus match dua langkah, /klasamen@NamaBot, /id, ADDDAFTARTEAM admin-only, callback ≤64 byte, edited_message & webhook secret (statik route).
+- Keamanan repo: kredensial admin lama dihapus dari worklog (Task 1 & 4) tanpa menyalin isinya; ADMIN_PASSWORD wajib diganti karena riwayat git masih menyimpannya.

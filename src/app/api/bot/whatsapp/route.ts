@@ -1,5 +1,5 @@
 import { after, NextRequest, NextResponse } from 'next/server'
-import { botProviderConfigured, downloadWhatsAppMedia, handleBotPhoto, handleBotText, sendBotMessage } from '@/lib/bot'
+import { botProviderConfigured, downloadWhatsAppMedia, handleBotPhoto, handleBotText, sendBotMessage, type BotContext, type BotReply } from '@/lib/bot'
 
 export const dynamic = 'force-dynamic'
 export const maxDuration = 120
@@ -7,6 +7,9 @@ export const maxDuration = 120
 /**
  * WhatsApp Cloud API webhook.
  * Set env: WHATSAPP_TOKEN, WHATSAPP_PHONE_NUMBER_ID, WHATSAPP_VERIFY_TOKEN (untuk verifikasi webhook).
+ * Opsional: WHATSAPP_ADMIN_NUMBERS (daftar nomor admin dipisah koma).
+ *   - Diisi  → perintah/tombol pengubah data hanya untuk nomor tersebut.
+ *   - Kosong → perilaku lama (chat terikat BIND dipercaya) sampai Tahap 3.
  */
 export async function GET(request: NextRequest) {
   const params = request.nextUrl.searchParams
@@ -25,6 +28,12 @@ interface WaMessage {
   text?: { body?: string }
   image?: { id?: string; caption?: string }
   button?: { text?: string }
+}
+
+function baseUrlOf(request: NextRequest): string {
+  const host = request.headers.get('x-forwarded-host') ?? request.headers.get('host') ?? 'hitungpointv2.vercel.app'
+  const proto = request.headers.get('x-forwarded-proto') ?? (host.startsWith('localhost') ? 'http' : 'https')
+  return `${proto}://${host}`
 }
 
 export async function POST(request: NextRequest) {
@@ -47,18 +56,38 @@ export async function POST(request: NextRequest) {
   const chatId = String(message.from ?? '')
   if (!chatId) return NextResponse.json({ ok: true })
 
+  const adminNumbers = (process.env.WHATSAPP_ADMIN_NUMBERS ?? '')
+    .split(/[\s,;]+/)
+    .map((s) => s.trim())
+    .filter(Boolean)
+  const isAdmin = adminNumbers.length > 0 ? adminNumbers.includes(chatId) : true
+
+  const ctx: BotContext = {
+    provider: 'whatsapp',
+    chatId,
+    senderId: chatId,
+    isPrivate: true,
+    isAdmin,
+    baseUrl: baseUrlOf(request),
+  }
+
+  const send = async (reply: BotReply) => {
+    // WhatsApp Cloud API: kirim teks polos (tanpa tag HTML, tanpa tombol)
+    await sendBotMessage('whatsapp', chatId, reply.text)
+  }
+
   const work = async () => {
     try {
       if (message.type === 'image' && message.image?.id) {
         const dataUrl = await downloadWhatsAppMedia(message.image.id)
-        const reply = await handleBotPhoto('whatsapp', chatId, dataUrl, message.image.caption)
-        await sendBotMessage('whatsapp', chatId, reply)
+        const reply = await handleBotPhoto(ctx, dataUrl, message.image.caption)
+        await send(reply)
       } else if (message.type === 'text' && message.text?.body) {
-        const reply = await handleBotText('whatsapp', chatId, message.text.body)
-        await sendBotMessage('whatsapp', chatId, reply)
+        const reply = await handleBotText(ctx, message.text.body)
+        await send(reply)
       } else if (message.type === 'button' && message.button?.text) {
-        const reply = await handleBotText('whatsapp', chatId, message.button.text)
-        await sendBotMessage('whatsapp', chatId, reply)
+        const reply = await handleBotText(ctx, message.button.text)
+        await send(reply)
       }
     } catch (error) {
       console.error('WhatsApp bot error:', error)

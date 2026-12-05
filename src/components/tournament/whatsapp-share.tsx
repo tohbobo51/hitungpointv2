@@ -13,13 +13,15 @@ import {
 } from '@/components/ui/dialog'
 import { Textarea } from '@/components/ui/textarea'
 import { useToast } from '@/hooks/use-toast'
+import { buildShareText, buildWhatsAppUrl } from '@/lib/share-text'
 import type { StandingRow } from '@/lib/tournament'
 
 // ============================================================
 // Bagikan ke WhatsApp — susun teks juara 1-3, total poin, dan
 // link sesi (?sesi=<id> sudah didukung halaman klasemen), lalu
 // salin atau kirim langsung lewat wa.me. Teks bisa diedit
-// sebelum dikirim.
+// sebelum dikirim. Pembuat teksnya ada di src/lib/share-text.ts
+// supaya web dan bot memakai teks yang sama persis.
 // ============================================================
 
 interface ShareProps {
@@ -29,26 +31,6 @@ interface ShareProps {
   tournamentName: string
   standings: StandingRow[]
   totalMatches: number
-}
-
-/** Teks rekap juara 1-3 + total poin + link sesi (format WhatsApp) */
-export function buildShareText(
-  tournamentName: string,
-  standings: StandingRow[],
-  totalMatches: number,
-  sessionUrl: string
-): string {
-  const medals = ['🥇', '🥈', '🥉']
-  const lines: string[] = [`🏆 *${tournamentName.toUpperCase()}* — Rekap Hasil`, '']
-  standings.slice(0, 3).forEach((row, i) => {
-    lines.push(
-      `${medals[i]} Juara ${i + 1}: *${row.teamName}* — ${row.totalPoints} poin (TK ${row.kills})`
-    )
-  })
-  lines.push('')
-  lines.push(`Total dihitung dari ${totalMatches} match (PP/K/TP).`)
-  if (sessionUrl) lines.push(`Rekap lengkap: ${sessionUrl}`)
-  return lines.join('\n')
 }
 
 export function WhatsAppShareDialog({
@@ -101,7 +83,7 @@ export function WhatsAppShareDialog({
   }
 
   const openWhatsApp = () => {
-    window.open(`https://wa.me/?text=${encodeURIComponent(draft)}`, '_blank', 'noopener')
+    window.open(buildWhatsAppUrl(draft), '_blank', 'noopener')
   }
 
   return (

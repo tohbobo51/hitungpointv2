@@ -207,6 +207,31 @@ model BotPending {
   @@unique([provider, chatId])
 }
 
+// Draf hasil bacaan AI yang MENUNGGU KONFIRMASI panitia lewat tombol bot
+// (Simpan / Batal / Ganti nomor / Edit di web). Data masuk klasemen hanya
+// setelah tombol "Simpan" ditekan oleh admin.
+model BotDraft {
+  id           String        @id @default(cuid())
+  provider     String // 'telegram' | 'whatsapp'
+  chatId       String
+  // ID pesan bot yang berisi tombol — dipakai untuk menolak tombol lama
+  // dan mencegah "tekan dua kali menyimpan dua kali"
+  messageId    String?
+  userId       String? // ID pengirim yang membuat draf (Telegram)
+  tournamentId String
+  matchNumber  Int?
+  // Hasil bacaan AI: [{rank, teamName, kills, players:[{name,kills}]}]
+  results      Json
+  // AKTIF | TERSIMPAN | BATAL | KEDALUWARSA
+  status       String        @default("AKTIF")
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+  expiresAt    DateTime // draf kedaluwarsa 15 menit
+
+  @@index([provider, chatId, status])
+  @@index([tournamentId, status])
+}
+
 // Penghitung baca screenshot harian untuk pengunjung tanpa login
 model AiUsage {
   key   String @id

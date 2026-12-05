@@ -151,6 +151,28 @@ CREATE TABLE IF NOT EXISTS "BotPending" (
 CREATE UNIQUE INDEX IF NOT EXISTS "BotPending_provider_chatId_key"
   ON "BotPending"("provider", "chatId");
 
+-- Draf hasil bacaan AI bot yang menunggu konfirmasi admin (Simpan/Batal/
+-- Ganti nomor/Edit di web). Tambah-saja: tidak menyentuh data lama.
+CREATE TABLE IF NOT EXISTS "BotDraft" (
+  "id" TEXT NOT NULL,
+  "provider" TEXT NOT NULL,
+  "chatId" TEXT NOT NULL,
+  "messageId" TEXT,
+  "userId" TEXT,
+  "tournamentId" TEXT NOT NULL,
+  "matchNumber" INTEGER,
+  "results" JSONB NOT NULL,
+  "status" TEXT NOT NULL DEFAULT 'AKTIF',
+  "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  "updatedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  "expiresAt" TIMESTAMP(3) NOT NULL,
+  CONSTRAINT "BotDraft_pkey" PRIMARY KEY ("id")
+);
+CREATE INDEX IF NOT EXISTS "BotDraft_provider_chatId_status_idx"
+  ON "BotDraft"("provider", "chatId", "status");
+CREATE INDEX IF NOT EXISTS "BotDraft_tournamentId_status_idx"
+  ON "BotDraft"("tournamentId", "status");
+
 CREATE INDEX IF NOT EXISTS "Tournament_status_closedAt_id_idx"
   ON "Tournament"("status", "closedAt", "id");
 
