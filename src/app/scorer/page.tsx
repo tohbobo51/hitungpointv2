@@ -16,6 +16,7 @@ import {
   KeyRound,
   Layers,
   Lock,
+  MessageCircle,
   Pencil,
   RefreshCcw,
   Save,
@@ -28,6 +29,7 @@ import { useToast } from '@/hooks/use-toast'
 import { ThemeToggle } from '@/components/tournament/theme-toggle'
 import { RecapPoster } from '@/components/tournament/poster'
 import { RecapPosterTemplate } from '@/components/tournament/poster-template'
+import { WhatsAppShareDialog } from '@/components/tournament/whatsapp-share'
 import { exportPosterToPng } from '@/lib/poster-export'
 import { matchRosterEntry, type RosterTeam } from '@/lib/roster'
 import { placementPoint, type MatchWithResults, type StandingRow } from '@/lib/tournament'
@@ -79,6 +81,8 @@ export default function ScorerPage() {
   const [savedNums, setSavedNums] = useState<Set<number>>(new Set())
   const [savingAll, setSavingAll] = useState(false)
   const [exporting, setExporting] = useState(false)
+  // Dialog "Bagikan ke WhatsApp" (teks juara 1-3 + link sesi)
+  const [shareOpen, setShareOpen] = useState(false)
   /** Seri yang datanya sudah selesai dimuat (agar blok pakai nomor match benar) */
   const [dataLoadedFor, setDataLoadedFor] = useState('')
 
@@ -633,6 +637,13 @@ export default function ScorerPage() {
               </p>
             </div>
             <Button
+              onClick={() => setShareOpen(true)}
+              className="shrink-0 rounded-full border border-amber-300/50 bg-transparent font-black text-amber-200 hover:bg-amber-300/10"
+            >
+              <MessageCircle className="mr-1.5 h-4 w-4" />
+              Bagikan ke WhatsApp
+            </Button>
+            <Button
               onClick={downloadRekap}
               disabled={exporting}
               className="btn-gold animate-glow shrink-0 rounded-full border-0 font-black"
@@ -732,6 +743,16 @@ export default function ScorerPage() {
           />
         </div>
       )}
+
+      {/* Dialog bagikan rekap ke WhatsApp */}
+      <WhatsAppShareDialog
+        open={shareOpen}
+        onOpenChange={setShareOpen}
+        tournamentId={selectedId}
+        tournamentName={selected?.name ?? 'TURNAMEN FREE FIRE'}
+        standings={standings}
+        totalMatches={matches.length}
+      />
     </div>
   )
 }

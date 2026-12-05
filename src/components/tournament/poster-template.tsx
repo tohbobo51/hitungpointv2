@@ -26,7 +26,8 @@ const VIEW_H = Math.round((TEMPLATE_H * VIEW_W) / TEMPLATE_W)
 // 2x ukuran tampil, sama dengan skala ekspor PNG
 const OUTPUT_W = VIEW_W * 2
 
-// Koordinat dikalibrasi ke public/poster-template.jpg (1438 x 2576).
+// Koordinat = file teruji user (poster-template.tsx.txt): posisi sudah
+// dicek langsung di atas template dan teks tidak keluar kotak.
 const LAYOUT = {
   centerX: 719,
   // pita emas kosong di bawah judul template (y 278-345)
@@ -43,9 +44,13 @@ const LAYOUT = {
   rowY: [1376, 1459, 1541, 1625, 1709, 1794, 1879, 1961, 2047, 2135, 2220, 2301],
   posX: 99,
   name: { x: 180, headerX: 334, maxW: 315 },
-  matchX: [597, 767, 942],
-  matchW: 162,
-  total: { x: 1215, maxW: 360 },
+  // posisi teruji user: kolom match & total sesuai grid template
+  matches: [
+    { x: 623, maxW: 192 },
+    { x: 836, maxW: 190 },
+    { x: 1053, maxW: 202 },
+  ],
+  total: { x: 1281, maxW: 208 },
   legend: { y1: 2437, y2: 2479, maxW: 505 },
 }
 
@@ -117,15 +122,14 @@ interface TextOptions {
   stroke?: number
 }
 
-/** Tulis teks dengan titik tengah vertikal di y */
+/** Tulis teks dengan titik tengah vertikal di y (textBaseline middle, gaya file teruji user) */
 function write(ctx: CanvasRenderingContext2D, value: string, x: number, y: number, o: TextOptions) {
   const face = o.face ?? 'bold'
   const f = fit(ctx, value, face, o.size, o.maxW)
   ctx.save()
   ctx.font = font(face, f.size)
   ctx.textAlign = o.align ?? 'center'
-  ctx.textBaseline = 'alphabetic'
-  const baseline = y + ctx.measureText('H').actualBoundingBoxAscent / 2
+  ctx.textBaseline = 'middle'
   ctx.shadowColor = 'rgba(0, 0, 0, 0.9)'
   ctx.shadowBlur = o.shadow ?? 5
   ctx.shadowOffsetY = o.shadow === 0 ? 0 : 3
@@ -133,11 +137,11 @@ function write(ctx: CanvasRenderingContext2D, value: string, x: number, y: numbe
     ctx.lineJoin = 'round'
     ctx.lineWidth = o.stroke
     ctx.strokeStyle = '#15100a'
-    ctx.strokeText(f.text, x, baseline)
+    ctx.strokeText(f.text, x, y)
     ctx.shadowColor = 'transparent'
   }
   ctx.fillStyle = o.color ?? WHITE
-  ctx.fillText(f.text, x, baseline)
+  ctx.fillText(f.text, x, y)
   ctx.restore()
 }
 
@@ -156,21 +160,19 @@ function writeParts(
     }, 0)
   const scale = Math.min(1, maxW / measure(1))
   let x = centerX - measure(scale) / 2
-  // Garis dasar bersama agar angka besar dan label kecil sejajar
-  ctx.font = font(parts[0].face, parts[0].size * scale)
-  const baseline = y + ctx.measureText('H').actualBoundingBoxAscent / 2
+  ctx.save()
+  ctx.textAlign = 'left'
+  ctx.textBaseline = 'middle'
+  ctx.shadowColor = 'rgba(0, 0, 0, 0.9)'
+  ctx.shadowBlur = 5
+  ctx.shadowOffsetY = 2
   for (const p of parts) {
-    ctx.save()
     ctx.font = font(p.face, p.size * scale)
-    ctx.textAlign = 'left'
-    ctx.shadowColor = 'rgba(0, 0, 0, 0.9)'
-    ctx.shadowBlur = 5
-    ctx.shadowOffsetY = 2
     ctx.fillStyle = p.color
-    ctx.fillText(p.text, x, baseline)
+    ctx.fillText(p.text, x, y)
     x += ctx.measureText(p.text).width
-    ctx.restore()
   }
+  ctx.restore()
 }
 
 /** Nama tim podium: jadi dua baris bila terlalu panjang untuk satu baris */
@@ -219,9 +221,9 @@ function drawPoster(ctx: CanvasRenderingContext2D, template: HTMLImageElement, p
 
   // ---------- Match yang ditampilkan (template punya 3 kolom) ----------
   const ordered = [...matches].sort((a, b) => a.matchNumber - b.matchNumber)
-  const shown = ordered.slice(-L.matchX.length)
+  const shown = ordered.slice(-L.matches.length)
   const columnNumbers = shown.map((m) => m.matchNumber)
-  while (columnNumbers.length < L.matchX.length) {
+  while (columnNumbers.length < L.matches.length) {
     columnNumbers.push((columnNumbers[columnNumbers.length - 1] ?? 0) + 1)
   }
 
@@ -230,15 +232,13 @@ function drawPoster(ctx: CanvasRenderingContext2D, template: HTMLImageElement, p
     notes.push(`Menampilkan ${shown.length} match terakhir — total dihitung dari ${totalMatches} match`)
   }
   if (standings.length > L.rowY.length) notes.push(`${L.rowY.length} dari ${standings.length} tim teratas`)
-  write(
-    ctx,
+  const subheading =
     notes.length > 0
       ? notes.join('  •  ')
-      : `Total Akumulasi TP (M1–M${columnNumbers[columnNumbers.length - 1] ?? totalMatches}) dan TK (Total Kill)`,
-    L.centerX,
-    L.subheading.y,
-    { face: 'semi', size: 46, maxW: L.subheading.maxW }
-  )
+      : `Total Akumulasi TP (M1–M${columnNumbers[columnNumbers.length - 1] ?? totalMatches}) dan TK (Total Kill)`
+  write(ctx, subheading.toUpperCase(), L.centerX, L.subheading.y, {
+    face: 'semi', size: 46, maxW: L.subheading.maxW,
+  })
 
   // ---------- Podium — kotak PP/K/TP seperti Poster 1 ----------
   standings.slice(0, 3).forEach((row, i) => {
@@ -256,8 +256,9 @@ function drawPoster(ctx: CanvasRenderingContext2D, template: HTMLImageElement, p
   write(ctx, 'POS', L.posX, L.headerY, { size: 33, maxW: 90 })
   write(ctx, 'NAMA TIM', L.name.headerX, L.headerY, { size: 36, maxW: L.name.maxW })
   columnNumbers.forEach((num, i) => {
-    write(ctx, `MATCH ${num}`, L.matchX[i], L.headerY - 17, { size: 31, maxW: L.matchW })
-    write(ctx, 'PP / K / TP', L.matchX[i], L.headerY + 21, { face: 'semi', size: 26, maxW: L.matchW })
+    const box = L.matches[i]
+    write(ctx, `M${num}`, box.x, L.headerY - 17, { size: 31, maxW: box.maxW })
+    write(ctx, 'PP / K / TP', box.x, L.headerY + 21, { face: 'semi', size: 26, maxW: box.maxW })
   })
   write(ctx, 'TOTAL AKUMULASI', L.total.x, L.headerY - 17, { size: 31, maxW: L.total.maxW, color: GOLD })
   write(ctx, 'TP / TK', L.total.x, L.headerY + 21, { face: 'semi', size: 26, maxW: L.total.maxW })
@@ -271,14 +272,14 @@ function drawPoster(ctx: CanvasRenderingContext2D, template: HTMLImageElement, p
     const key = teamKey(row.teamName)
     write(ctx, String(row.position), L.posX, y, { face: 'title', size: i < 3 ? 52 : 41, maxW: 80, stroke: i < 3 ? 6 : 0 })
     write(ctx, row.teamName.toUpperCase(), L.name.x, y, { size: 37, maxW: L.name.maxW, align: 'left' })
-    L.matchX.forEach((x, col) => {
+    L.matches.forEach((box, col) => {
       const r = perMatch[col]?.get(key)
       // per match: PP (placement) / K (kill) / TP (total poin match)
-      write(ctx, r ? `${r.placementPoint} / ${r.kills} / ${r.totalPoint}` : '–', x, y, { size: 36, maxW: L.matchW - 10 })
+      write(ctx, r ? `${r.placementPoint} / ${r.kills} / ${r.totalPoint}` : '–', box.x, y, { size: 36, maxW: box.maxW })
     })
     // total: TP (akumulasi) / TK (total kill)
     write(ctx, `${row.totalPoints} / ${row.kills}`, L.total.x, y, {
-      size: 40, maxW: L.total.maxW - 8, color: i === 0 ? GOLD : WHITE,
+      size: 40, maxW: L.total.maxW, color: i === 0 ? GOLD : WHITE,
     })
   })
 

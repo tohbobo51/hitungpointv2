@@ -218,3 +218,15 @@ Work Log:
 - KETERANGAN DISAMAKAN DENGAN POSTER 1 (permintaan user): header per match "PP / K / TP" (bukan "R / K / TP"), isi sel per match = placementPoint / kills / totalPoint; kolom total "TP / TK" = totalPoints / kills (tanpa R/KP); podium juara menampilkan label "PP / K / TP" + nilai pp/k/tp; sub-judul "Total Akumulasi TP (M1-Mn) dan TK (Total Kill)"; legenda dua baris: "PP : Point Placement  K : Kill" dan "TP : Total Point  TK : Total Kill".
 - UI: dialog pratinjau di halaman publik kini punya pilihan "Poster 1 - Klasemen" / "Poster 2 - Template FF" (unduh sesuai tab aktif, nama file ...-klasemen/-template); halaman scorer mendapat tombol kedua "Download Poster FF" (rekap klasemen tetap tersedia); kedua poster dirender tersembunyi untuk ekspor.
 - Uji: tsc & eslint bersih, next build sukses (font Google termuat saat build), kalibrasi diverifikasi lewat mock render.
+
+Task ID: 11
+Agent: Super Z (main agent)
+Task: Posisi Poster 2 diambil dari file teruji user + fitur "Bagikan ke WhatsApp".
+
+Work Log:
+- POSISI POSTER 2 = file teruji user (poster-template.tsx.txt) persis: kolom match x 623/836/1053 (maxW 192/190/202), total x 1281 (maxW 208), textBaseline 'middle' (bukan perhitungan baseline alphabetic), header kolom pendek "M1/M2/M3", sub-judul di-uppercase. Sebelumnya saya menggeser kolom ke 597/767/942 hasil kalibrasi mock — kembali ke angka teruji user karena itu yang sudah divalidasi langsung di atas template.
+- Data live tetap dipetakan ke posisi teruji itu: header per match tetap "PP / K / TP", sel = placementPoint/kills/totalPoint, total "TP / TK", podium PP/K/TP, legenda PP/K/TP/TK.
+- FITUR BARU "Bagikan ke WhatsApp": komponen src/components/tournament/whatsapp-share.tsx — sekali tekan membuka dialog berisi teks siap kirim: nama turnamen, juara 1-3 (medali + nama tim + total poin + TK), jumlah match, dan link sesi (?sesi=<id>, deep-link yang sudah didukung halaman klasemen). Teks bisa diedit di textarea, tombol "Salin Teks" (clipboard) dan "Kirim ke WhatsApp" (wa.me/?text=...).
+- Tombol ditambahkan di banner "Rekap Klasemen Siap" halaman publik dan halaman scorer (di samping tombol download).
+- Lint: set-state-in-effect dihindari dengan pola resmi React reset-state-saat-props-berubah (draft direset setiap dialog dibuka).
+- Uji: tsc & eslint bersih, next build sukses.

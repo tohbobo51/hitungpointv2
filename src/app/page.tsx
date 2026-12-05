@@ -27,6 +27,7 @@ import { Podium } from '@/components/tournament/podium'
 import { StandingsTable } from '@/components/tournament/standings-table'
 import { RecapPoster } from '@/components/tournament/poster'
 import { RecapPosterTemplate } from '@/components/tournament/poster-template'
+import { WhatsAppShareDialog } from '@/components/tournament/whatsapp-share'
 import { TrendChart } from '@/components/tournament/trend-chart'
 import { StatsPanel } from '@/components/tournament/stats-panel'
 import { ThemeToggle } from '@/components/tournament/theme-toggle'
@@ -47,6 +48,7 @@ import {
   LogOut,
   Medal,
   Menu,
+  MessageCircle,
   Settings2,
   Shield,
   Swords,
@@ -84,6 +86,8 @@ export default function Home() {
   const [exporting, setExporting] = useState(false)
   const [lastUpdateAt, setLastUpdateAt] = useState<string | null>(null)
   const [posterOpen, setPosterOpen] = useState(false)
+  // Dialog "Bagikan ke WhatsApp" (teks juara 1-3 + link sesi)
+  const [shareOpen, setShareOpen] = useState(false)
   const [, setTick] = useState(0)
   const [sseLive, setSseLive] = useState(false)
   const sseLiveRef = useRef(false)
@@ -787,13 +791,22 @@ export default function Home() {
                         gambar rekap dan bagikan ke grup pemain.
                       </p>
                     </div>
-                    <Button
-                      onClick={() => setPosterOpen(true)}
-                      className="btn-gold animate-glow shrink-0 rounded-full border-0 font-black"
-                    >
-                      <ImageDown className="mr-1.5 h-4 w-4" />
-                      Download Rekap
-                    </Button>
+                    <div className="flex shrink-0 flex-wrap gap-2">
+                      <Button
+                        onClick={() => setShareOpen(true)}
+                        className="shrink-0 rounded-full border border-amber-300/50 bg-transparent font-black text-amber-200 hover:bg-amber-300/10"
+                      >
+                        <MessageCircle className="mr-1.5 h-4 w-4" />
+                        Bagikan ke WhatsApp
+                      </Button>
+                      <Button
+                        onClick={() => setPosterOpen(true)}
+                        className="btn-gold animate-glow rounded-full border-0 font-black"
+                      >
+                        <ImageDown className="mr-1.5 h-4 w-4" />
+                        Download Rekap
+                      </Button>
+                    </div>
                   </div>
                 )}
 
@@ -877,6 +890,16 @@ export default function Home() {
             </Button>
           </DialogContent>
         </Dialog>
+
+        {/* Dialog bagikan rekap ke WhatsApp */}
+        <WhatsAppShareDialog
+          open={shareOpen}
+          onOpenChange={setShareOpen}
+          tournamentId={selectedId}
+          tournamentName={displayName}
+          standings={standings}
+          totalMatches={totalMatches}
+        />
       </main>
 
       {/* ================= Footer (sticky bottom) ================= */}
