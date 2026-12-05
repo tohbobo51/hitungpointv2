@@ -689,6 +689,7 @@ export default function ScorerPage() {
             tournamentName={selected?.name ?? 'TURNAMEN FREE FIRE'}
             standings={standings}
             totalMatches={matches.length}
+            matches={matches}
           />
         </div>
       )}

@@ -831,6 +831,7 @@ export default function Home() {
                 tournamentName={displayName}
                 standings={standings}
                 totalMatches={totalMatches}
+                matches={matches}
               />
             </div>
             <Button

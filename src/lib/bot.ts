@@ -5,16 +5,19 @@
 
 import { and, asc, eq, isNull } from 'drizzle-orm'
 import { GeminiError } from '@/lib/gemini'
-import { parseScoreboard } from '@/lib/parse-service'
+import { parseRosterFromImages, parseScoreboard } from '@/lib/parse-service'
 import { saveMatch, softDeleteMatch } from '@/lib/match-service'
 import { computeStandings, placementPoint, type MatchWithResults } from '@/lib/tournament'
-import type { RosterTeam } from '@/lib/roster'
+import { sanitizeTeamLabel, type RosterTeam } from '@/lib/roster'
 import {
   botBindings,
   botPairings,
   botPending,
+  ensureIdentity,
+  lockEditableSession,
   matches,
   newId,
+  normalizeTeam,
   results,
   sessionDb,
   SessionError,
@@ -124,6 +127,7 @@ const HELP_TEXT = [
   '',
   'Perintah lain:',
   '• `DAFTARTEAMRESMI` — lihat daftar tim resmi + pemainnya',
+  '• `ADDDAFTARTEAM` — tambah/perbarui daftar tim resmi (manual atau gambar)',
   '• `KLASAMEN` — lihat klasemen sementara seri ini',
   '• `MATCH` — daftar match yang sudah tersimpan',
   '• `SIMPAN <nomor>` — proses screenshot yang sudah dikirim dengan nomor match tertentu',
@@ -132,6 +136,14 @@ const HELP_TEXT = [
   '• `BATAL` — buang screenshot yang menunggu',
   '• `UNBIND` — putuskan hubungan chat ini',
   '• `BANTUAN` — tampilkan pesan ini',
+  '',
+  'Contoh ADDDAFTARTEAM manual (spasi di sekitar `=` bebas):',
+  '`ADDDAFTARTEAM` lalu di baris berikutnya:',
+  '`NamaTeam=Contoh, Rekan1, Rekan2`',
+  '`NamaTeam2 = Contoh3`',
+  '`NamaTeam3 Contoh4`',
+  '',
+  'Atau kirim GAMBAR daftar tim dengan caption `ADDDAFTARTEAM` — dibaca AI otomatis.',
 ].join('\n')
 
 async function bindChat(provider: BotProvider, chatId: string, text: string): Promise<string> {
@@ -186,22 +198,141 @@ async function loadRoster(tournamentId: string): Promise<RosterTeam[]> {
   return rosterRows.map((t) => ({ name: t.name, players: t.players ?? [] }))
 }
 
-/** Teks perintah DAFTARTEAMRESMI: daftar tim resmi + pemainnya */
-async function rosterText(tournamentId: string): Promise<string> {
-  const roster = await loadRoster(tournamentId)
-  if (roster.length === 0) {
-    return '📋 Belum ada Daftar Tim Resmi. Admin bisa mengisinya di panel Admin (kartu Daftar Tim Resmi).'
-  }
-  const name = await getTournamentName(tournamentId)
+/** Teks perintah daftar tim: satu baris = satu tim */
+function formatRosterList(prefix: string, roster: RosterTeam[]): string {
+  if (roster.length === 0) return prefix + '\nBelum ada tim di daftar.'
   const lines = roster.map((t, i) => {
     const players = t.players ?? []
     return players.length > 0 ? `${i + 1}. *${t.name}* — ${players.join(', ')}` : `${i + 1}. *${t.name}*`
   })
+  return [prefix, '', ...lines].join('\n')
+}
+
+/**
+ * Baca daftar tim dari teks bot. Format per baris (semuanya setara):
+ *   NamaTeam=Pemain1, Pemain2     (spasi di sekitar "=" bebas)
+ *   NamaTeam: Pemain1
+ *   NamaTeam Pemain1              (2 kata: kata pertama tim, sisanya pemain)
+ *   NamaTeam                      (hanya nama tim, tanpa pemain)
+ */
+function parseBotRosterText(content: string): RosterTeam[] {
+  const entries: Array<{ name: string; players: string[] }> = []
+  for (const rawLine of content.split('\n')) {
+    const line = sanitizeTeamLabel(rawLine)
+    if (!line) continue
+    const sepIdx = line.search(/[=:]/)
+    if (sepIdx !== -1) {
+      const name = line.slice(0, sepIdx).trim()
+      const players = line
+        .slice(sepIdx + 1)
+        .split(/[,;|]/)
+        .map((p) => p.trim())
+        .filter(Boolean)
+      if (name) entries.push({ name, players })
+      continue
+    }
+    const tokens = line.split(' ').filter(Boolean)
+    if (tokens.length === 2) {
+      // "NamaTeam Contoh" — kata pertama nama tim, kata kedua pemain
+      entries.push({ name: tokens[0], players: [tokens[1]] })
+    } else {
+      entries.push({ name: line, players: [] })
+    }
+  }
+  // Dedupe per nama tim + gabungkan pemainnya
+  const map = new Map<string, { name: string; players: string[] }>()
+  for (const e of entries) {
+    const key = normalizeTeam(e.name)
+    const existing = map.get(key)
+    if (!existing) {
+      map.set(key, { name: e.name, players: e.players })
+      continue
+    }
+    const merged = new Set([...(existing.players ?? []), ...e.players])
+    existing.players = Array.from(merged).slice(0, 8)
+  }
+  return Array.from(map.values()).slice(0, 50)
+}
+
+/** Tambah/perbarui daftar tim resmi satu seri (dipakai perintah ADDDAFTARTEAM) */
+async function upsertRoster(tournamentId: string, input: RosterTeam[]): Promise<void> {
+  await sessionDb.transaction(async (tx) => {
+    await lockEditableSession(tx, tournamentId)
+    const previous = await tx.select().from(teams).where(eq(teams.tournamentId, tournamentId))
+    const byName = new Map(previous.map((t) => [normalizeTeam(t.name), t]))
+    for (const team of input) {
+      const key = normalizeTeam(team.name)
+      const existing = byName.get(key)
+      if (existing) {
+        const players = (team.players ?? []).length > 0 ? team.players ?? [] : existing.players ?? []
+        await tx.update(teams).set({ name: team.name, players }).where(eq(teams.id, existing.id))
+      } else {
+        const timId = await ensureIdentity(tx, team.name)
+        await tx.insert(teams).values({
+          id: newId(),
+          tournamentId,
+          name: team.name,
+          players: team.players ?? [],
+          timId,
+        })
+      }
+    }
+  })
+}
+
+const ADD_ROSTER_HINT = [
+  '📋 Cara menambah Daftar Tim Resmi:',
+  '1. Ketik `ADDDAFTARTEAM` lalu tulis daftarnya di baris berikutnya:',
+  '   NamaTeam=Contoh, Rekan1, Rekan2',
+  '   NamaTeam2 = Contoh3',
+  '   NamaTeam3 Contoh4',
+  '   NamaTeam4',
+  '2. Atau kirim GAMBAR daftar tim dengan caption `ADDDAFTARTEAM` — dibaca AI otomatis.',
+  '',
+  'Tim yang sudah ada di daftar tidak dihapus, hanya ditambah/diperbarui.',
+].join('\n')
+
+async function addRosterReply(tournamentId: string, added: number, content: string): Promise<string> {
+  const name = await getTournamentName(tournamentId)
+  const roster = await loadRoster(tournamentId)
   return [
-    `📋 *Daftar Tim Resmi* — ${name} (${roster.length} tim)`,
+    `✅ ${added} tim ditambahkan/diperbarui ke Daftar Tim Resmi *${name}*.`,
+    content,
     '',
-    ...lines,
+    formatRosterList(`📋 Total ${roster.length} tim:`, roster),
   ].join('\n')
+}
+
+async function handleAddRosterText(tournamentId: string, content: string): Promise<string> {
+  if (!content.trim()) return ADD_ROSTER_HINT
+  const parsed = parseBotRosterText(content)
+  if (parsed.length === 0) return ADD_ROSTER_HINT
+  await upsertRoster(tournamentId, parsed)
+  return addRosterReply(tournamentId, parsed.length, '')
+}
+
+async function handleAddRosterImage(tournamentId: string, imageDataUrl: string): Promise<string> {
+  try {
+    const parsed = await parseRosterFromImages([imageDataUrl])
+    await upsertRoster(tournamentId, parsed)
+    return addRosterReply(tournamentId, parsed.length, '(dibaca dari gambar oleh AI)')
+  } catch (error) {
+    if (error instanceof GeminiError) return `⚠️ ${error.message}`
+    if (error instanceof SessionError) return `⚠️ ${error.message}`
+    if (error instanceof Error) return `⚠️ ${error.message}`
+    console.error('Bot ADDDAFTARTEAM image error:', error)
+    return '⚠️ Gagal membaca daftar tim dari gambar. Coba lagi atau ketik manual.'
+  }
+}
+
+/** Teks perintah DAFTARTEAMRESMI: daftar tim resmi + pemainnya */
+async function rosterText(tournamentId: string): Promise<string> {
+  const roster = await loadRoster(tournamentId)
+  const name = await getTournamentName(tournamentId)
+  if (roster.length === 0) {
+    return `📋 Belum ada Daftar Tim Resmi di *${name}*.\n\n` + ADD_ROSTER_HINT
+  }
+  return formatRosterList(`📋 *Daftar Tim Resmi* — ${name} (${roster.length} tim):`, roster)
 }
 
 /** Teks perintah KLASAMEN: klasemen sementara dari match tersimpan */
@@ -360,6 +491,10 @@ export async function handleBotText(provider: BotProvider, chatId: string, text:
     const name = await getTournamentName(binding.tournamentId)
     return `ℹ️ Chat terhubung ke seri *${name}*. Kirim screenshot untuk menyimpan match.`
   }
+  if (/^\/?(ADDDAFTARTEAM|ADDTEAM|TAMBAHDAFTARTEAM)\b/.test(upper)) {
+    const content = trimmed.replace(/^\/?\S+\s*/, '')
+    return handleAddRosterText(binding.tournamentId, content)
+  }
   if (/^\/?(DAFTARTEAMRESMI|DAFTAR|TEAMRESMI|ROSTER)$/.test(upper)) {
     return rosterText(binding.tournamentId)
   }
@@ -415,7 +550,12 @@ export async function handleBotPhoto(
   if (!binding) {
     return '❌ Chat ini belum terhubung ke seri mana pun.\n\n' + HELP_TEXT
   }
-  const num = caption ? parseMatchNumber(caption) : null
+  // Caption ADDDAFTARTEAM = gambar daftar tim, bukan papan skor
+  const cap = (caption ?? '').trim()
+  if (/^\/?(ADDDAFTARTEAM|ADDTEAM|TAMBAHDAFTARTEAM)\b/i.test(cap)) {
+    return handleAddRosterImage(binding.tournamentId, imageDataUrl)
+  }
+  const num = cap ? parseMatchNumber(cap) : null
   await appendPending(provider, chatId, [imageDataUrl])
   const [pending] = await sessionDb
     .select()

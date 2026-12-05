@@ -189,3 +189,20 @@ Stage Summary:
 - Salah baca AI tidak lagi bisa menambah tim baru di seri berdaftar resmi: AI dipaksa memetakan ke 12 tim resmi, dan kalau tetap ada nama asing, penyimpanan ditolak dengan pesan yang jelas (bot atau web).
 - Klasemen tidak akan lagi memunculkan tim ganda seperti SPIDERMAN vs SPIDERMAN` atau henz emgees dua kali.
 - Panel admin lebih ramping (alias dihapus), input review jauh lebih nyaman di HP, dan panitia bisa cek daftar resmi/klasemen/riwayat langsung dari chat bot.
+
+Task ID: 9
+Agent: Super Z (main agent)
+Task: AI makin teliti (strip simbol sulit + kenali tim lewat komposisi rekan setim + auto-seed roster), perintah bot ADDDAFTARTEAM (manual + gambar/AI), poster rekap edisi baru (champion FF-style, kotak PP/K/TP, detail M1-Mn, Total TP/TK, legenda baru).
+
+Work Log:
+- src/lib/roster.ts: sanitizeTeamLabel() — buang emoji & simbol sulit dari nama hasil bacaan AI ("acaaa'🗿"→"acaaa", "SPIDERMAN`"→"SPIDERMAN", "NEXUS★STAR〰"→"NEXUS STAR"); dipakai di parse-service (nama tim + nama pemain), match-service (nama + pemain saat simpan), dan matchRosterEntry (semua pencocokan). matchRosterByComposition() baru — kenali tim dari KOMPOSISI rekan setim: >=1 kecocokan kuat (nama persis/mengandung >=4 huruf) atau >=2 kemiripan (>=0.85) → baris milik tim itu; inilah yang membuat "acaaa☂" (match 1) dan "acaaa†" (match 2) dikenali SATU tim karena rekan setimnya sama. matchRosterRow kini: label → pemain satu-satu → komposisi.
+- src/lib/parse-service.ts: rawName & players disanitasi; dedupe antar-baris lewat irisan rekan setim (>= 2 pemain sama = baris kedua ditandai unknown, bukan tim baru). parseRosterFromImages() diekstrak agar dipakai admin panel DAN bot; prompt daftar tim juga melarang emoji/simbol sulit.
+- src/lib/match-service.ts: saat simpan, nama yang belum cocok dicoba lewat komposisi rekan setim lalu kemiripan longgar 0.85 (varian simbol). PESAN ERROR DUPLIKAT diperjelas (sebut rank & nama kedua baris). AUTO-SEED: bila seri belum punya Daftar Tim sama sekali, tim + rekan setim di match pertama otomatis jadi daftar awal → match berikutnya langsung dikenali (ejaan/komposisi) dan tim di luar daftar ditolak (422) supaya klasemen tidak bisa >12 tim lagi.
+- src/lib/bot.ts: perintah ADDDAFTARTEAM (juga ADDTEAM/TAMBAHDAFTARTEAM) — teks multi-baris `NamaTeam=Pemain1, Pemain2` dengan spasi bebas ("NamaTeam = Contoh"), 2 kata tanpa "=" ("NamaTeam Contoh" → tim+pemain), dan nama saja; upsert (tim lama diperbarui, tidak dihapus). Kirim GAMBAR daftar tim ber-caption ADDDAFTARTEAM → dibaca AI otomatis (parseRosterFromImages). DAFTARTEAMRESMI & BANTUAN diperbarui; bila daftar kosong, bot mengarahkan isi daftar dulu supaya pembacaan AI terkunci ke tim resmi.
+- Poster (components/tournament/poster.tsx + page.tsx + scorer/page.tsx): kotak champion diberi ornamen FF-style (👑 + 🔥 CHAMPION 🔥 + pita BOOYAH!); angka podium kini kotak berlabel PP/K/TP (12/21/33); tabel klasemen: kolom R dihapus, diganti chip DETAIL PER MATCH M1..Mn berisi PP/K/TP per tim (chip membungkus rapi bila match >4); kolom TP (Total Akumulasi Poin M1–Mn) + TK (Total Kill); keterangan bawah tabel dan legenda diganti: PP : Point Placement · K : Kill · TP : Total Point · TK : Total Kill.
+- Uji: test roster 48/48 lulus (termasuk sanitasi simbol & komposisi rekan setim dari kasus nyata user), tsc & eslint bersih, next build sukses.
+
+Stage Summary:
+- Salah baca AI tidak lagi menambah tim baru: nama disanitasi dari simbol, tim dikenali dari rekan setimnya, dan (setelah daftar ada — otomatis dari match pertama atau isi ADDDAFTARTEAM) tim di luar daftar ditolak.
+- Panitia bisa mengelola Daftar Tim Resmi langsung dari chat (teks manual dengan spasi bebas, atau gambar dibaca AI).
+- Poster rekap jauh lebih informatif: per-match PP/K/TP per tim, total akumulasi TP & TK, dan kotak champion bergaya Free Fire.

@@ -8,7 +8,13 @@
 
 import { and, asc, eq, isNull, ne } from 'drizzle-orm'
 import { calculateResult, type RawTeamResult } from '@/lib/tournament'
-import { resolveOfficialName, type RosterTeam } from '@/lib/roster'
+import {
+  matchRosterByComposition,
+  matchRosterEntry,
+  resolveOfficialName,
+  sanitizeTeamLabel,
+  type RosterTeam,
+} from '@/lib/roster'
 import {
   ensureIdentity,
   lockEditableSession,
@@ -42,6 +48,14 @@ export interface SaveMatchOutput {
   }
   /** Nomor match lain yang hasilnya identik (bila ada dan diterima) */
   duplicateOf: number | null
+}
+
+/** Ambil daftar nama pemain dari satu baris hasil (untuk pencocokan komposisi) */
+function playerNamesOf(r: RawTeamResult & { playerKills?: PlayerKill[] | null }): string[] {
+  if (!Array.isArray(r?.playerKills)) return []
+  return r.playerKills
+    .map((p) => sanitizeTeamLabel(String(p?.name ?? '')))
+    .filter(Boolean)
 }
 
 /** Cari match lain (belum dihapus) dengan susunan hasil yang identik */
@@ -108,8 +122,25 @@ export async function saveMatch(input: SaveMatchInput): Promise<SaveMatchOutput>
     const cleaned: Array<RawTeamResult & { inputName: string; playerKills: PlayerKill[] | null }> = raw
       .map((r) => {
         const rank = Math.round(Number(r?.rank))
-        const inputName = String(r?.teamName ?? '').trim().replace(/\s+/g, ' ').slice(0, 60)
-        const teamName = resolveOfficialName(inputName, rosterTeams)
+        // Simbol sulit (emoji, backtick, bintang, dll.) dibuang supaya ejaan
+        // yang tersimpan sederhana dan cocok antar match.
+        const inputName = sanitizeTeamLabel(String(r?.teamName ?? ''))
+        let teamName = resolveOfficialName(inputName, rosterTeams)
+        if (teamName === inputName && rosterTeams.length > 0) {
+          // Belum cocok lewat ejaan — coba kenali lewat KOMPOSISI rekan setim
+          // (papan skor sering menampilkan IGN, rekan setimnya yang sama).
+          const comp = matchRosterByComposition(
+            playerNamesOf(r),
+            rosterTeams
+          )
+          if (comp?.officialName) {
+            teamName = comp.officialName
+          } else {
+            // Terakhir: kemiripan longgar (varian simbol/kapital) 0.85
+            const loose = matchRosterEntry(inputName, rosterTeams, { autoThreshold: 0.85 })
+            if (loose.status === 'ok' && loose.officialName) teamName = loose.officialName
+          }
+        }
         const kills = Math.round(Number(r?.kills))
         if (!Number.isFinite(rank) || rank < 1 || rank > 50)
           throw new SessionError(`Rank tidak valid pada tim "${teamName || '?'}".`, 400)
@@ -121,7 +152,7 @@ export async function saveMatch(input: SaveMatchInput): Promise<SaveMatchOutput>
         const rawPlayers: Array<{ name?: unknown; kills?: unknown }> = Array.isArray(r?.playerKills) ? r.playerKills : []
         const playerKills: PlayerKill[] = rawPlayers
           .map((p) => ({
-            name: String(p?.name ?? '').trim().replace(/\s+/g, ' ').slice(0, 40),
+            name: sanitizeTeamLabel(String(p?.name ?? '')),
             kills: Math.max(0, Math.min(100, Math.round(Number(p?.kills) || 0))),
           }))
           .filter((p) => p.name)
@@ -133,7 +164,13 @@ export async function saveMatch(input: SaveMatchInput): Promise<SaveMatchOutput>
     const names = new Set<string>()
     for (const row of cleaned) {
       const key = normalizeTeam(row.teamName)
-      if (names.has(key)) throw new SessionError(`Tim "${row.teamName}" muncul lebih dari satu kali.`, 400)
+      if (names.has(key)) {
+        const twin = cleaned.find((r) => normalizeTeam(r.teamName) === key && r !== row)
+        throw new SessionError(
+          `Dua baris terdeteksi sebagai tim yang sama: "${twin?.inputName ?? row.teamName}" (rank ${twin?.rank ?? '?'}) dan "${row.inputName}" (rank ${row.rank}). Satu tim hanya punya satu rank — perbaiki/hapus baris yang salah di review, atau kirim ulang screenshot yang lebih jelas.`,
+          400
+        )
+      }
       names.add(key)
     }
 
@@ -146,7 +183,7 @@ export async function saveMatch(input: SaveMatchInput): Promise<SaveMatchOutput>
       if (foreign.length > 0) {
         const list = foreign.map((row) => `rank ${row.rank}: "${row.teamName}"`).join(', ')
         throw new SessionError(
-          `Tim berikut tidak ada di Daftar Tim Resmi: ${list}. Perbaiki namanya di tabel review (pilih dari daftar resmi), atau tambahkan tim tersebut ke Daftar Tim Resmi terlebih dulu.`,
+          `Tim berikut tidak ada di Daftar Tim Resmi: ${list}. Perbaiki namanya di tabel review (pilih dari daftar resmi), atau perbarui daftar: di bot kirim ADDDAFTARTEAM, di website kartu Daftar Tim Resmi.`,
           422
         )
       }
@@ -160,6 +197,24 @@ export async function saveMatch(input: SaveMatchInput): Promise<SaveMatchOutput>
         `Hasil identik dengan Match ${duplicateOf} — kemungkinan screenshot sama dipakai dua kali. Ubah nomor match, atau simpan ulang dengan konfirmasi bila memang benar.`,
         409
       )
+    }
+
+    // Auto-seed daftar tim: bila seri BELUM punya daftar tim sama sekali,
+    // tim + rekan setim yang tersimpan di match ini menjadi daftar awal.
+    // Match berikutnya otomatis dikenali lewat ejaan dan komposisi rekan
+    // setimnya (mis. "acaaa☂" dan "acaaa†" jadi satu tim), dan tim di luar
+    // daftar mulai ditolak supaya klasemen tidak melebihi jumlah tim resmi.
+    if (rosterNames.size === 0) {
+      for (const row of cleaned) {
+        const timId = await ensureIdentity(tx, row.teamName)
+        await tx.insert(teams).values({
+          id: newId(),
+          tournamentId,
+          name: row.teamName,
+          players: row.playerKills?.map((p) => p.name) ?? [],
+          timId,
+        })
+      }
     }
 
     // Identitas tim (Tim) dari roster dan hasil match sebelumnya

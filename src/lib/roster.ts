@@ -72,6 +72,38 @@ export function similarity(a: string, b: string): number {
   return 1 - levenshtein(na, nb) / maxLen
 }
 
+/**
+ * Bersihkan nama hasil bacaan AI dari simbol yang sulit diketik:
+ * emoji, bintang, payung, belati, backtick, kutip melengkung, dsb.
+ * Contoh: "acaaa'🗿" -> "acaaa", "SPIDERMAN`" -> "SPIDERMAN",
+ * "NEXUS★STAR〰" -> "NEXUS STAR". Huruf, angka, spasi dan tanda baca
+ * umum ( . , - _ ( ) & + ! ? ) tetap dipertahankan.
+ */
+export function sanitizeTeamLabel(raw: string): string {
+  let s = String(raw ?? '')
+  // Samakan bentuk karakter (kutip melengkung dsb.) lalu buang karakter
+  // di luar daftar aman — simbol sulit diganti spasi agar nama tidak menyatu.
+  s = s.normalize('NFKC')
+  const cleaned = Array.from(s)
+    .map((ch) => {
+      const code = ch.codePointAt(0) ?? 0
+      const isAscii = (code >= 0x41 && code <= 0x5a) || (code >= 0x61 && code <= 0x7a) || (code >= 0x30 && code <= 0x39)
+      const isSafeSymbol = /[ .,\-_()&+!?]/.test(ch)
+      if (isAscii || isSafeSymbol) return ch
+      // Huruf non-ASCII (mis. aksara lain) dipertahankan; simbol/emoji dibuang
+      if (/\p{L}/u.test(ch)) return ch
+      return ' '
+    })
+    .join('')
+  return cleaned
+    .replace(/\s+/g, ' ')
+    .trim()
+    // Buang tanda baca di awal/akhir (mis. "'acaaa'" -> "acaaa")
+    .replace(/^[.,\-_()&+!? ]+/, '')
+    .replace(/[.,\-_()&+!? ]+$/, '')
+    .slice(0, 60)
+}
+
 // Ambang kemiripan
 const AUTO_MATCH_THRESHOLD = 0.8 // >= ini → dianggap tim yang sama (ejaan dikoreksi otomatis)
 const SIMILAR_THRESHOLD = 0.6 // >= ini < auto → dicurigai sama, minta konfirmasi admin
@@ -185,7 +217,9 @@ export function matchRosterEntry(
   roster: RosterTeam[],
   options: MatchRosterOptions = {}
 ): RosterMatchResult {
-  const target = normalizeName(teamName)
+  // Simbol sulit (emoji, backtick, bintang, dll.) dibuang dulu supaya
+  // "SPIDERMAN`" / "acaaa'🗿" cocok dengan ejaan resminya.
+  const target = normalizeName(sanitizeTeamLabel(teamName))
   if (!target || roster.length === 0) return { status: 'unknown', score: 0 }
 
   // 1) Nama tim persis
@@ -295,11 +329,13 @@ export function resolveOfficialName(input: string, roster: RosterTeam[]): string
 /**
  * Cocokkan SATU BARIS papan skor ke roster resmi memakai semua petunjuk yang ada:
  *   1. Label baris (nama tim / IGN kapten yang terbaca AI)
- *   2. Daftar nama pemain yang terbaca AI pada baris tersebut — jika salah satu
- *      pemainnya ada di daftar resmi, baris ini jelas milik tim tersebut.
- * Ini membuat pembacaan jauh lebih teliti: papan skor Free Fire sering
- * menampilkan IGN, dan kecocokan lewat daftar pemain jauh lebih pasti
- * daripada kemiripan teks semata.
+ *   2. Nama pemain satu per satu — jika salah satu pemainnya ada di daftar
+ *      resmi, baris ini jelas milik tim tersebut
+ *   3. KOMPOSISI TIM: hitung berapa pemain di baris ini yang dikenali pada
+ *      satu tim resmi — minimal 1 kecocokan kuat (nama persis/mengandung)
+ *      atau 2 kecocokan mirip → baris itu milik tim tersebut. Ini yang membuat
+ *      "acaaa☂" dan "acaaa†" dengan rekan setim yang sama dikenali sebagai
+ *      SATU tim, bukan dua.
  */
 export function matchRosterRow(
   rawName: string,
@@ -307,7 +343,7 @@ export function matchRosterRow(
   roster: RosterTeam[],
   options: MatchRosterOptions = {}
 ): RosterMatchResult {
-  // 1) Cocokkan lewat label baris dulu
+  // 1) Cocokkan lewat label baris dulu (label dibersihkan dari simbol sulit)
   const byLabel = matchRosterEntry(rawName, roster, options)
   if (byLabel.status === 'ok') return byLabel
 
@@ -328,6 +364,73 @@ export function matchRosterRow(
   }
   if (best) return best
 
-  // 3) Tidak yakin — kembalikan hasil label (ok/similar/unknown) apa adanya
+  // 3) Cocokkan lewat komposisi rekan setim
+  const composition = matchRosterByComposition(rowPlayers, roster)
+  if (composition) return composition
+
+  // 4) Tidak yakin — kembalikan hasil label (ok/similar/unknown) apa adanya
   return byLabel
+}
+
+/**
+ * Cocokkan SEBUAH TIM (kumpulan nama pemain) ke roster resmi lewat komposisi.
+ * Kecocokan kuat  = nama pemain persis / satu memuat yang lain (>= 4 karakter).
+ * Kecocokan mirip = kemiripan nama pemain >= 0.85 (typo/simbol).
+ * Diterima bila: >= 1 kecocokan kuat, ATAU >= 2 kecocokan mirip.
+ */
+export function matchRosterByComposition(
+  rowPlayers: string[],
+  roster: RosterTeam[]
+): RosterMatchResult | null {
+  const cleaned = rowPlayers
+    .map((p) => sanitizeTeamLabel(p))
+    .filter(Boolean)
+  if (cleaned.length === 0 || roster.length === 0) return null
+
+  let best: { official: string; score: number; player: string; strong: number; weak: number } | null = null
+  for (const entry of roster) {
+    let strong = 0
+    let weak = 0
+    let bestPlayer = ''
+    let bestScore = 0
+    for (const rowPlayer of cleaned) {
+      const rp = normalizeName(rowPlayer)
+      if (!rp) continue
+      for (const rosterPlayer of entry.players ?? []) {
+        const sp = normalizeName(sanitizeTeamLabel(rosterPlayer))
+        if (!sp || sp.length < MIN_PHRASE_LENGTH) continue
+        if (rp === sp || (rp.includes(sp) || sp.includes(rp)) && Math.min(rp.length, sp.length) >= 4) {
+          strong += 1
+          if (1 > bestScore) {
+            bestScore = 1
+            bestPlayer = rowPlayer
+          }
+          break
+        }
+        const sim = similarity(rp, sp)
+        if (sim >= PLAYER_SIMILAR_THRESHOLD) {
+          weak += 1
+          if (sim > bestScore) {
+            bestScore = sim
+            bestPlayer = rowPlayer
+          }
+          break
+        }
+      }
+    }
+    const accepted = strong >= 1 || weak >= 2
+    if (!accepted) continue
+    const score = strong > 0 ? 1 : Math.min(0.95, 0.7 + weak * 0.1)
+    if (!best || score > best.score) {
+      best = { official: entry.name.trim(), score, player: bestPlayer, strong, weak }
+    }
+  }
+  if (!best) return null
+  return {
+    status: 'ok',
+    officialName: best.official,
+    score: best.score,
+    matchedBy: 'player',
+    matchedPlayer: best.player,
+  }
 }

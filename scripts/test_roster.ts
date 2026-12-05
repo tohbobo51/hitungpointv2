@@ -4,11 +4,13 @@
 // - pencocokan 1 baris papan skor lewat daftar pemain (matchRosterRow)
 import {
   matchRoster,
+  matchRosterByComposition,
   matchRosterEntry,
   matchRosterRow,
   normalizeName,
   parseRosterLines,
   resolveOfficialName,
+  sanitizeTeamLabel,
   similarity,
   type RosterTeam,
 } from '../src/lib/roster'
@@ -127,8 +129,68 @@ const resolveOk = r1 === 'ONIC RAVEN' && r2 === 'ONIC RAVEN' && r3 === 'TIM BARU
 console.log(`Siycho → ${r1}; ONIC Siycho → ${r2}; TIM BARU → ${r3}`)
 console.log(resolveOk ? 'PASS  resolveOfficialName' : 'FAIL  resolveOfficialName')
 
-const total = pass + passPlayers + passRows + (parsedOk ? 1 : 0) + (resolveOk ? 1 : 0)
-const totalAll = cases.length + playerCases.length + rowCasesIGN.length + 2
+console.log('\n--- Sanitasi simbol sulit ---')
+const sanitizeCases: Array<[string, string]> = [
+  ["acaaa'🗿", 'acaaa'], // emoji + kutip dibuang
+  ['acaaa☂', 'acaaa'], // simbol payung dibuang
+  ['acaaa†', 'acaaa'], // simbol belati dibuang
+  ['SPIDERMAN`', 'SPIDERMAN'], // backtick dibuang
+  ['NEXUS★STAR〰', 'NEXUS STAR'], // bintang jadi spasi
+  ["SC Putra'", 'SC Putra'], // kutip akhir dibuang
+  ['GEN.BOYY` 21', 'GEN.BOYY 21'],
+  ['VXR.Faza.12', 'VXR.Faza.12'], // tanda baca umum dipertahankan
+  ['TIM ALFA', 'TIM ALFA'],
+]
+let passSanitize = 0
+for (const [input, expected] of sanitizeCases) {
+  const out = sanitizeTeamLabel(input)
+  const ok = out === expected
+  if (ok) passSanitize++
+  console.log(`${ok ? 'PASS' : 'FAIL'}  "${input}" → "${out}"${ok ? '' : `  [harusnya "${expected}"]`}`)
+}
+
+console.log('\n--- Komposisi rekan setim (acaaa☂ vs acaaa† = 1 tim) ---')
+const rosterComp: RosterTeam[] = [
+  { name: 'ACAAA', players: ['acaaa', 'henz emgees', 'rraNotHuman', 'GDR.B1NG'] },
+  { name: 'SPIDERMAN', players: ['spiderman', 'J1kzE1E1', 'K1NGMESIR'] },
+]
+const compCases: Array<[string[], string, string]> = [
+  [['acaaa', 'henz emgees', 'budi'], 'ok', 'ACAAA'], // 2 rekan sama
+  [['henz emgees', 'GDR.B1NG'], 'ok', 'ACAAA'], // 2 kecocokan kuat
+  [['acaaa'], 'ok', 'ACAAA'], // 1 kecocokan kuat (persis)
+  [['acaaa', 'orang asing1', 'orang asing2', 'orang asing3'], 'ok', 'ACAAA'],
+  [['orang asing1', 'orang asing2'], 'unknown', ''], // tidak ada irisan
+]
+let passComp = 0
+for (const [players, expectedStatus, expectedTeam] of compCases) {
+  const r = matchRosterByComposition(players, rosterComp)
+  const ok = (r?.status ?? 'unknown') === expectedStatus && (expectedStatus !== 'ok' || r?.officialName === expectedTeam)
+  if (ok) passComp++
+  console.log(
+    `${ok ? 'PASS' : 'FAIL'}  [${players.join(', ')}] → ${r?.status ?? 'unknown'}${r?.officialName ? ` (${r.officialName})` : ''}${ok ? '' : `  [harusnya ${expectedStatus}${expectedTeam ? ` ${expectedTeam}` : ''}]`}`
+  )
+}
+
+// Baris IGN varian simbol harus dikenali lewat label ATAU komposisi
+const rowVariantCases: Array<[string, string[], string, string]> = [
+  ["acaaa'🗿", ['acaaa', 'henz emgees', 'rraNotHuman'], 'ok', 'ACAAA'],
+  ['acaaa†', ['acaaa', 'henz emgees'], 'ok', 'ACAAA'],
+  ['SPIDERMAN`', ['spiderman', 'J1kzE1E1'], 'ok', 'SPIDERMAN'],
+]
+let passRowVariant = 0
+for (const [label, players, expectedStatus, expectedTeam] of rowVariantCases) {
+  const r = matchRosterRow(label, players, rosterComp)
+  const ok = r.status === expectedStatus && r.officialName === expectedTeam
+  if (ok) passRowVariant++
+  console.log(
+    `${ok ? 'PASS' : 'FAIL'}  [${label} + ${players.length} pemain] → ${r.status}${r.officialName ? ` (${r.officialName})` : ''}${ok ? '' : `  [harusnya ${expectedStatus} ${expectedTeam}]`}`
+  )
+}
+
+const total =
+  pass + passPlayers + passRows + (parsedOk ? 1 : 0) + (resolveOk ? 1 : 0) + passSanitize + passComp + passRowVariant
+const totalAll =
+  cases.length + playerCases.length + rowCasesIGN.length + 2 + sanitizeCases.length + compCases.length + rowVariantCases.length
 console.log(`\n${total}/${totalAll} test lulus`)
 console.log('similarity(TIM BRAV0, TIM BRAVO) =', similarity('TIM BRAV0', 'TIM BRAVO').toFixed(2))
 console.log('normalize("Tim  Alfa-Esports!") =', `"${normalizeName('Tim  Alfa-Esports!')}"`)
