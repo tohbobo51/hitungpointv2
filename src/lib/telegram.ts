@@ -87,18 +87,29 @@ export function textToTelegramHtml(text: string): string {
   return out.join('')
 }
 
-/** Kirim pesan teks baru (HTML + tombol opsional). Mengembalikan message_id. */
+/**
+ * Kirim pesan teks baru (HTML + tombol opsional). Mengembalikan message_id.
+ * forceReplyPlaceholder terisi = pesan dikirim dengan ForceReply (Telegram
+ * menampilkan kolom balasan khusus di atas keyboard) — dipakai alur
+ * "Tambah seri"; tidak bisa digabung dengan inline keyboard.
+ */
 export async function sendTelegramMessage(
   chatId: string,
   text: string,
-  keyboard?: TgKeyboard
+  keyboard?: TgKeyboard,
+  options?: { forceReplyPlaceholder?: string }
 ): Promise<number | null> {
+  const inline = inlineKeyboard(keyboard)
+  // ForceReply (objek "ForceReply" Bot API): force_reply: true + placeholder 1-64 karakter
+  const markup = options?.forceReplyPlaceholder
+    ? { force_reply: true, input_field_placeholder: options.forceReplyPlaceholder.slice(0, 64) }
+    : inline
   const res = await tgApi<{ message_id: number }>('sendMessage', {
     chat_id: chatId,
     text: text.slice(0, 4000),
     parse_mode: 'HTML',
     link_preview_options: { is_disabled: true },
-    ...(inlineKeyboard(keyboard) ? { reply_markup: inlineKeyboard(keyboard) } : {}),
+    ...(markup ? { reply_markup: markup } : {}),
   })
   if (!res.ok) {
     console.error('sendMessage gagal:', res.description)
@@ -210,10 +221,12 @@ export async function setupTelegramWebhook(domain: string): Promise<{ ok: boolea
 
 export const TELEGRAM_COMMANDS = [
   { command: 'start', description: 'Menu utama bot' },
-  { command: 'klasemen', description: 'Klasemen sementara seri ini' },
+  { command: 'sesi', description: 'Daftar seri terhubung & ganti seri aktif' },
+  { command: 'bind', description: 'Tambah seri ke chat ini (kode pairing)' },
+  { command: 'klasemen', description: 'Klasemen sementara seri aktif' },
   { command: 'match', description: 'Daftar match yang tersimpan' },
   { command: 'daftartim', description: 'Daftar tim resmi + pemain' },
-  { command: 'status', description: 'Seri yang terhubung ke chat ini' },
+  { command: 'status', description: 'Seri aktif & daftar seri terhubung' },
   { command: 'id', description: 'Tampilkan ID Telegram kamu' },
   { command: 'bantuan', description: 'Cara pakai bot' },
 ]

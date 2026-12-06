@@ -8,6 +8,7 @@ import {
   TELEGRAM_ANON_BOT_ID,
 } from '@/lib/telegram'
 import {
+  BIND_PROMPT_MARKER,
   botProviderConfigured,
   downloadTelegramFile,
   handleBotCallback,
@@ -141,7 +142,13 @@ export async function POST(request: NextRequest) {
         const result = await handleBotCallback(ctx, callback.data as string, messageId)
         // SELALU jawab callback (sekali per id), lalu edit pesan
         await answerCallbackQuery(callback.id as string, result.toast, result.showAlert ?? false)
-        if (!result.skipEdit && result.text) {
+        if (result.forceReplyPlaceholder) {
+          // "Tambah seri": kirim pesan BARU dengan ForceReply — admin tinggal
+          // mengetik kode pairing tanpa perlu mengetik /BIND
+          await sendTelegramMessage(chatId, textToTelegramHtml(result.text), undefined, {
+            forceReplyPlaceholder: result.forceReplyPlaceholder,
+          })
+        } else if (!result.skipEdit && result.text) {
           await editTelegramMessage(chatId, messageId, textToTelegramHtml(result.text), result.keyboard ?? null)
         }
       } catch (error) {
@@ -163,6 +170,8 @@ export async function POST(request: NextRequest) {
         chat?: TgChat
         from?: TgUser
         sender_chat?: { id?: number | string }
+        /** Pesan yang dibalas user (dipakai mengenali balasan ke prompt kode pairing) */
+        reply_to_message?: { message_id?: number; from?: TgUser; text?: string }
       }
     | undefined
   const chat = message?.chat
@@ -203,7 +212,15 @@ export async function POST(request: NextRequest) {
         const sentId = await deliverReply(chatId, reply)
         if (reply.draftId && sentId) await setDraftMessageId(reply.draftId, sentId)
       } else if (typeof message.text === 'string') {
-        const reply = await handleBotText(ctx, message.text)
+        // Balasan ke pesan bot "🔐 Kirim kode pairing …" = perintah BIND.
+        // Hanya balasan ke pesan DARI BOT dengan awalan itu yang dihitung,
+        // jadi anggota biasa yang mengetik teks lain tetap diproses normal.
+        const replied = message.reply_to_message
+        const isPairingCodeReply =
+          replied?.from?.is_bot === true &&
+          typeof replied.text === 'string' &&
+          replied.text.startsWith(BIND_PROMPT_MARKER)
+        const reply = await handleBotText(ctx, isPairingCodeReply ? `BIND ${message.text}` : message.text)
         await deliverReply(chatId, reply)
       }
     } catch (error) {

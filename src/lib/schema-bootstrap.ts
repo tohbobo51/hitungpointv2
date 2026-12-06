@@ -112,7 +112,9 @@ CREATE UNIQUE INDEX IF NOT EXISTS "ScreenshotHash_tournamentId_hash_key"
 CREATE INDEX IF NOT EXISTS "ScreenshotHash_tournamentId_createdAt_idx"
   ON "ScreenshotHash"("tournamentId", "createdAt");
 
--- Bot WhatsApp/Telegram: chat panitia terikat ke satu seri
+-- Bot WhatsApp/Telegram (TABEL LAMA): satu seri per chat.
+-- Dibiarkan apa adanya — tidak diubah/dihapus. Bot sekarang memakai
+-- BotChatSession di bawah; isi lama disalin ke sana oleh bot-sessions.ts.
 CREATE TABLE IF NOT EXISTS "BotBinding" (
   "id" TEXT NOT NULL,
   "provider" TEXT NOT NULL,
@@ -125,6 +127,29 @@ CREATE UNIQUE INDEX IF NOT EXISTS "BotBinding_provider_chatId_key"
   ON "BotBinding"("provider", "chatId");
 CREATE INDEX IF NOT EXISTS "BotBinding_tournamentId_idx"
   ON "BotBinding"("tournamentId");
+
+-- Satu chat bisa terhubung ke BANYAK seri; tepat satu yang aktif.
+-- Menambah saja: tabel & indeks baru, data lama tidak disentuh.
+CREATE TABLE IF NOT EXISTS "BotChatSession" (
+  "id" TEXT NOT NULL,
+  "provider" TEXT NOT NULL,
+  "chatId" TEXT NOT NULL,
+  "tournamentId" TEXT NOT NULL,
+  "active" BOOLEAN NOT NULL DEFAULT false,
+  "addedBy" TEXT,
+  "removedAt" TIMESTAMP(3),
+  "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT "BotChatSession_pkey" PRIMARY KEY ("id")
+);
+CREATE UNIQUE INDEX IF NOT EXISTS "BotChatSession_provider_chatId_tournamentId_key"
+  ON "BotChatSession"("provider", "chatId", "tournamentId");
+CREATE INDEX IF NOT EXISTS "BotChatSession_provider_chatId_idx"
+  ON "BotChatSession"("provider", "chatId");
+CREATE INDEX IF NOT EXISTS "BotChatSession_tournamentId_idx"
+  ON "BotChatSession"("tournamentId");
+-- Maksimal SATU seri aktif per chat (indeks unik hanya untuk baris aktif)
+CREATE UNIQUE INDEX IF NOT EXISTS "BotChatSession_active_key"
+  ON "BotChatSession"("provider", "chatId") WHERE "active" = true;
 
 CREATE TABLE IF NOT EXISTS "BotPairing" (
   "id" TEXT NOT NULL,
