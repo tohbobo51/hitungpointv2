@@ -9,20 +9,33 @@
 //   • Menu utama dengan tombol, callback aman (anti dobel-klik,
 //     callback_data pendek, tombol lama ditolak).
 //   • Tombol "📤 Bagikan ke WhatsApp" di klasemen & setelah simpan.
+//   • Satu chat bisa terhubung ke BANYAK seri. Tepat satu seri aktif
+//     (dipakai klasemen/match/draf/hapus). Ganti/lepas/tambah seri
+//     lewat tombol di menu ("🗂️ Seri aktif: …") atau perintah /sesi.
 // Logika inti tetap satu tempat di sini; Telegram & WhatsApp Cloud
 // hanya membungkus hasilnya (teks HTML vs teks biasa).
 // ============================================================
 
-import { and, asc, eq, isNull } from 'drizzle-orm'
+import { and, asc, eq, gt, isNull } from 'drizzle-orm'
 import { GeminiError } from '@/lib/gemini'
 import { parseRosterFromImages, parseScoreboard } from '@/lib/parse-service'
 import { saveMatch, softDeleteMatch } from '@/lib/match-service'
 import { computeStandings, placementPoint, type MatchWithResults } from '@/lib/tournament'
 import { sanitizeTeamLabel, type RosterTeam } from '@/lib/roster'
 import { buildShareRedirectUrl } from '@/lib/share-text'
+import {
+  addChatSession,
+  activateNthSession,
+  getActiveSession,
+  listChatSessions,
+  removeAllChatSessions,
+  removeChatSession,
+  setActiveSession,
+  type ChatSession,
+  type ChatSessionStatus,
+} from '@/lib/bot-sessions'
 import type { TgKeyboard } from '@/lib/telegram'
 import {
-  botBindings,
   botDrafts,
   botPairings,
   botPending,
@@ -67,8 +80,22 @@ export interface BotReply {
   /** ID draf baru — dipakai route untuk menyimpan messageId tombol */
   draftId?: string
   /** true = jangan edit pesan (mis. callback tidak dikenal) */
-  skipEdit?: boolean
+  skipEdit?: true
+  /**
+   * Terisi = kirim PESAN BARU dengan ForceReply (Telegram meminta
+   * pengguna membalas pesan itu). Dipakai alur "Tambah seri" agar
+   * admin tinggal mengetik kode pairing. Hanya untuk Telegram.
+   */
+  forceReplyPlaceholder?: string
 }
+
+/** Awalan teks perintah kirim kode — route memakai ini untuk mengenali balasannya */
+export const BIND_PROMPT_MARKER = '🔐 Kirim kode pairing'
+const BIND_PROMPT = [
+  `${BIND_PROMPT_MARKER} sekarang.`,
+  'Balas pesan ini dengan kode pairingnya saja (contoh: 483920).',
+  'Kode dibuat admin di website: menu Admin → kartu Bot → Buat Kode Pairing.',
+].join('\n')
 
 export const DRAFT_TTL_MS = 15 * 60 * 1000
 
@@ -154,14 +181,6 @@ export function parseCommand(text: string): ParsedCommand | null {
 // Data pendukung
 // ============================================================
 
-async function getBinding(provider: BotProvider, chatId: string) {
-  const [row] = await sessionDb
-    .select()
-    .from(botBindings)
-    .where(and(eq(botBindings.provider, provider), eq(botBindings.chatId, chatId)))
-  return row ?? null
-}
-
 async function getTournamentName(tournamentId: string): Promise<string> {
   const [row] = await sessionDb.select({ name: tournaments.name }).from(tournaments).where(eq(tournaments.id, tournamentId))
   return row?.name ?? 'seri ini'
@@ -198,25 +217,32 @@ function parseMatchNumber(text: string): number | null {
 
 const HELP_TEXT = [
   '🤖 *Cara pakai bot skor:*',
-  '1. Admin membuat KODE PAIRING di panel admin web.',
-  '2. Ketik `/BIND <KODE>` untuk menghubungkan chat ini ke sebuah seri.',
+  '1. Admin membuat KODE PAIRING di website (menu Admin → kartu Bot → Buat Kode Pairing).',
+  '2. Ketik `/BIND <KODE>` — chat terhubung ke seri itu, dan seri itu menjadi *seri aktif*.',
+  '   Ulangi langkah 1-2 untuk menambah seri lain: satu chat boleh punya banyak seri.',
   '3. Admin kirim screenshot papan skor (1-2 gambar) → bot membaca AI →',
-  '    admin tekan *✅ Simpan* untuk memasukkan ke klasemen.',
+  '   admin tekan *✅ Simpan* untuk memasukkan ke klasemen seri yang aktif.',
   '',
-  '*Menu:* ketik /menu — klasemen, match, daftar tim, hapus match.',
+  '*Seri aktif* = seri yang sedang dipakai bot di chat ini. Klasemen, daftar',
+  'match, screenshot, dan hapus match semuanya mengikuti seri aktif. Gantinya:',
+  '• tekan tombol 🗂️ di menu lalu tekan nama seri, atau',
+  '• ketik `/SESI` (di WhatsApp: `/SESI 2` = pakai seri nomor 2).',
+  '',
+  '*Menu:* ketik /menu — seri, klasemen, match, daftar tim, hapus match.',
   '',
   'Perintah lain:',
-  '• `/KLASAMEN` (atau `/klasemen`) — klasemen sementara seri ini',
+  '• `/KLASAMEN` (atau `/klasemen`) — klasemen sementara seri aktif',
   '• `/MATCH` — daftar match yang sudah tersimpan',
   '• `/DAFTARTIM` — daftar tim resmi + pemainnya',
-  '• `/STATUS` — seri yang terhubung',
+  '• `/SESI` — daftar seri yang terhubung + ganti seri aktif',
+  '• `/STATUS` — seri aktif & daftar seri yang terhubung',
   '• `/ID` — tampilkan ID Telegram kamu (untuk TELEGRAM_ADMIN_IDS)',
   '',
   'Khusus admin:',
   '• `ADDDAFTARTEAM` — tambah/perbarui daftar tim resmi (teks/gambar)',
   '• `/SIMPAN <nomor>` — simpan draf terakhir dengan nomor tertentu',
   '• `/HAPUS <nomor>` — hapus match salah simpan (bisa dipulihkan di web)',
-  '• `/UNBIND` — putuskan hubungan chat ini',
+  '• `/UNBIND` — lepas satu seri dari chat ini (`/UNBIND SEMUA` = lepas semua)',
   '',
   'Contoh ADDDAFTARTEAM manual (spasi di sekitar `=` bebas):',
   '`ADDDAFTARTEAM` lalu di baris berikutnya:',
@@ -227,7 +253,21 @@ const HELP_TEXT = [
   'Atau kirim GAMBAR daftar tim dengan caption `ADDDAFTARTEAM` — dibaca AI otomatis.',
 ].join('\n')
 
-const MENU_TEXT = '🏆 *Menu utama* — pilih di bawah 👇\nPerintah ketik juga tetap berfungsi (mis. /klasamen).'
+
+/** Teks menu utama: menyebut seri aktif + jumlah seri lain yang terhubung */
+function menuText(active: ChatSession | null, boundCount: number): string {
+  const others = boundCount - (active ? 1 : 0)
+  const lines = ['🏆 *Menu utama* — pilih di bawah 👇']
+  if (active) {
+    lines.push(
+      `Seri aktif: *${active.name}*` + (others > 0 ? ` — ada ${others} seri lain, tekan tombol 🗂️ untuk mengganti` : '')
+    )
+  } else {
+    lines.push('Chat ini belum terhubung ke seri mana pun.')
+  }
+  lines.push('Perintah ketik juga tetap berfungsi (mis. /klasemen).')
+  return lines.join('\n')
+}
 
 const ADMIN_ONLY_TEXT = [
   '⛔ Perintah ini hanya untuk *admin*.',
@@ -236,8 +276,16 @@ const ADMIN_ONLY_TEXT = [
   '• Ketik /id untuk melihat ID Telegram kamu.',
 ].join('\n')
 
-function menuKeyboard(): BotKeyboard {
+/**
+ * Baris pertama menu = tombol seri. Ini pintu utama mengelola banyak seri:
+ * satu tombol yang selalu menunjukkan seri aktif sekarang.
+ */
+function menuKeyboard(active: ChatSession | null, boundCount: number, canManage: boolean): BotKeyboard {
+  const seriesButton: BotButton = active
+    ? { text: `🗂️ Seri aktif: ${clipLabel(active.name, 22)}`, callback: 's:pick:0' }
+    : { text: canManage ? '🗂️ Tambah seri (BIND)' : '🗂️ Seri: belum ada', callback: 's:pick:0' }
   return [
+    [seriesButton],
     [
       { text: '🏆 Klasemen', callback: 'm:klasemen' },
       { text: '📄 Match', callback: 'm:match' },
@@ -253,6 +301,279 @@ function menuKeyboard(): BotKeyboard {
   ]
 }
 
+/** Tombol menu utama sesuai seri yang terhubung di chat ini */
+async function mainMenuKeyboard(ctx: BotContext): Promise<BotKeyboard> {
+  const sessions = await listChatSessions(ctx.provider, ctx.chatId)
+  return menuKeyboard(sessions.find((s) => s.active) ?? null, sessions.length, ctx.isAdmin)
+}
+
+/** Menu utama lengkap (teks + tombol) berdasarkan seri yang terhubung di chat ini */
+async function menuReply(ctx: BotContext, toast?: string): Promise<BotReply> {
+  const sessions = await listChatSessions(ctx.provider, ctx.chatId)
+  const active = sessions.find((s) => s.active) ?? null
+  return {
+    text: menuText(active, sessions.length),
+    keyboard: menuKeyboard(active, sessions.length, ctx.isAdmin),
+    toast,
+  }
+}
+
+/** Balasan untuk perintah yang butuh seri, saat chat belum terhubung ke seri mana pun */
+async function notConnectedReply(ctx: BotContext, toast?: string): Promise<BotReply> {
+  return {
+    text: [
+      '❌ Chat ini belum terhubung ke seri mana pun.',
+      ctx.isAdmin
+        ? 'Tekan tombol 🗂️ di bawah untuk menambah seri (butuh kode pairing dari website: menu Admin → kartu Bot → Buat Kode Pairing).'
+        : 'Minta admin grup menambahkan seri (perintah /BIND <KODE> atau tombol 🗂️).',
+    ].join('\n'),
+    keyboard: menuKeyboard(null, 0, ctx.isAdmin),
+    toast,
+  }
+}
+
+// ============================================================
+// Pemilih seri (satu chat, banyak seri) — tombol dengan callback "s:"
+//  • s:pick:<halaman>            tampilkan daftar seri
+//  • s:set:<idSeri>:<halaman>    jadikan seri aktif (admin)
+//  • s:add / s:code              tambah seri (admin) → ForceReply kode
+//  • s:rm:<halaman>              daftar seri yang bisa dilepas (admin)
+//  • s:rmq:<idSeri> / s:rmk:<idSeri>   konfirmasi / lepas satu seri (admin)
+//  • s:rma / s:rmax              konfirmasi / lepas semua seri
+// ============================================================
+
+const SESSIONS_PER_PAGE = 8
+/** callback_data Telegram maksimal 64 byte — lebih dari itu tombol tidak terkirim */
+const CALLBACK_MAX_BYTES = 64
+
+/** Potong label agar teks tombol Telegram tetap di bawah 64 karakter */
+function clipLabel(text: string, max: number): string {
+  const chars = Array.from(text.trim())
+  return chars.length > max ? `${chars.slice(0, max - 1).join('').trimEnd()}…` : chars.join('')
+}
+
+/** callback_data hanya boleh 64 byte; ID seri dibuat aplikasi (pendek), ini pengaman tambahan */
+function safeCallback(data: string): string | undefined {
+  return Buffer.byteLength(data, 'utf8') <= CALLBACK_MAX_BYTES ? data : undefined
+}
+
+function sessionStatusIcon(status: ChatSessionStatus): string {
+  if (status === 'BERLANGSUNG') return '🟢'
+  if (status === 'AKAN_DATANG') return '🔵'
+  return '🏁'
+}
+
+/** Teks tombol satu seri, mis. "✅ 🟢 FF Seri C1 · 12 match" */
+export function sessionButtonText(s: ChatSession): string {
+  return `${s.active ? '✅ ' : ''}${sessionStatusIcon(s.status)} ${clipLabel(s.name, 26)} · ${s.matchCount} match`
+}
+
+function paginate<T>(items: T[], page: number) {
+  const pages = Math.max(1, Math.ceil(items.length / SESSIONS_PER_PAGE))
+  const current = Math.min(Math.max(0, page), pages - 1)
+  return { current, pages, slice: items.slice(current * SESSIONS_PER_PAGE, (current + 1) * SESSIONS_PER_PAGE) }
+}
+
+function sessionPickerKeyboard(sessions: ChatSession[], page: number, canManage: boolean): BotKeyboard {
+  const { current, pages, slice } = paginate(sessions, page)
+  const rows: BotKeyboard = slice
+    .map((s) => {
+      const data = safeCallback(`s:set:${s.tournamentId}:${current}`)
+      return data ? [{ text: sessionButtonText(s), callback: data }] : []
+    })
+    .filter((row) => row.length > 0)
+  const nav: BotButton[] = []
+  if (current > 0) nav.push({ text: '« Sebelumnya', callback: `s:pick:${current - 1}` })
+  if (current < pages - 1) nav.push({ text: 'Berikutnya »', callback: `s:pick:${current + 1}` })
+  if (nav.length > 0) rows.push(nav)
+  if (canManage) {
+    rows.push([
+      { text: '➕ Tambah seri', callback: 's:add' },
+      { text: '🗑️ Lepas seri', callback: 's:rm:0' },
+    ])
+  }
+  rows.push([{ text: '« Menu', callback: 'm:menu' }])
+  return rows
+}
+
+function sessionPickerText(sessions: ChatSession[], active: ChatSession | null): string {
+  return [
+    '🗂️ *Pilih seri aktif* untuk chat ini',
+    active ? `Sekarang: *${active.name}*` : 'Belum ada seri aktif.',
+    '',
+    `${sessions.length} seri terhubung. Klasemen, match, screenshot, dan hapus match mengikuti seri yang aktif.`,
+    '🟢 berlangsung · 🔵 akan datang · 🏁 selesai',
+  ].join('\n')
+}
+
+/** Daftar bernomor untuk provider tanpa tombol (WhatsApp Cloud API) */
+function sessionListText(sessions: ChatSession[], active: ChatSession | null): string {
+  const lines = sessions.map(
+    (s, i) => `${i + 1}. ${s.tournamentId === active?.tournamentId ? '✅ ' : ''}${s.name} — ${s.matchCount} match`
+  )
+  return [
+    `🗂️ *Seri yang terhubung* (${sessions.length}):`,
+    ...lines,
+    '',
+    'Ganti seri aktif: ketik `/SESI <nomor>` (contoh `/SESI 2`).',
+  ].join('\n')
+}
+
+/** Halaman "Pilih seri aktif": satu tombol per seri, seri aktif bertanda ✅ */
+async function sessionPickerReply(ctx: BotContext, page: number, toast?: string): Promise<BotReply> {
+  const sessions = await listChatSessions(ctx.provider, ctx.chatId)
+  if (sessions.length === 0) {
+    return {
+      text: [
+        '🗂️ Belum ada seri yang terhubung ke chat ini.',
+        ctx.isAdmin
+          ? 'Buat kode pairing di website (menu Admin → kartu Bot → Buat Kode Pairing), lalu tekan ✏️ di bawah dan ketik kodenya — atau ketik `/BIND <KODE>`.'
+          : 'Minta admin grup menambahkan seri lewat perintah `/BIND <KODE>`.',
+      ].join('\n'),
+      keyboard: ctx.isAdmin
+        ? [
+            [{ text: '✏️ Kirim kode pairing', callback: 's:code' }],
+            [{ text: '« Menu', callback: 'm:menu' }],
+          ]
+        : [[{ text: '« Menu', callback: 'm:menu' }]],
+      toast,
+    }
+  }
+  const active = sessions.find((s) => s.active) ?? null
+  return {
+    text: sessionPickerText(sessions, active),
+    keyboard: sessionPickerKeyboard(sessions, page, ctx.isAdmin),
+    toast,
+  }
+}
+
+const ADD_SESSION_TEXT = [
+  '➕ *Tambah seri ke chat ini*',
+  '1. Buka website → menu Admin → kartu Bot WhatsApp/Telegram.',
+  '2. Pilih seri yang mau ditambahkan, tekan *Buat Kode Pairing*.',
+  '3. Tekan ✏️ di bawah lalu ketik kodenya — atau ketik `/BIND <KODE>` di chat ini.',
+  '',
+  'Seri yang baru ditambahkan langsung menjadi seri aktif. Seri lama tetap terhubung dan bisa dipilih lagi lewat tombol 🗂️.',
+].join('\n')
+
+function sessionRemoveKeyboard(sessions: ChatSession[], page: number): BotKeyboard {
+  const { current, pages, slice } = paginate(sessions, page)
+  const rows: BotKeyboard = slice
+    .map((s) => {
+      const data = safeCallback(`s:rmq:${s.tournamentId}`)
+      return data ? [{ text: `🗑️ ${clipLabel(s.name, 32)}`, callback: data }] : []
+    })
+    .filter((row) => row.length > 0)
+  const nav: BotButton[] = []
+  if (current > 0) nav.push({ text: '« Sebelumnya', callback: `s:rm:${current - 1}` })
+  if (current < pages - 1) nav.push({ text: 'Berikutnya »', callback: `s:rm:${current + 1}` })
+  if (nav.length > 0) rows.push(nav)
+  if (sessions.length > 1) rows.push([{ text: '🗑️ Lepas SEMUA seri', callback: 's:rma' }])
+  rows.push([{ text: '« Kembali', callback: 's:pick:0' }])
+  return rows
+}
+
+/** Halaman "Lepas seri": pilih seri yang mau dilepas dari chat ini */
+async function sessionRemoveReply(ctx: BotContext, page: number, toast?: string): Promise<BotReply> {
+  const sessions = await listChatSessions(ctx.provider, ctx.chatId)
+  if (sessions.length === 0) return await sessionPickerReply(ctx, 0, toast)
+  return {
+    text: [
+      '🗑️ *Lepas seri dari chat ini* — pilih seri yang mau dilepas.',
+      'Draf dan screenshot yang menunggu di seri itu ikut dibatalkan. Seri bisa ditambahkan lagi kapan saja dengan kode pairing baru.',
+    ].join('\n'),
+    keyboard: sessionRemoveKeyboard(sessions, page),
+    toast,
+  }
+}
+
+/** Batalkan semua draf AKTIF milik satu seri di chat ini (dipakai saat seri dilepas) */
+async function cancelDraftsOfSeries(ctx: BotContext, tournamentId: string): Promise<void> {
+  await sessionDb
+    .update(botDrafts)
+    .set({ status: 'BATAL', updatedAt: new Date() })
+    .where(
+      and(
+        eq(botDrafts.provider, ctx.provider),
+        eq(botDrafts.chatId, ctx.chatId),
+        eq(botDrafts.tournamentId, tournamentId),
+        eq(botDrafts.status, 'AKTIF')
+      )
+    )
+}
+
+/** Balasan setelah satu seri berhasil dilepas (seri aktif mungkin berganti) */
+async function seriesRemovedReply(ctx: BotContext, name: string, wasActive: boolean): Promise<BotReply> {
+  if (wasActive) await clearPending(ctx.provider, ctx.chatId)
+  const rest = await listChatSessions(ctx.provider, ctx.chatId)
+  const next = rest.find((s) => s.active) ?? null
+  return {
+    text: [
+      `🗑️ Seri *${name}* dilepas dari chat ini.`,
+      next ? `Seri aktif sekarang: *${next.name}*.` : 'Chat ini tidak lagi punya seri aktif.',
+    ].join('\n'),
+    keyboard:
+      rest.length > 0
+        ? [[{ text: '🗂️ Kelola seri', callback: 's:pick:0' }]]
+        : menuKeyboard(null, 0, ctx.isAdmin),
+    toast: 'Seri dilepas',
+  }
+}
+
+/**
+ * Perintah /SESI: tanpa nomor = tampilkan daftar seri (Telegram: tombol;
+ * provider tanpa tombol: daftar bernomor). Dengan nomor (/SESI 2) = pakai
+ * seri ke-n itu sebagai seri aktif — khusus admin, terutama untuk WhatsApp.
+ */
+async function sessionsCommandReply(ctx: BotContext, args: string): Promise<BotReply> {
+  const sessions = await listChatSessions(ctx.provider, ctx.chatId)
+  if (sessions.length === 0) return await notConnectedReply(ctx)
+  const showList = async (): Promise<BotReply> => {
+    if (ctx.provider !== 'telegram') {
+      return { text: sessionListText(sessions, sessions.find((s) => s.active) ?? null) }
+    }
+    return await sessionPickerReply(ctx, 0)
+  }
+
+  const nth = parseMatchNumber(args)
+  if (nth === null) return await showList()
+  if (!ctx.isAdmin) return { text: ADMIN_ONLY_TEXT }
+  const target = sessions[nth - 1]
+  if (!target) {
+    return {
+      text: `❌ Nomor seri tidak ada. Chat ini punya ${sessions.length} seri terhubung (pilih 1-${sessions.length}).`,
+    }
+  }
+  const changed = (sessions.find((s) => s.active) ?? null)?.tournamentId !== target.tournamentId
+  const picked = await activateNthSession(ctx.provider, ctx.chatId, nth)
+  if (!picked) return await showList()
+  if (changed) await clearPending(ctx.provider, ctx.chatId)
+  const list = await showList()
+  list.text =
+    `✅ Seri aktif sekarang: *${picked.name}*.` +
+    (changed ? ' Screenshot yang masih menunggu dibuang agar tidak tercampur antar-seri.' : '') +
+    `\n\n${list.text}`
+  return list
+}
+
+/** /UNBIND <nomor> — lepas seri ke-n sesuai urutan daftar (untuk provider tanpa tombol) */
+async function removeNthSessionReply(ctx: BotContext, nth: number): Promise<BotReply> {
+  const sessions = await listChatSessions(ctx.provider, ctx.chatId)
+  const target = sessions[nth - 1]
+  if (!target) {
+    return {
+      text:
+        sessions.length === 0
+          ? 'Chat ini tidak punya seri yang terhubung.'
+          : `❌ Nomor seri tidak ada. Chat ini punya ${sessions.length} seri terhubung (pilih 1-${sessions.length}).`,
+    }
+  }
+  const res = await removeChatSession(ctx.provider, ctx.chatId, target.tournamentId)
+  if (!res.removed) return await sessionRemoveReply(ctx, 0)
+  await cancelDraftsOfSeries(ctx, target.tournamentId)
+  return await seriesRemovedReply(ctx, target.name, res.wasActive)
+}
+
 function shareRow(baseUrl: string, tournamentId: string): BotButton[] {
   return [{ text: '📤 Bagikan ke WhatsApp', url: buildShareRedirectUrl(baseUrl, tournamentId) }]
 }
@@ -261,26 +582,91 @@ function shareRow(baseUrl: string, tournamentId: string): BotButton[] {
 // BIND / UNBIND
 // ============================================================
 
-async function bindChat(provider: BotProvider, chatId: string, args: string): Promise<string> {
-  const code = args.trim().toUpperCase()
-  if (!code) return 'Kirim: `/BIND <KODE>` — kode pairing dibuat admin di panel Admin web.'
-  const [pairing] = await sessionDb.select().from(botPairings).where(eq(botPairings.code, code))
-  if (!pairing || pairing.usedAt || pairing.expiresAt.getTime() < Date.now()) {
-    return '❌ Kode tidak valid atau sudah kedaluwarsa. Minta kode baru dari admin.'
-  }
-  await sessionDb
-    .insert(botBindings)
-    .values({ id: newId(), provider, chatId, tournamentId: pairing.tournamentId })
-    .onConflictDoUpdate({
-      target: [botBindings.provider, botBindings.chatId],
-      set: { tournamentId: pairing.tournamentId },
-    })
-  await sessionDb.update(botPairings).set({ usedAt: new Date() }).where(eq(botPairings.id, pairing.id))
-  await clearPending(provider, chatId)
-  const name = await getTournamentName(pairing.tournamentId)
-  return `✅ Chat terhubung ke seri *${name}*.\nAdmin kirim screenshot papan skor (1-2 gambar) → bot baca AI → tekan *✅ Simpan* untuk memasukkan ke klasemen.`
+/**
+ * Kode pairing: huruf besar, tanpa spasi/tanda baca ("483 920" dibaca "483920").
+ * Balasan ke prompt kode boleh ikut membawa kata perintahnya ("/BIND 483920").
+ */
+function normalizePairingCode(args: string): string {
+  return args
+    .trim()
+    .replace(/^\/?(?:bind|pair)\b/i, '')
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '')
 }
 
+/**
+ * /BIND <KODE> — tambahkan satu seri ke chat ini dan menjadikannya seri
+ * aktif. Seri lain yang sudah terhubung tetap ada (bisa dipilih lagi).
+ */
+async function bindReply(ctx: BotContext, args: string): Promise<BotReply> {
+  const code = normalizePairingCode(args)
+  if (!code) {
+    return {
+      text: 'Kirim: `/BIND <KODE>` — kode pairing dibuat admin di website (menu Admin → kartu Bot → Buat Kode Pairing).',
+    }
+  }
+  // Klaim kode secara atomik: bila dua orang memakai kode yang sama bersamaan,
+  // hanya yang pertama yang berhasil.
+  const [pairing] = await sessionDb
+    .update(botPairings)
+    .set({ usedAt: new Date() })
+    .where(and(eq(botPairings.code, code), isNull(botPairings.usedAt), gt(botPairings.expiresAt, new Date())))
+    .returning()
+  if (!pairing) {
+    return { text: '❌ Kode tidak valid atau sudah kedaluwarsa. Minta kode baru dari admin.' }
+  }
+
+  let bound: { alreadyBound: boolean; boundCount: number }
+  try {
+    bound = await addChatSession(ctx.provider, ctx.chatId, pairing.tournamentId, ctx.senderId ?? null)
+  } catch (error) {
+    // Kode sudah terklaim tapi seri gagal disimpan → kembalikan kode supaya bisa dipakai lagi
+    await sessionDb.update(botPairings).set({ usedAt: null }).where(eq(botPairings.id, pairing.id))
+    throw error
+  }
+  // Screenshot yang masih menunggu milik seri sebelumnya — dibuang agar tidak tercampur
+  await clearPending(ctx.provider, ctx.chatId)
+  const name = await getTournamentName(pairing.tournamentId)
+  const others = bound.boundCount - 1
+  return {
+    text: [
+      bound.alreadyBound
+        ? `✅ Chat sudah terhubung ke seri *${name}* — sekarang menjadi seri aktif.`
+        : `✅ Chat terhubung ke seri *${name}* dan menjadi seri aktif.`,
+      others > 0
+        ? `Total ${bound.boundCount} seri terhubung di chat ini. Ganti seri lewat tombol 🗂️ di menu atau ketik /sesi.`
+        : 'Satu chat bisa terhubung ke banyak seri — tambah seri lain kapan saja lewat tombol 🗂️ di menu.',
+      '',
+      'Admin kirim screenshot papan skor (1-2 gambar) → bot baca AI → tekan *✅ Simpan* untuk memasukkan ke klasemen.',
+    ].join('\n'),
+    keyboard: [[{ text: '🗂️ Kelola seri', callback: 's:pick:0' }]],
+  }
+}
+
+/** Lepas semua seri dari chat ini (perintah /UNBIND SEMUA dan tombol "Lepas SEMUA seri") */
+async function removeAllSessionsReply(ctx: BotContext): Promise<BotReply> {
+  const removed = await removeAllChatSessions(ctx.provider, ctx.chatId)
+  if (removed === 0) return await notConnectedReply(ctx, 'Tidak ada seri yang terhubung')
+  await clearPending(ctx.provider, ctx.chatId)
+  await sessionDb
+    .update(botDrafts)
+    .set({ status: 'BATAL', updatedAt: new Date() })
+    .where(
+      and(
+        eq(botDrafts.provider, ctx.provider),
+        eq(botDrafts.chatId, ctx.chatId),
+        eq(botDrafts.status, 'AKTIF')
+      )
+    )
+  return {
+    text: [
+      `🗑️ ${removed} seri dilepas dari chat ini.`,
+      'Seri bisa ditambahkan lagi kapan saja: buat kode pairing baru di website lalu ketik `/BIND <KODE>`.',
+    ].join('\n'),
+    keyboard: menuKeyboard(null, 0, ctx.isAdmin),
+    toast: `${removed} seri dilepas`,
+  }
+}
 // ============================================================
 // Pending screenshot (buffer gambar ke-2)
 // ============================================================
@@ -640,12 +1026,19 @@ async function createDraft(
   }
 }
 
-/** Ambil draf AKTIF terakhir di chat ini */
-async function activeDraft(provider: BotProvider, chatId: string) {
+/** Ambil draf AKTIF terakhir di chat ini (opsional: hanya milik satu seri) */
+async function activeDraft(provider: BotProvider, chatId: string, tournamentId?: string) {
   const [draft] = await sessionDb
     .select()
     .from(botDrafts)
-    .where(and(eq(botDrafts.provider, provider), eq(botDrafts.chatId, chatId), eq(botDrafts.status, 'AKTIF')))
+    .where(
+      and(
+        eq(botDrafts.provider, provider),
+        eq(botDrafts.chatId, chatId),
+        eq(botDrafts.status, 'AKTIF'),
+        ...(tournamentId ? [eq(botDrafts.tournamentId, tournamentId)] : [])
+      )
+    )
     .orderBy(asc(botDrafts.createdAt))
   return draft ?? null
 }
@@ -788,6 +1181,153 @@ async function confirmDeleteKeyboard(tournamentId: string, num: number): Promise
 }
 
 /**
+ * Pusat tombol pemilih seri (callback "s:…"). Tombol yang mengubah daftar
+ * seri (tambah / lepas / ganti seri aktif) dicek admin LAGI di sini,
+ * bukan hanya saat tombolnya ditampilkan.
+ */
+async function handleSessionCallback(ctx: BotContext, parts: string[]): Promise<BotReply> {
+  const action = parts[1] ?? ''
+  const adminOnly = (what: string): BotReply => ({
+    text: '',
+    toast: `Khusus admin — ${what}.`,
+    showAlert: true,
+    skipEdit: true,
+  })
+
+  switch (action) {
+    case 'pick':
+      return await sessionPickerReply(ctx, Number(parts[2]) || 0)
+
+    case 'set': {
+      if (!ctx.isAdmin) return adminOnly('mengganti seri aktif')
+      const tournamentId = parts[2] ?? ''
+      const page = Number(parts[3]) || 0
+      const before = await getActiveSession(ctx.provider, ctx.chatId)
+      const changed = before?.tournamentId !== tournamentId
+      if (!(await setActiveSession(ctx.provider, ctx.chatId, tournamentId))) {
+        return { text: '', toast: 'Seri ini sudah tidak terhubung ke chat ini.', showAlert: true, skipEdit: true }
+      }
+      const name = await getTournamentName(tournamentId)
+      const reply = await sessionPickerReply(ctx, page, `Seri aktif: ${name}`)
+      if (changed) {
+        // Screenshot yang menunggu milik seri sebelumnya — jangan sampai
+        // ikut terbaca sebagai hasil match di seri yang baru dipilih.
+        await clearPending(ctx.provider, ctx.chatId)
+        reply.text +=
+          '\n\nℹ️ Seri aktif sudah diganti. Screenshot yang masih menunggu dibuang agar tidak tercampur antar-seri — kirim ulang bila perlu.'
+      }
+      return reply
+    }
+
+    case 'add':
+      if (!ctx.isAdmin) return adminOnly('menambah seri')
+      return {
+        text: ADD_SESSION_TEXT,
+        keyboard: [
+          [{ text: '✏️ Kirim kode pairing', callback: 's:code' }],
+          [{ text: '« Kembali', callback: 's:pick:0' }],
+        ],
+      }
+
+    case 'code':
+      if (!ctx.isAdmin) return adminOnly('menambah seri')
+      if (ctx.provider !== 'telegram') return { text: 'Ketik: `/BIND <KODE>`' }
+      // Route Telegram mengirim ini sebagai pesan baru bercallback ForceReply
+      return {
+        text: BIND_PROMPT,
+        forceReplyPlaceholder: 'KODE PAIRING',
+        toast: 'Ketik kode pairingnya',
+        skipEdit: true,
+      }
+
+    case 'rm':
+      if (!ctx.isAdmin) return adminOnly('melepas seri')
+      return await sessionRemoveReply(ctx, Number(parts[2]) || 0)
+
+    case 'rmq': {
+      if (!ctx.isAdmin) return adminOnly('melepas seri')
+      const tournamentId = parts[2] ?? ''
+      const sessions = await listChatSessions(ctx.provider, ctx.chatId)
+      const target = sessions.find((s) => s.tournamentId === tournamentId)
+      if (!target) {
+        return { text: '', toast: 'Seri ini sudah tidak terhubung ke chat ini.', showAlert: true, skipEdit: true }
+      }
+      const current = sessions.find((s) => s.active)
+      return {
+        text: [
+          `⚠️ Lepas seri *${target.name}* dari chat ini?`,
+          target.active
+            ? 'Seri lain yang paling baru ditambahkan akan menjadi seri aktif.'
+            : `Seri aktif tidak berubah (${current?.name ?? '-'}).`,
+          'Draf dan screenshot yang menunggu di seri ini ikut dibatalkan. Seri bisa ditambahkan lagi kapan saja dengan kode pairing baru.',
+        ].join('\n'),
+        keyboard: [
+          [{ text: '🗑️ Ya, lepas', callback: `s:rmk:${tournamentId}` }],
+          [{ text: 'Batal', callback: 's:rm:0' }],
+        ],
+      }
+    }
+
+    case 'rmk': {
+      if (!ctx.isAdmin) return adminOnly('melepas seri')
+      const tournamentId = parts[2] ?? ''
+      const name = await getTournamentName(tournamentId)
+      const res = await removeChatSession(ctx.provider, ctx.chatId, tournamentId)
+      if (!res.removed) {
+        return { text: '', toast: 'Seri ini sudah tidak terhubung ke chat ini.', showAlert: true, skipEdit: true }
+      }
+      await cancelDraftsOfSeries(ctx, tournamentId)
+      return await seriesRemovedReply(ctx, name, res.wasActive)
+    }
+
+    case 'rma': {
+      if (!ctx.isAdmin) return adminOnly('melepas seri')
+      const sessions = await listChatSessions(ctx.provider, ctx.chatId)
+      return {
+        text: [
+          `⚠️ Lepas SEMUA seri (${sessions.length}) dari chat ini?`,
+          'Semua draf dan screenshot yang menunggu di chat ini ikut dibatalkan. Seri bisa ditambahkan lagi kapan saja dengan kode pairing baru.',
+        ].join('\n'),
+        keyboard: [
+          [{ text: '🗑️ Ya, lepas semua', callback: 's:rmax' }],
+          [{ text: 'Batal', callback: 's:pick:0' }],
+        ],
+      }
+    }
+
+    case 'rmax':
+      if (!ctx.isAdmin) return adminOnly('melepas seri')
+      return await removeAllSessionsReply(ctx)
+
+    default:
+      return { text: '', toast: 'Tombol tidak dikenal.', showAlert: true, skipEdit: true }
+  }
+}
+
+/** Teks /STATUS: seri aktif + semua seri yang terhubung di chat ini */
+async function statusReply(ctx: BotContext): Promise<BotReply> {
+  const sessions = await listChatSessions(ctx.provider, ctx.chatId)
+  const active = sessions.find((s) => s.active) ?? null
+  if (!active) return await notConnectedReply(ctx)
+  const lines = [`ℹ️ Seri aktif: *${active.name}* (${active.matchCount} match tersimpan).`]
+  if (sessions.length > 1) {
+    lines.push(`Total ${sessions.length} seri terhubung di chat ini: ${sessions.map((s) => s.name).join(', ')}.`)
+  }
+  lines.push(
+    'Admin kirim screenshot papan skor (1-2 gambar) → bot baca AI → tekan *✅ Simpan* untuk memasukkan ke klasemen.'
+  )
+  return {
+    text: lines.join('\n'),
+    keyboard: [
+      [
+        { text: '🗂️ Kelola seri', callback: 's:pick:0' },
+        { text: '« Menu', callback: 'm:menu' },
+      ],
+    ],
+  }
+}
+
+/**
  * Pusat tombol (callback_query). Selalu mengembalikan hasil yang
  * dijawab dengan answerCallbackQuery oleh route.
  * Aturan:
@@ -802,32 +1342,24 @@ export async function handleBotCallback(ctx: BotContext, data: string, messageId
 
   if (scope === 'm') {
     const action = parts[1] ?? ''
-    const binding = await getBinding(ctx.provider, ctx.chatId)
-
     if (action === 'menu') {
-      return { text: MENU_TEXT, keyboard: menuKeyboard(), toast: 'Menu utama' }
+      return await menuReply(ctx, 'Menu utama')
     }
-    if (!binding) {
-      return { text: '❌ Chat ini belum terhubung ke seri mana pun.\n\n' + HELP_TEXT, keyboard: menuKeyboard(), toast: 'Belum terhubung ke seri' }
-    }
+    const active = await getActiveSession(ctx.provider, ctx.chatId)
+    if (!active) return await notConnectedReply(ctx, 'Belum terhubung ke seri')
 
     switch (action) {
       case 'klasemen':
         return {
-          text: await standingsText(binding.tournamentId),
-          keyboard: [shareRow(ctx.baseUrl, binding.tournamentId), [{ text: '« Menu', callback: 'm:menu' }]],
+          text: await standingsText(active.tournamentId),
+          keyboard: [shareRow(ctx.baseUrl, active.tournamentId), [{ text: '« Menu', callback: 'm:menu' }]],
         }
       case 'match':
-        return { text: await matchListText(binding.tournamentId), keyboard: [[{ text: '« Menu', callback: 'm:menu' }]] }
+        return { text: await matchListText(active.tournamentId), keyboard: [[{ text: '« Menu', callback: 'm:menu' }]] }
       case 'tim':
-        return { text: await rosterText(binding.tournamentId), keyboard: [[{ text: '« Menu', callback: 'm:menu' }]] }
-      case 'status': {
-        const name = await getTournamentName(binding.tournamentId)
-        return {
-          text: `ℹ️ Chat terhubung ke seri *${name}*.\nAdmin kirim screenshot papan skor (1-2 gambar) → bot baca AI → tekan *✅ Simpan*.`,
-          keyboard: [[{ text: '« Menu', callback: 'm:menu' }]],
-        }
-      }
+        return { text: await rosterText(active.tournamentId), keyboard: [[{ text: '« Menu', callback: 'm:menu' }]] }
+      case 'status':
+        return await statusReply(ctx)
       case 'bantuan':
         return { text: HELP_TEXT, keyboard: [[{ text: '« Menu', callback: 'm:menu' }]] }
       case 'hapus': {
@@ -835,7 +1367,7 @@ export async function handleBotCallback(ctx: BotContext, data: string, messageId
         const rows = await sessionDb
           .select({ matchNumber: matches.matchNumber })
           .from(matches)
-          .where(and(eq(matches.tournamentId, binding.tournamentId), isNull(matches.deletedAt)))
+          .where(and(eq(matches.tournamentId, active.tournamentId), isNull(matches.deletedAt)))
           .orderBy(asc(matches.matchNumber))
         if (rows.length === 0) {
           return { text: '📄 Tidak ada match yang bisa dihapus — seri ini masih kosong.', keyboard: [[{ text: '« Menu', callback: 'm:menu' }]] }
@@ -848,13 +1380,13 @@ export async function handleBotCallback(ctx: BotContext, data: string, messageId
         if (!ctx.isAdmin) return { text: '', toast: 'Khusus admin.', showAlert: true, skipEdit: true }
         const num = Number(parts[2])
         if (!Number.isInteger(num) || num < 1 || num > 50) return { text: '', toast: 'Nomor tidak valid.', showAlert: true, skipEdit: true }
-        return await confirmDeleteKeyboard(binding.tournamentId, num)
+        return await confirmDeleteKeyboard(active.tournamentId, num)
       }
       case 'delok': {
         if (!ctx.isAdmin) return { text: '', toast: 'Khusus admin.', showAlert: true, skipEdit: true }
         const num = Number(parts[2])
         try {
-          await softDeleteMatch(binding.tournamentId, num, `bot:${ctx.provider}`)
+          await softDeleteMatch(active.tournamentId, num, `bot:${ctx.provider}`)
           return {
             text: `🗑️ Match ${num} dihapus dari seri. Data masih bisa dipulihkan admin lewat website (menu Admin → Match Terhapus).`,
             toast: `Match ${num} terhapus`,
@@ -868,6 +1400,10 @@ export async function handleBotCallback(ctx: BotContext, data: string, messageId
       default:
         return { text: '', toast: 'Tombol tidak dikenal.', showAlert: true, skipEdit: true }
     }
+  }
+
+  if (scope === 's') {
+    return await handleSessionCallback(ctx, parts)
   }
 
   if (scope === 'd') {
@@ -964,20 +1500,18 @@ export async function setDraftMessageId(draftId: string, messageId: number): Pro
 
 export async function handleBotText(ctx: BotContext, text: string): Promise<BotReply> {
   const cmd = parseCommand(text)
-  if (!cmd) return { text: HELP_TEXT, keyboard: menuKeyboard() }
+  if (!cmd) return await menuReply(ctx)
   const { name, args } = cmd
 
-  const isAdmin = ctx.isAdmin
-
-  // Menu & ID: bebas akses, bahkan sebelum bind
-  if (name === 'START') {
-    return { text: HELP_TEXT, keyboard: menuKeyboard() }
+  // Menu, daftar seri & ID: bebas akses, bahkan sebelum ada seri yang terhubung
+  if (name === 'START' || name === 'BANTUAN' || name === 'HELP') {
+    return { text: HELP_TEXT, keyboard: await mainMenuKeyboard(ctx) }
   }
   if (name === 'MENU') {
-    return { text: MENU_TEXT, keyboard: menuKeyboard() }
+    return await menuReply(ctx)
   }
-  if (name === 'BANTUAN' || name === 'HELP') {
-    return { text: HELP_TEXT, keyboard: menuKeyboard() }
+  if (name === 'SESI' || name === 'SERI' || name === 'SESSION' || name === 'SESSIONS') {
+    return await sessionsCommandReply(ctx, args)
   }
   if (name === 'ID') {
     const chatType = ctx.isPrivate ? 'chat pribadi' : 'grup'
@@ -996,56 +1530,55 @@ export async function handleBotText(ctx: BotContext, text: string): Promise<BotR
 
   // Perintah admin yang mengubah data
   const adminCommand = ['BIND', 'PAIR', 'UNBIND', 'HAPUS', 'DELETE', 'SIMPAN', 'SAVE', 'BATAL', 'ADDDAFTARTEAM', 'ADDTEAM', 'TAMBAHDAFTARTEAM'].includes(name)
-  if (adminCommand && !isAdmin) {
+  if (adminCommand && !ctx.isAdmin) {
     return { text: ADMIN_ONLY_TEXT }
   }
 
-  if (name === 'BIND' || name === 'PAIR') return { text: await bindChat(ctx.provider, ctx.chatId, args) }
+  if (name === 'BIND' || name === 'PAIR') return await bindReply(ctx, args)
 
-  const binding = await getBinding(ctx.provider, ctx.chatId)
-  if (!binding) {
-    return { text: '❌ Chat ini belum terhubung ke seri mana pun.\n\n' + HELP_TEXT, keyboard: menuKeyboard() }
+  const active = await getActiveSession(ctx.provider, ctx.chatId)
+  if (!active) {
+    return await notConnectedReply(ctx)
   }
 
   switch (name) {
-    case 'STATUS': {
-      const nm = await getTournamentName(binding.tournamentId)
-      return { text: `ℹ️ Chat terhubung ke seri *${nm}*.\nAdmin kirim screenshot papan skor (1-2 gambar) → bot baca AI → tekan *✅ Simpan*.`, keyboard: menuKeyboard() }
-    }
+    case 'STATUS':
+      return await statusReply(ctx)
     case 'ADDDAFTARTEAM':
     case 'ADDTEAM':
     case 'TAMBAHDAFTARTEAM':
-      return { text: await handleAddRosterText(binding.tournamentId, args) }
+      return { text: await handleAddRosterText(active.tournamentId, args) }
     case 'DAFTARTEAMRESMI':
     case 'DAFTARTIM':
     case 'TEAMRESMI':
     case 'ROSTER':
-      return { text: await rosterText(binding.tournamentId) }
+      return { text: await rosterText(active.tournamentId) }
     case 'KLASAMEN':
     case 'KLASEMEN':
     case 'SKOR':
     case 'STANDINGS':
     case 'PUNTING':
       return {
-        text: await standingsText(binding.tournamentId),
-        keyboard: [shareRow(ctx.baseUrl, binding.tournamentId)],
+        text: await standingsText(active.tournamentId),
+        keyboard: [shareRow(ctx.baseUrl, active.tournamentId)],
       }
     case 'MATCH':
     case 'MATCHES':
     case 'RIWAYAT':
-      return { text: await matchListText(binding.tournamentId) }
+      return { text: await matchListText(active.tournamentId) }
     case 'UNBIND': {
-      await sessionDb.delete(botBindings).where(and(eq(botBindings.provider, ctx.provider), eq(botBindings.chatId, ctx.chatId)))
-      await clearPending(ctx.provider, ctx.chatId)
-      await sessionDb
-        .update(botDrafts)
-        .set({ status: 'BATAL', updatedAt: new Date() })
-        .where(and(eq(botDrafts.provider, ctx.provider), eq(botDrafts.chatId, ctx.chatId), eq(botDrafts.status, 'AKTIF')))
-      return { text: '✅ Chat diputus dari seri. Gunakan `/BIND <KODE>` untuk menghubungkan lagi.' }
+      const nth = parseMatchNumber(args)
+      if (/^(SEMUA|ALL)\b/i.test(args.trim()) || (nth === null && ctx.provider !== 'telegram')) {
+        // WhatsApp (tanpa tombol) tanpa nomor = putus semua, seperti perilaku lama
+        return await removeAllSessionsReply(ctx)
+      }
+      if (nth !== null) return await removeNthSessionReply(ctx, nth)
+      return await sessionRemoveReply(ctx, 0)
     }
     case 'BATAL': {
       await clearPending(ctx.provider, ctx.chatId)
-      const draft = await activeDraft(ctx.provider, ctx.chatId)
+      // Hanya draf milik seri aktif — draf seri lain tetap menunggu di tombolnya
+      const draft = await activeDraft(ctx.provider, ctx.chatId, active.tournamentId)
       if (draft) {
         await claimDraft(draft.id, 'BATAL')
         return { text: '🗑️ Draf dibuang dan screenshot yang menunggu dibersihkan. Tidak ada data masuk klasemen.' }
@@ -1054,7 +1587,7 @@ export async function handleBotText(ctx: BotContext, text: string): Promise<BotR
     }
     case 'SIMPAN':
     case 'SAVE': {
-      const draft = await activeDraft(ctx.provider, ctx.chatId)
+      const draft = await activeDraft(ctx.provider, ctx.chatId, active.tournamentId)
       if (!draft) {
         return { text: 'Tidak ada draf yang menunggu. Admin kirim screenshot hasil match dulu, lalu tekan tombol ✅ Simpan.' }
       }
@@ -1084,7 +1617,7 @@ export async function handleBotText(ctx: BotContext, text: string): Promise<BotR
           keyboard: [[{ text: '🗑️ Pilih lewat menu', callback: 'm:hapus' }]],
         }
       try {
-        await softDeleteMatch(binding.tournamentId, num, `bot:${ctx.provider}`)
+        await softDeleteMatch(active.tournamentId, num, `bot:${ctx.provider}`)
         return {
           text: `🗑️ Match ${num} dihapus dari seri. Data masih bisa dipulihkan admin lewat website (menu Admin → Match Terhapus).`,
         }
@@ -1095,7 +1628,7 @@ export async function handleBotText(ctx: BotContext, text: string): Promise<BotR
       }
     }
     default:
-      return { text: HELP_TEXT, keyboard: menuKeyboard() }
+      return { text: HELP_TEXT, keyboard: await mainMenuKeyboard(ctx) }
   }
 }
 
@@ -1108,15 +1641,15 @@ export async function handleBotPhoto(
   imageDataUrl: string,
   caption?: string
 ): Promise<BotReply> {
-  const binding = await getBinding(ctx.provider, ctx.chatId)
-  if (!binding) {
-    return { text: '❌ Chat ini belum terhubung ke seri mana pun.\n\n' + HELP_TEXT, keyboard: menuKeyboard() }
+  const active = await getActiveSession(ctx.provider, ctx.chatId)
+  if (!active) {
+    return await notConnectedReply(ctx)
   }
   // Caption ADDDAFTARTEAM = gambar daftar tim, bukan papan skor (khusus admin)
   const cap = (caption ?? '').trim()
   if (/^\/?(ADDDAFTARTEAM|ADDTEAM|TAMBAHDAFTARTEAM)\b/i.test(cap)) {
     if (!ctx.isAdmin) return { text: ADMIN_ONLY_TEXT }
-    return { text: await handleAddRosterImage(binding.tournamentId, imageDataUrl) }
+    return { text: await handleAddRosterImage(active.tournamentId, imageDataUrl) }
   }
   // Screenshot hasil match = mengubah data → khusus admin
   if (!ctx.isAdmin) {
@@ -1137,7 +1670,7 @@ export async function handleBotPhoto(
   const images = pending?.images ?? [imageDataUrl]
 
   if (num !== null || images.length >= 2) {
-    return await createDraft(ctx, binding.tournamentId, images, num)
+    return await createDraft(ctx, active.tournamentId, images, num)
   }
   return {
     text: [
