@@ -142,7 +142,7 @@ export async function editTelegramMessage(
 export async function setTelegramKeyboard(
   chatId: string,
   messageId: number,
-  keyboard?: TgKeyboard | null
+  keyboard: TgKeyboard | null
 ): Promise<void> {
   const res = await tgApi('editMessageReplyMarkup', {
     chat_id: chatId,
