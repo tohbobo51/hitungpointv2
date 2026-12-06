@@ -57,6 +57,7 @@ import {
   type RosterTeam,
 } from '@/lib/roster'
 import type { TournamentInfo } from '@/app/page'
+import { SlotAdmin } from '@/components/tournament/slot-admin'
 
 interface DraftRow {
   rank: string
@@ -1553,8 +1554,10 @@ export function AdminPanel({
             </CardTitle>
             <CardDescription className="text-zinc-400">
               Hubungkan chat panitia ke seri ini: buat kode, kirim{' '}
-              <span className="font-mono text-amber-200">BIND KODE</span> ke bot, lalu screenshot
-              yang dikirim langsung dibaca AI dan tersimpan otomatis ke klasemen.
+              <span className="font-mono text-amber-200">BIND KODE</span> ke bot (atau di bot: tombol 🗂️
+              lalu ✏️ Kirim kode pairing). Satu chat boleh terhubung ke banyak seri — ganti seri aktif
+              lewat tombol 🗂️ di menu bot. Screenshot dibaca AI menjadi draf; baru masuk klasemen
+              setelah admin menekan ✅ Simpan.
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-3">
@@ -1650,6 +1653,13 @@ export function AdminPanel({
             </p>
           </CardContent>
         </Card>
+
+        {/* Daftar slot online (Telegram): jadwal, QRIS, pendaftar, Terima/Tolak */}
+        <SlotAdmin
+          tournaments={tournaments}
+          selectedTournamentId={tournamentId}
+          onDataChanged={onDataChanged}
+        />
 
         {/* Match terhapus (soft delete) */}
         <Card className="glass rounded-2xl border-white/10">
