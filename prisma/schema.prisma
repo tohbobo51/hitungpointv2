@@ -172,7 +172,8 @@ model ScreenshotHash {
   @@index([tournamentId, createdAt])
 }
 
-// Chat panitia yang terikat ke satu seri lewat kode pairing bot
+// TABEL LAMA (satu seri per chat). Tidak diubah/dihapus; isinya disalin
+// ke BotChatSession satu kali saat chat pertama kali dipakai lagi.
 model BotBinding {
   id           String   @id @default(cuid())
   provider     String // 'telegram' | 'whatsapp'
@@ -181,6 +182,26 @@ model BotBinding {
   createdAt    DateTime @default(now())
 
   @@unique([provider, chatId])
+  @@index([tournamentId])
+}
+
+// Seri yang terhubung ke satu chat bot. Satu chat boleh punya BANYAK seri;
+// tepat satu yang aktif (active = true). Baris tidak dihapus: melepas seri
+// mengisi removedAt. Aturan "maksimal satu seri aktif per chat" dipasang
+// sebagai indeks unik parsial di schema-bootstrap.ts & file migrasi SQL
+// (Prisma belum bisa menuliskan indeks parsial di skema).
+model BotChatSession {
+  id           String    @id @default(cuid())
+  provider     String // 'telegram' | 'whatsapp'
+  chatId       String
+  tournamentId String
+  active       Boolean   @default(false)
+  addedBy      String? // ID admin yang menambahkan seri ini
+  removedAt    DateTime? // terisi bila seri sudah dilepas dari chat
+  createdAt    DateTime  @default(now())
+
+  @@unique([provider, chatId, tournamentId])
+  @@index([provider, chatId])
   @@index([tournamentId])
 }
 

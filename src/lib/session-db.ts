@@ -1,6 +1,6 @@
 import { randomUUID } from 'crypto'
 import { drizzle } from 'drizzle-orm/node-postgres'
-import { pgTable, pgEnum, text, integer, serial, timestamp, jsonb } from 'drizzle-orm/pg-core'
+import { pgTable, pgEnum, text, integer, serial, timestamp, jsonb, boolean } from 'drizzle-orm/pg-core'
 import { Pool } from 'pg'
 import { eq } from 'drizzle-orm'
 
@@ -25,6 +25,23 @@ export const sessionResults = pgTable('HasilSesi', { id: text('id').primaryKey()
 export const audits = pgTable('SessionAudit', { id: text('id').primaryKey(), tournamentId: text('tournamentId').notNull(), action: text('action').notNull(), actor: text('actor').notNull() })
 export const screenshotHashes = pgTable('ScreenshotHash', { id: text('id').primaryKey(), tournamentId: text('tournamentId').notNull(), matchNumber: integer('matchNumber'), hash: text('hash').notNull(), createdAt: timestamp('createdAt').notNull().defaultNow() })
 export const botBindings = pgTable('BotBinding', { id: text('id').primaryKey(), provider: text('provider').notNull(), chatId: text('chatId').notNull(), tournamentId: text('tournamentId').notNull(), createdAt: timestamp('createdAt').notNull().defaultNow() })
+/**
+ * Seri yang terhubung ke satu chat bot. Satu chat boleh punya BANYAK seri;
+ * tepat satu yang aktif (dipakai klasemen/match/draf/hapus di chat itu).
+ * Baris tidak pernah dihapus: melepas seri = mengisi removedAt. Tabel
+ * BotBinding lama (satu seri per chat) tidak diubah — isinya disalin ke
+ * sini satu kali saat chat pertama kali dipakai (lihat bot-sessions.ts).
+ */
+export const botChatSessions = pgTable('BotChatSession', {
+  id: text('id').primaryKey(),
+  provider: text('provider').notNull(),
+  chatId: text('chatId').notNull(),
+  tournamentId: text('tournamentId').notNull(),
+  active: boolean('active').notNull().default(false),
+  addedBy: text('addedBy'),
+  removedAt: timestamp('removedAt'),
+  createdAt: timestamp('createdAt').notNull().defaultNow(),
+})
 export const botPairings = pgTable('BotPairing', { id: text('id').primaryKey(), code: text('code').notNull(), tournamentId: text('tournamentId').notNull(), expiresAt: timestamp('expiresAt').notNull(), usedAt: timestamp('usedAt'), createdAt: timestamp('createdAt').notNull().defaultNow() })
 export const botPending = pgTable('BotPending', { id: text('id').primaryKey(), provider: text('provider').notNull(), chatId: text('chatId').notNull(), images: jsonb('images').$type<string[]>().notNull(), updatedAt: timestamp('updatedAt').notNull().defaultNow() })
 
