@@ -1553,8 +1553,10 @@ export function AdminPanel({
             </CardTitle>
             <CardDescription className="text-zinc-400">
               Hubungkan chat panitia ke seri ini: buat kode, kirim{' '}
-              <span className="font-mono text-amber-200">BIND KODE</span> ke bot, lalu screenshot
-              yang dikirim langsung dibaca AI dan tersimpan otomatis ke klasemen.
+              <span className="font-mono text-amber-200">BIND KODE</span> ke bot (atau di bot: tombol 🗂️
+              lalu ✏️ Kirim kode pairing). Satu chat boleh terhubung ke banyak seri — ganti seri aktif
+              lewat tombol 🗂️ di menu bot. Screenshot dibaca AI menjadi draf; baru masuk klasemen
+              setelah admin menekan ✅ Simpan.
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-3">
