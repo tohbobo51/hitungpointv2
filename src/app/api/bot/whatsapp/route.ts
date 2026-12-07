@@ -1,5 +1,6 @@
 import { after, NextRequest, NextResponse } from 'next/server'
 import { botProviderConfigured, downloadWhatsAppMedia, handleBotPhoto, handleBotText, sendBotMessage, type BotContext, type BotReply } from '@/lib/bot'
+import { applyPesertaAccess, pesertaCommandBlocked, PESERTA_ADMIN_ONLY_TEXT } from '@/lib/bot-access'
 
 export const dynamic = 'force-dynamic'
 export const maxDuration = 120
@@ -80,14 +81,18 @@ export async function POST(request: NextRequest) {
     try {
       if (message.type === 'image' && message.image?.id) {
         const dataUrl = await downloadWhatsAppMedia(message.image.id)
-        const reply = await handleBotPhoto(ctx, dataUrl, message.image.caption)
+        const reply = applyPesertaAccess(ctx, await handleBotPhoto(ctx, dataUrl, message.image.caption))
         await send(reply)
       } else if (message.type === 'text' && message.text?.body) {
-        const reply = await handleBotText(ctx, message.text.body)
-        await send(reply)
+        const raw: BotReply = pesertaCommandBlocked(message.text.body)
+          ? { text: PESERTA_ADMIN_ONLY_TEXT }
+          : await handleBotText(ctx, message.text.body)
+        await send(applyPesertaAccess(ctx, raw))
       } else if (message.type === 'button' && message.button?.text) {
-        const reply = await handleBotText(ctx, message.button.text)
-        await send(reply)
+        const raw: BotReply = pesertaCommandBlocked(message.button.text)
+          ? { text: PESERTA_ADMIN_ONLY_TEXT }
+          : await handleBotText(ctx, message.button.text)
+        await send(applyPesertaAccess(ctx, raw))
       }
     } catch (error) {
       console.error('WhatsApp bot error:', error)
