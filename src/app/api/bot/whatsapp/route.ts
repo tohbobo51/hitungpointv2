@@ -1,6 +1,6 @@
 import { after, NextRequest, NextResponse } from 'next/server'
 import { botProviderConfigured, downloadWhatsAppMedia, handleBotPhoto, handleBotText, sendBotMessage, type BotContext, type BotReply } from '@/lib/bot'
-import { applyPesertaAccess, pesertaCommandBlocked, PESERTA_ADMIN_ONLY_TEXT } from '@/lib/bot-access'
+import { applyPesertaAccess, pesertaAdminOnlyText, shouldBlockForPeserta } from '@/lib/bot-access'
 
 export const dynamic = 'force-dynamic'
 export const maxDuration = 120
@@ -84,13 +84,13 @@ export async function POST(request: NextRequest) {
         const reply = applyPesertaAccess(ctx, await handleBotPhoto(ctx, dataUrl, message.image.caption))
         await send(reply)
       } else if (message.type === 'text' && message.text?.body) {
-        const raw: BotReply = pesertaCommandBlocked(message.text.body)
-          ? { text: PESERTA_ADMIN_ONLY_TEXT }
+        const raw: BotReply = shouldBlockForPeserta(ctx, 'text', message.text.body)
+          ? { text: pesertaAdminOnlyText('whatsapp') }
           : await handleBotText(ctx, message.text.body)
         await send(applyPesertaAccess(ctx, raw))
       } else if (message.type === 'button' && message.button?.text) {
-        const raw: BotReply = pesertaCommandBlocked(message.button.text)
-          ? { text: PESERTA_ADMIN_ONLY_TEXT }
+        const raw: BotReply = shouldBlockForPeserta(ctx, 'text', message.button.text)
+          ? { text: pesertaAdminOnlyText('whatsapp') }
           : await handleBotText(ctx, message.button.text)
         await send(applyPesertaAccess(ctx, raw))
       }
