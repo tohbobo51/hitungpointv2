@@ -68,7 +68,7 @@ Task: Fitur baru — login admin (email+sandi), konfirmasi tiebreaker, multi-ser
 
 Work Log:
 - Schema Prisma: model Tournament baru (name unique); Match.tournamentId FK + @@unique([tournamentId, matchNumber]). Migrasi 3 langkah aman data: push (kolom opsional) → seed script (scripts/seed_tournament.ts: buat turnamen default dari Setting.tournamentName + pindahkan 2 match lama) → push (required + compound unique)
-- src/lib/auth.ts: kredensial tunggal tohbobo51@gmail.com/Admin123 (perbandingan sha256 timing-safe), token sesi HMAC-SHA256 base64url "email|exp", cookie httpOnly ff_admin_session 7 hari, getAdminSession() untuk route handler
+- src/lib/auth.ts: kredensial admin tunggal dibaca dari env (ADMIN_EMAIL/ADMIN_PASSWORD, perbandingan sha256 timing-safe), token sesi HMAC-SHA256 base64url "email|exp", cookie httpOnly ff_admin_session 7 hari, getAdminSession() untuk route handler. [Kredensial lama dihapus dari log ini untuk keamanan]
 - API baru: /api/auth (GET=me, POST=login dengan delay anti-bruteforce, DELETE=logout), /api/tournaments (GET list + _count matches; POST batch ≤50 nama, skip duplikat), /api/tournaments/[id] (PATCH rename, DELETE cascade)
 - Proteksi admin di: POST /api/matches, DELETE /api/matches/[matchNumber], POST /api/tournaments, PATCH/DELETE /api/tournaments/[id], POST /api/parse (AI). GET publik tetap terbuka. Diverifikasi curl: 401 tanpa sesi
 - matches & standings: scope ?tournamentId=; upsert pakai compound key tournamentId_matchNumber; nomor match kini per-turnamen (tiap seri mulai dari Match 1)
@@ -79,7 +79,7 @@ Work Log:
 - Verifikasi Agent Browser end-to-end: login salah → toast merah; login benar → panel + toast; buat seri "Jam 18.00" x3 → 4 chip muncul + auto-select; klik chip C2 → header & data berganti; match uji tiebreaker → podium benar; hapus match uji; logout → form kembali; mobile 375px OK; lint bersih
 
 Stage Summary:
-- Login admin: tohbobo51@gmail.com / Admin123 (cookie sesi 7 hari, semua mutasi terproteksi server-side)
+- Login admin: kredensial dari env ADMIN_EMAIL/ADMIN_PASSWORD (cookie sesi 7 hari, semua mutasi terproteksi server-side). [Kredensial lama dihapus dari log ini untuk keamanan]
 - Multi-seri: tiap seri punya klasemen/match/riwayat/poster sendiri; nomor match per-seri; publik pilih via chip
 - Tiebreaker resmi: TP → Total Kill → Placement terbaik (best rank lintas match)
 - AI parsing tetap z-ai-web-dev-sdk (GLM-4.5V vision) — gratis dalam environment ini
@@ -230,3 +230,54 @@ Work Log:
 - Tombol ditambahkan di banner "Rekap Klasemen Siap" halaman publik dan halaman scorer (di samping tombol download).
 - Lint: set-state-in-effect dihindari dengan pola resmi React reset-state-saat-props-berubah (draft direset setiap dialog dibuka).
 - Uji: tsc & eslint bersih, next build sukses.
+
+Task ID: 12
+Agent: Super Z (main agent)
+Task: Tahap 1 (bot Telegram) — hak akses admin, konfirmasi sebelum simpan (draf + tombol), menu utama, aturan tombol yang aman, tombol "Bagikan ke WhatsApp", webhook terkendali.
+
+Work Log:
+- KEAMANAN: semua perintah/tombol pengubah data (BIND, UNBIND, HAPUS, SIMPAN, BATAL, ADDDAFTARTEAM, kirim screenshot hasil match, tombol Simpan/Batal/Ganti nomor/Hapus) wajib ADMIN. Admin = ID di env TELEGRAM_ADMIN_IDS, admin grup terhubung (getChatMember di-cache 60 detik), atau admin anonim (sender_chat = chat / GroupAnonymousBot). Dicek ULANG saat tombol ditekan. Perintah /id menampilkan ID Telegram pengirim + ID chat.
+- PERINTAH: /klasemen & /klasamen diterima; /perintah@NamaBot dengan argumen (/bind@NamaBot KODE) dikenali (parseCommand di src/lib/bot.ts); edited_message diabaikan di route (tidak menjalankan ulang perintah).
+- FORMAT: Telegram memakai parse_mode HTML — teks di-escape (escapeHtml) dulu lalu *tebal*→<b> dan `kode`→<code> (src/lib/telegram.ts textToTelegramHtml); nama tim/pemain tak bisa jadi HTML. WhatsApp tetap teks polos tanpa tag HTML.
+- WEBHOOK: TELEGRAM_WEBHOOK_SECRET WAJIB (route 503/401 tanpa itu). Tombol "Pasang Webhook Telegram" di panel admin (khusus admin) → POST /api/bot/telegram/webhook → setWebhook dengan secret_token + allowed_updates ["message","callback_query"] + setMyCommands (menu perintah).
+- KONFIRMASI SEBELUM SIMPAN: screenshot tidak lagi langsung masuk klasemen. Hasil bacaan AI disimpan sebagai draf di tabel BARU "BotDraft" (tambah-saja; 12 kolom; indeks provider/chat/status + tournament/status) lalu bot menampilkan ringkasan + tombol [✅ Simpan] [❌ Batal] [🔢 Ganti nomor] [✏️ Edit di web]. Draf kedaluwarsa 15 menit (dicek saat dibaca/ditekan; status KEDALUWARSA). Ganti nomor: picker per halaman 12 nomor, nomor terisi ditandai ⚠️ + peringatan timpa yang harus dikonfirmasi. SIMPAN ketik: tolak nomor terisi (arahkan ke tombol), nomor bebas langsung simpan.
+- Edit di web: halaman /bot/draft/[id] (wajib login admin, ada form login kecil) + API GET/POST /api/bot/draft/[id] (klaim atomik AKTIF→TERSIMPAN; gagal simpan membuka draf lagi). Tombol web_app hanya untuk chat pribadi; di grup pakai tombol url.
+- ATURAN TOMBOL: callback_query selalu dijawab answerCallbackQuery (sekali per id); callback_data pendek (<64 byte, hanya ID draf/aksi); dobel tekan dicegah dengan klaim atomik UPDATE ... WHERE status='AKTIF' RETURNING; tombol dari pesan/chat lain ditolak (pencocokan messageId + chatId); setelah diproses pesan diedit dan tombolnya dihapus/diganti.
+- MENU UTAMA (/start /menu /bantuan): [🏆 Klasemen] [📄 Match] [📋 Daftar Tim] [ℹ️ Status] [🗑️ Hapus Match] [❓ Bantuan]; Hapus Match dua langkah dengan konfirmasi [Ya, hapus] [Batal]; perintah ketik tetap berfungsi.
+- SHARE: pembuat teks WhatsApp dipindah ke src/lib/share-text.ts (dipakai web whatsapp-share.tsx DAN bot). Tombol [📤 Bagikan ke WhatsApp] muncul di bawah klasemen dan setelah match disimpan → URL pendek /api/share?t=<id> yang redirect ke wa.me/?text=... (juara 1-3, total poin, link sesi ?sesi=<id>).
+- Uji: tsc & eslint bersih, next build sukses. Simulasi penuh (PGlite sebagai Postgres via wire + Telegram/Gemini mock): 85/85 PASS — alur 2 gambar→draf→Simpan, tolak bukan admin (teks & tombol & foto), tekan dua kali ditolak, klaim atomik (rebutan), draf kedaluwarsa, ganti nomor + peringatan timpa, hapus match dua langkah, /klasamen@NamaBot, /id, ADDDAFTARTEAM admin-only, callback ≤64 byte, edited_message & webhook secret (statik route).
+- Keamanan repo: kredensial admin lama dihapus dari worklog (Task 1 & 4) tanpa menyalin isinya; ADMIN_PASSWORD wajib diganti karena riwayat git masih menyimpannya.
+
+Task ID: 13
+Agent: Super Z (main agent)
+Task: Bind banyak sesi (seri) di satu chat bot + pemilih seri aktif lewat tombol.
+
+Work Log:
+- DATABASE (tambah-saja): tabel BARU "BotChatSession" (8 kolom: id, provider, chatId, tournamentId, active, addedBy, removedAt, createdAt) — satu baris = satu seri yang pernah terhubung ke satu chat; melepas seri hanya mengisi removedAt (baris tidak dihapus). Tepat satu seri aktif per chat dijaga dua lapis: kunci antrean per chat (pg_advisory_xact_lock) di setiap transaksi + indeks unik parsial BotChatSession_active_key (WHERE active = true). Tabel LAMA BotBinding tidak diubah/dihapus; isinya disalin satu kali ke tabel baru saat chat itu pertama dipakai setelah rilis (src/lib/bot-sessions.ts).
+- Skema ada di 4 tempat: prisma/schema.prisma, src/lib/session-db.ts, src/lib/schema-bootstrap.ts (CREATE ... IF NOT EXISTS, dijalankan saat server start), migrations/20251205_bind_banyak_sesi.sql (untuk dijalankan manual di Neon bila perlu + query pengecekan).
+- LOGIKA (src/lib/bot-sessions.ts): listChatSessions (seri terhubung, terbaru di atas; memperbaiki sendiri bila seri aktif tidak tepat satu, mis. seri aktif dihapus dari website), getActiveSession, addChatSession, setActiveSession, removeChatSession (melepas seri aktif → seri lain terbaru otomatis aktif), removeAllChatSessions, activateNthSession (untuk perintah ketik /SESI n).
+- SEMUA perintah/tombol bot kini memakai SERI AKTIF: klasemen, daftar match, daftar tim, screenshot→draf, Simpan/Batal, Hapus Match, ADDDAFTARTEAM. SIMPAN/BATAL ketik hanya menyentuh draf seri aktif (draf seri lain tetap bisa disimpan lewat tombolnya). Buffer screenshot yang menunggu dibuang setiap kali seri aktif berganti/ditambah/dilepas supaya tidak tercampur antar-seri.
+- PEMILIH SERI (tombol): baris pertama menu = tombol "🗂️ Seri aktif: <nama>" (callback s:pick) → daftar semua seri (ikon status 🟢 berlangsung / 🔵 akan datang / 🏁 selesai, tanda ✅ pada seri aktif, jumlah match), 8 seri per halaman. Admin juga mendapat [➕ Tambah seri] [🗑️ Lepas seri]. Tambah seri: tombol [✏️ Kirim kode pairing] mengirim pesan baru dengan ForceReply (placeholder "KODE PAIRING"); route mengenali balasan ke pesan itu sebagai perintah BIND (hanya balasan ke pesan dari bot). Lepas seri: pilih seri → konfirmasi [Ya, lepas] [Batal]; ada juga "Lepas SEMUA seri" (konfirmasi). Hak admin dicek ulang setiap tombol ditekan; nama seri dipotong dan callback_data dibatasi 64 byte.
+- PERINTAH KETIK: /sesi (daftar seri; di WhatsApp tanpa tombol = daftar bernomor), /SESI n (pakai seri ke-n, khusus admin), /UNBIND (Telegram: buka daftar lepas; WhatsApp: putus semua seperti sebelumnya), /UNBIND n, /UNBIND SEMUA. Kode pairing menerima huruf kecil, spasi/tanda baca, dan bentuk "/BIND KODE". /status menampilkan seri aktif + semua seri yang terhubung.
+- ROUTE: POST /api/bot/pairing menolak ID seri yang tidak ada (404) supaya chat tidak bisa terhubung ke "seri hantu". Daftar perintah bot Telegram ditambah /sesi dan /bind. Teks kartu Bot di panel admin web diperbarui.
+- Uji: tsc & eslint bersih, next build sukses. Simulasi (PGlite sebagai Postgres via wire + Telegram/Gemini mock): 168/168 PASS untuk fitur ini + 85/85 PASS regresi Tahap 1 — chat lama tetap terhubung, BIND 3 seri, kode salah/kedaluwarsa/dipakai ulang, perintah mengikuti seri aktif, buffer tidak tercampur, pemilih seri (ikon, halaman, nama panjang, batas 64 byte), ForceReply, hak akses anggota biasa, lepas satu/semua seri, draf seri yang dilepas dibatalkan, race BIND bersamaan + kode sama dipakai bersamaan, indeks unik menolak 2 seri aktif, perbaikan otomatis, seri yang dihapus dari website, skema di 4 tempat + migrasi idempoten.
+- Belum diuji: pengiriman ke Telegram asli (tampilan ForceReply & tombol di aplikasi), Vercel/Neon asli, dan race di banyak backend Postgres sungguhan (PGlite menjalankan transaksi satu per satu).
+
+## Task ID: 14 — Daftar Slot Online (Tahap 2) + bind banyak sesi (Tahap 1b)
+
+Tanggal: 2026-12-05
+Branch: tahap2-daftar-slot (di atas tahap1b-bind-banyak-sesi). Belum di-merge.
+
+- Tabel baru: "SlotConfig", "SlotSchedule", "SlotRegistration", "SlotFlow" (prisma, drizzle, schema-bootstrap, migrations/20251205_daftar_slot.sql).
+- Bot Telegram: tombol 📝 Daftar Slot, pilihan jadwal, ForceReply "NamaTeam=Nick", tahan slot 30 menit, QRIS statis, bukti pembayaran, Terima/Tolak dari chat pribadi admin, Cek Status, Batalkan Pendaftaran.
+- Web admin: panel "Daftar Slot Online" (jadwal, QRIS, pendaftar, Terima/Tolak) di src/components/tournament/slot-admin.tsx + /api/admin/slots/*.
+- Database hanya bertambah; tidak ada db:push / db:reset.
+
+## Task ID: 15 — Push ke GitHub + deploy produksi (Tahap 1, 1b, 2)
+
+Tanggal: 2026-12-06
+
+- Push ke GitHub dilakukan via GitHub API (plugin GitHub, akun tohbobo51) per batch file. Isi file identik dengan commit lokal 87f8358 (Tahap 1) / 58d1832 (Tahap 1b) / 61b7efa (Tahap 2), tetapi SHA commit di GitHub berbeda karena dibuat ulang lewat API. Riwayat asli 3 commit tetap tersimpan di download/tahap1-sampai-tahap2.bundle.
+- Setelah push: PR tahap2-daftar-slot menuju v0/placement-points (branch produksi Vercel), lalu merge agar Vercel melakukan deploy produksi otomatis.
+- Tabel baru (BotChatSession, SlotConfig, SlotSchedule, SlotRegistration, SlotFlow) dibuat otomatis saat server start (schema-bootstrap.ts, idempoten, hanya menambah). SQL manual di Neon tetap tersedia sebagai cadangan: download/sql_neon_main_tahap1b_tahap2.sql + download/cek_sql_neon.sql.
+- Checklist pasca-deploy: 1) env TELEGRAM_ADMIN_IDS di Vercel diisi ID Telegram admin (wajib untuk tombol Terima/Tolak slot), 2) env TELEGRAM_BOT_USERNAME opsional, 3) ADMIN_PASSWORD diganti (kredensial lama pernah tersimpan di riwayat git), 4) tekan ulang "Pasang Webhook" di panel admin bot, 5) uji bot: /menu, bind dua seri, alur daftar slot sampai tombol Terima/Tolak.

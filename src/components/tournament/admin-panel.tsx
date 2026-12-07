@@ -37,6 +37,7 @@ import {
   ImagePlus,
   KeyRound,
   Layers,
+  Link2,
   MessageSquare,
   Pencil,
   Plus,
@@ -56,6 +57,7 @@ import {
   type RosterTeam,
 } from '@/lib/roster'
 import type { TournamentInfo } from '@/app/page'
+import { SlotAdmin } from '@/components/tournament/slot-admin'
 
 interface DraftRow {
   rank: string
@@ -131,6 +133,9 @@ export function AdminPanel({
   const [botExpiry, setBotExpiry] = useState<string | null>(null)
   const [botLoading, setBotLoading] = useState(false)
   const [, setBotTick] = useState(0)
+  // Pasang webhook Telegram (setWebhook + secret + menu perintah)
+  const [webhookLoading, setWebhookLoading] = useState(false)
+  const [webhookInfo, setWebhookInfo] = useState<string | null>(null)
 
   // Kode akses panitia (/scorer)
   const [scorerCodeDraft, setScorerCodeDraft] = useState('')
@@ -555,6 +560,38 @@ export function AdminPanel({
       })
     } finally {
       setBotLoading(false)
+    }
+  }
+
+  // Pasang webhook Telegram: setWebhook (dengan secret token) + menu perintah
+  const installTelegramWebhook = async () => {
+    setWebhookLoading(true)
+    try {
+      const res = await fetch('/api/bot/telegram/webhook', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      })
+      const data = await res.json()
+      if (!res.ok) throw new Error(data?.error || 'Gagal memasang webhook.')
+      const info = data?.info as { pending_update_count?: number; last_error_message?: string } | null
+      setWebhookInfo(
+        info && !info.last_error_message
+          ? `Webhook aktif${typeof info.pending_update_count === 'number' ? ` · ${info.pending_update_count} update menunggu` : ''}`
+          : 'Webhook terpasang'
+      )
+      toast({
+        title: 'Webhook terpasang',
+        description: 'setWebhook + secret token + menu perintah sudah diset ke Telegram.',
+      })
+    } catch (e) {
+      toast({
+        title: 'Gagal memasang webhook',
+        description: e instanceof Error ? e.message : 'Terjadi kesalahan.',
+        variant: 'destructive',
+      })
+    } finally {
+      setWebhookLoading(false)
     }
   }
 
@@ -1517,8 +1554,10 @@ export function AdminPanel({
             </CardTitle>
             <CardDescription className="text-zinc-400">
               Hubungkan chat panitia ke seri ini: buat kode, kirim{' '}
-              <span className="font-mono text-amber-200">BIND KODE</span> ke bot, lalu screenshot
-              yang dikirim langsung dibaca AI dan tersimpan otomatis ke klasemen.
+              <span className="font-mono text-amber-200">BIND KODE</span> ke bot (atau di bot: tombol 🗂️
+              lalu ✏️ Kirim kode pairing). Satu chat boleh terhubung ke banyak seri — ganti seri aktif
+              lewat tombol 🗂️ di menu bot. Screenshot dibaca AI menjadi draf; baru masuk klasemen
+              setelah admin menekan ✅ Simpan.
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-3">
@@ -1576,17 +1615,51 @@ export function AdminPanel({
                 </>
               )}
             </Button>
+            <div className="h-px bg-white/10" />
+            <Button
+              onClick={installTelegramWebhook}
+              disabled={webhookLoading}
+              size="sm"
+              variant="outline"
+              className="w-full rounded-full border-white/15 bg-black/30 text-zinc-200 hover:bg-white/10"
+            >
+              {webhookLoading ? (
+                <>
+                  <RefreshCcw className="mr-2 h-4 w-4 animate-spin" />
+                  Memasang webhook...
+                </>
+              ) : (
+                <>
+                  <Link2 className="mr-2 h-4 w-4" />
+                  Pasang Webhook Telegram
+                </>
+              )}
+            </Button>
+            {webhookInfo && <p className="text-xs text-emerald-300">{webhookInfo}</p>}
+            <p className="text-xs leading-relaxed text-zinc-500">
+              Tombol di atas memanggil setWebhook dengan secret token (env{' '}
+              <span className="font-mono text-zinc-300">TELEGRAM_WEBHOOK_SECRET</span>) dan mendaftarkan menu
+              perintah. Wajib ditekan sekali setelah env diisi — sebelum itu bot tidak menerima pesan.
+            </p>
             <p className="text-xs leading-relaxed text-zinc-500">
               Perintah bot: <span className="font-mono text-zinc-300">BIND KODE</span> ·{' '}
               <span className="font-mono text-zinc-300">SIMPAN NOMOR</span> ·{' '}
               <span className="font-mono text-zinc-300">STATUS</span> ·{' '}
               <span className="font-mono text-zinc-300">BATAL</span> ·{' '}
-              <span className="font-mono text-zinc-300">UNBIND</span>. Bot butuh env{' '}
-              <span className="font-mono text-zinc-300">TELEGRAM_BOT_TOKEN</span> atau{' '}
+              <span className="font-mono text-zinc-300">UNBIND</span>. Perintah pengubah data hanya untuk admin
+              (env <span className="font-mono text-zinc-300">TELEGRAM_ADMIN_IDS</span> atau admin grup). Bot
+              butuh env <span className="font-mono text-zinc-300">TELEGRAM_BOT_TOKEN</span> atau{' '}
               <span className="font-mono text-zinc-300">WHATSAPP_TOKEN + WHATSAPP_PHONE_NUMBER_ID</span> di Vercel.
             </p>
           </CardContent>
         </Card>
+
+        {/* Daftar slot online (Telegram): jadwal, QRIS, pendaftar, Terima/Tolak */}
+        <SlotAdmin
+          tournaments={tournaments}
+          selectedTournamentId={tournamentId}
+          onDataChanged={onDataChanged}
+        />
 
         {/* Match terhapus (soft delete) */}
         <Card className="glass rounded-2xl border-white/10">

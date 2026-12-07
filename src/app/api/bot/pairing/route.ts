@@ -2,7 +2,7 @@ import { randomBytes } from 'crypto'
 import { and, desc, eq, isNull } from 'drizzle-orm'
 import { NextRequest, NextResponse } from 'next/server'
 import { getAdminSession } from '@/lib/auth'
-import { botPairings, newId, sessionDb } from '@/lib/session-db'
+import { botPairings, newId, sessionDb, tournaments } from '@/lib/session-db'
 
 export const dynamic = 'force-dynamic'
 
@@ -36,6 +36,13 @@ export async function POST(request: NextRequest) {
     const body = await request.json()
     const tournamentId = String(body?.tournamentId ?? '')
     if (!tournamentId) return NextResponse.json({ error: 'Turnamen belum dipilih.' }, { status: 400 })
+    // Kode hanya untuk seri yang benar-benar ada — mencegah chat terhubung ke seri hantu
+    const [tournament] = await sessionDb
+      .select({ id: tournaments.id })
+      .from(tournaments)
+      .where(eq(tournaments.id, tournamentId))
+      .limit(1)
+    if (!tournament) return NextResponse.json({ error: 'Seri tidak ditemukan.' }, { status: 404 })
 
     const code = randomBytes(3).toString('hex').toUpperCase().slice(0, 6)
     const expiresAt = new Date(Date.now() + CODE_TTL_MS)
