@@ -1,7 +1,7 @@
 // ============================================================
 // Pembatas akses bot: peserta (bukan admin) hanya mendapat fitur
-// Daftar Slot. Dipasang di route webhook Telegram & WhatsApp
-// sehingga aturannya berlaku sama untuk kedua provider:
+// Daftar Slot + Bantuan. Dipasang di route webhook Telegram &
+// WhatsApp sehingga aturannya berlaku sama untuk kedua provider:
 //   • Perintah panitia (klasemen, match, daftar tim, status, sesi,
 //     bind/hapus/simpan, dll) ditolak SEBELUM sampai ke logika bot.
 //   • Tombol yang bukan bagian alur Daftar Slot (sl:…) atau
@@ -9,43 +9,79 @@
 //     lama yang masih tertempel di pesan sebelumnya. Tombol URL
 //     (tautan web/deep-link) tetap diizinkan karena hanya membuka
 //     tautan publik.
-//   • Teks bantuan/menu untuk peserta memakai versi singkat.
-// Admin tidak terpengaruh sama sekali; pengecekan admin di dalam
-// bot.ts & bot-slots.ts tetap berjalan (lapis kedua).
+//   • Teks menu peserta menyebut "kamu bukan admin"; bantuan peserta
+//     berisi tata cara Daftar Slot lengkap + kontak admin.
+// PENTING: admin TIDAK PERNAH diblokir — selalu lewatkan ctx
+// (berisi isAdmin) ke shouldBlockForPeserta/applyPesertaAccess.
+// Pengecekan admin di dalam bot.ts & bot-slots.ts tetap berjalan
+// (lapis kedua).
 // ============================================================
 
-import { parseCommand, type BotButton, type BotKeyboard, type BotReply } from '@/lib/bot'
+import { parseCommand, type BotButton, type BotKeyboard, type BotProvider, type BotReply } from '@/lib/bot'
 
-/** Teks penolakan untuk peserta yang mencoba perintah panitia */
-export const PESERTA_ADMIN_ONLY_TEXT = [
-  '⛔ Perintah ini hanya untuk *admin*.',
-  '• Di grup: kamu harus admin grup, ATAU ID Telegram-mu ada di env `TELEGRAM_ADMIN_IDS`.',
-  '• Di chat pribadi: ID-mu harus ada di env `TELEGRAM_ADMIN_IDS` (isi lewat Vercel).',
-  '• Ketik /id untuk melihat ID Telegram kamu.',
-].join('\n')
+/** Username Telegram admin untuk tombol kontak (tanpa "@"); bisa diganti env BOT_SUPPORT_CONTACT */
+const SUPPORT_HANDLE = (process.env.BOT_SUPPORT_CONTACT ?? 'henzz.st').replace(/^@+/, '')
+const SUPPORT_MENTION = '@' + SUPPORT_HANDLE
+const CONTACT_ROW: BotButton[] = [{ text: '💬 Hubungi Admin', url: `https://t.me/${SUPPORT_HANDLE}` }]
 
-/** Bantuan versi peserta — hanya fitur Daftar Slot; fitur panitia tidak diungkap */
+/** Bantuan versi peserta — tata cara Daftar Slot lengkap + kontak admin */
 export const PESERTA_HELP_TEXT = [
-  '🤖 *Daftar Slot Turnamen*',
+  '📝 *Tata Cara Daftar Slot*',
   '',
-  '1. Tekan tombol 📝 *Daftar Slot* (atau ketik `/DAFTAR`).',
-  '2. Pilih jadwal yang masih ada slotnya.',
-  '3. Ketik `NamaTeam=NickPerwakilan` (contoh: `RRQ Hoshi=Budi07`).',
-  '4. Bayar lewat QRIS yang dikirim bot, lalu kirim FOTO bukti transfer ke chat ini.',
-  '5. Tunggu admin memverifikasi — kamu diberi tahu otomatis di chat ini.',
+  '1️⃣ Tekan tombol 📝 *Daftar Slot* di menu (atau ketik `/DAFTAR`) — daftar jadwal, sisa slot, harga, dan status buka/tutup akan tampil.',
+  '2️⃣ Pilih jadwal yang masih ada slotnya.',
+  '3️⃣ Ketik data tim dengan format:',
+  '   `NamaTeam=NickPerwakilan`',
+  '   contoh: `RRQ Hoshi=Budi07`',
+  '4️⃣ Bot mengirim QRIS + kode daftar — bayar sesuai nominal yang tertera.',
+  '5️⃣ Kirim FOTO bukti pembayaran ke chat ini.',
+  '6️⃣ Slot ditahan 30 menit sejak data tim diterima. Admin memverifikasi:',
+  '   ✅ *Diterima* → nama tim otomatis masuk Daftar Tim Resmi.',
+  '   ❌ *Ditolak* → kamu diberi tahu beserta alasannya, slot dilepas.',
   '',
-  '• Slot ditahan 30 menit sejak pendaftaran.',
-  '• Tekan 🔎 Cek Status di menu 📝 Daftar Slot untuk melihat status pendaftaranmu.',
-  '• Pendaftaran bisa dibatalkan selama bukti belum dikirim.',
+  'ℹ️ Lihat status pendaftaran: tombol 🔎 Cek Status di menu 📝 Daftar Slot.',
+  '❌ Pendaftaran bisa dibatalkan selama bukti belum dikirim.',
+  '📅 Di grup: pilih jadwal → tombol otomatis membuka chat pribadi bot.',
   '',
-  'Ketik `/id` untuk melihat ID Telegram kamu.',
+  `⚠️ Kendala pendaftaran/pembayaran? Chat admin: ${SUPPORT_MENTION}`,
 ].join('\n')
 
-const PESERTA_MENU_TEXT = [
-  '🏆 *Selamat datang!*',
+/** Teks menu untuk peserta — menyebut status bukan admin + kontak */
+export const PESERTA_MENU_TEXT = [
+  '🚫 *Kamu bukan admin.*',
   '',
-  'Tekan tombol 📝 *Daftar Slot* di bawah untuk mendaftarkan timmu ke jadwal turnamen.',
+  'Fitur panitia disembunyikan. Yang bisa kamu pakai:',
+  '• 📝 *Daftar Slot* — daftarkan tim ke jadwal turnamen',
+  '• ❓ *Bantuan* — tata cara daftar slot lengkap',
+  '',
+  `Kendala? Chat admin: ${SUPPORT_MENTION}`,
 ].join('\n')
+
+/** Teks penolakan untuk peserta yang mencoba perintah/tombol panitia.
+ *  Memberi petunjuk berbeda bila env admin belum diisi sama sekali. */
+export function pesertaAdminOnlyText(provider: BotProvider): string {
+  const lines = ['⛔ Perintah ini hanya untuk *admin*.']
+  if (provider === 'telegram') {
+    const ids = (process.env.TELEGRAM_ADMIN_IDS ?? '').trim()
+    lines.push(
+      ids
+        ? '• ID kamu belum tercantum di env `TELEGRAM_ADMIN_IDS` — minta admin menambahkannya di Vercel (Settings → Environment Variables) lalu Redeploy.'
+        : '• Env `TELEGRAM_ADMIN_IDS` masih KOSONG — isi dengan ID Telegram admin (ketik /id untuk melihat ID) di Vercel, lalu Redeploy.',
+      '• Di grup: admin grup otomatis dianggap admin.',
+      '• Ketik /id untuk melihat ID Telegram kamu.',
+      `• Butuh bantuan? Chat admin: ${SUPPORT_MENTION}`
+    )
+  } else {
+    const nums = (process.env.WHATSAPP_ADMIN_NUMBERS ?? '').trim()
+    lines.push(
+      nums
+        ? '• Nomor kamu belum tercantum di env `WHATSAPP_ADMIN_NUMBERS` — minta admin menambahkannya di Vercel lalu Redeploy.'
+        : '• Env `WHATSAPP_ADMIN_NUMBERS` masih KOSONG — isi nomor admin di Vercel lalu Redeploy.',
+      `• Butuh bantuan? Chat admin: ${SUPPORT_MENTION}`
+    )
+  }
+  return lines.join('\n')
+}
 
 /** Perintah yang disembunyikan dari peserta (semua kecuali slot, menu/bantuan, /id) */
 const PESERTA_BLOCKED_COMMANDS = new Set([
@@ -81,35 +117,39 @@ const PESERTA_BLOCKED_COMMANDS = new Set([
   'ROSTER',
 ])
 
-/** true = perintah teks yang tidak boleh dijalankan peserta */
-export function pesertaCommandBlocked(text: string): boolean {
-  const cmd = parseCommand(text)
+/** true = perintah teks / tombol yang TIDAK BOLEH dijalankan peserta.
+ *  WAJIB kirim ctx (isAdmin) — admin tidak pernah diblokir oleh pintu ini.
+ *  kind 'callback' = callback_data tombol (mis. "m:klasemen", "sl:daftar"). */
+export function shouldBlockForPeserta(ctx: { isAdmin: boolean }, kind: 'text' | 'callback', data: string): boolean {
+  if (ctx.isAdmin) return false
+  if (kind === 'callback') {
+    const d = String(data ?? '')
+    return !(d.startsWith('sl:') || d === 'm:menu' || d === 'm:bantuan')
+  }
+  const cmd = parseCommand(data)
   return cmd !== null && PESERTA_BLOCKED_COMMANDS.has(cmd.name)
-}
-
-/** true = tombol (callback) yang tidak boleh ditekan peserta */
-export function pesertaCallbackBlocked(data: string): boolean {
-  const d = String(data ?? '')
-  return !(d.startsWith('sl:') || d === 'm:menu' || d === 'm:bantuan')
 }
 
 function buttonKept(b: BotButton): boolean {
   // URL = tautan publik (deep-link daftar slot, Bagikan ke WhatsApp) — aman
   if (typeof b.url === 'string') return true
-  if (typeof b.callback === 'string') return !pesertaCallbackBlocked(b.callback)
+  if (typeof b.callback === 'string') return !shouldBlockForPeserta({ isAdmin: false }, 'callback', b.callback)
   return false // webApp tanpa url/callback → hanya alur panitia
 }
 
 function filterKeyboard(keyboard: BotKeyboard | undefined): BotKeyboard | undefined {
   if (!keyboard) return undefined
   const rows = keyboard.map((row) => row.filter(buttonKept)).filter((row) => row.length > 0)
-  return rows.length > 0 ? rows : undefined
+  if (rows.length === 0) return undefined
+  return [...rows, CONTACT_ROW] // peserta selalu punya jalur kontak admin
 }
 
 /** Ganti teks bantuan/menu versi panitia dengan versi peserta */
 function filterText(text: string): string {
   if (text.startsWith('🤖 *Cara pakai bot skor:*')) return PESERTA_HELP_TEXT
   if (text.startsWith('🏆 *Menu utama*')) return PESERTA_MENU_TEXT
+  // "Belum terhubung ke seri" tidak relevan untuk peserta — tampilkan menu peserta
+  if (text.startsWith('❌ Chat ini belum terhubung')) return PESERTA_MENU_TEXT
   return text
 }
 
