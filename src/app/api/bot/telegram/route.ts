@@ -21,6 +21,12 @@ import {
   type BotReply,
 } from '@/lib/bot'
 import { handleSlotProof } from '@/lib/bot-slots'
+import {
+  applyPesertaAccess,
+  pesertaCallbackBlocked,
+  pesertaCommandBlocked,
+  PESERTA_ADMIN_ONLY_TEXT,
+} from '@/lib/bot-access'
 
 export const dynamic = 'force-dynamic'
 export const maxDuration = 120
@@ -188,7 +194,11 @@ export async function POST(request: NextRequest) {
           isAdmin,
           baseUrl,
         }
-        const result = await handleBotCallback(ctx, callback.data as string, messageId)
+        // Pembatas akses: peserta hanya boleh tombol alur Daftar Slot + menu/bantuan
+        const raw: BotReply = pesertaCallbackBlocked(callback.data as string)
+          ? { text: '', toast: 'Khusus admin.', showAlert: true, skipEdit: true }
+          : await handleBotCallback(ctx, callback.data as string, messageId)
+        const result = applyPesertaAccess(ctx, raw)
         // SELALU jawab callback (sekali per id), lalu perbarui pesan
         await answerCallbackQuery(callback.id as string, result.toast, result.showAlert ?? false)
         const html = textToTelegramHtml(result.text)
@@ -265,12 +275,13 @@ export async function POST(request: NextRequest) {
           asDocument: !fileId && Boolean(docFileId),
         })
         if (slotReply) {
-          await sendReply(chatId, slotReply)
-          await sendFollowUps(chatId, slotReply)
+          const safe = applyPesertaAccess(ctx, slotReply)
+          await sendReply(chatId, safe)
+          await sendFollowUps(chatId, safe)
           return
         }
         const dataUrl = await downloadTelegramFile(proofFileId)
-        const reply = await handleBotPhoto(ctx, dataUrl, message.caption)
+        const reply = applyPesertaAccess(ctx, await handleBotPhoto(ctx, dataUrl, message.caption))
         const sentId = await sendReply(chatId, reply)
         await sendFollowUps(chatId, reply)
         if (reply.draftId && sentId) await setDraftMessageId(reply.draftId, sentId)
@@ -283,7 +294,13 @@ export async function POST(request: NextRequest) {
           replied?.from?.is_bot === true &&
           typeof replied.text === 'string' &&
           replied.text.startsWith(BIND_PROMPT_MARKER)
-        const reply = await handleBotText(ctx, isPairingCodeReply ? `BIND ${message.text}` : message.text)
+        const text = isPairingCodeReply ? `BIND ${message.text}` : message.text
+        // Pembatas akses: perintah panitia ditolak sebelum masuk logika bot
+        const raw: BotReply =
+          !ctx.isAdmin && pesertaCommandBlocked(text)
+            ? { text: PESERTA_ADMIN_ONLY_TEXT }
+            : await handleBotText(ctx, text)
+        const reply = applyPesertaAccess(ctx, raw)
         await sendReply(chatId, reply)
         await sendFollowUps(chatId, reply)
       }
