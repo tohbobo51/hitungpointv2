@@ -23,9 +23,9 @@ import {
 import { handleSlotProof } from '@/lib/bot-slots'
 import {
   applyPesertaAccess,
-  pesertaCallbackBlocked,
-  pesertaCommandBlocked,
-  PESERTA_ADMIN_ONLY_TEXT,
+  pesertaAdminOnlyText,
+  shouldBlockForPeserta,
+  PESERTA_HELP_TEXT,
 } from '@/lib/bot-access'
 
 export const dynamic = 'force-dynamic'
@@ -194,10 +194,18 @@ export async function POST(request: NextRequest) {
           isAdmin,
           baseUrl,
         }
-        // Pembatas akses: peserta hanya boleh tombol alur Daftar Slot + menu/bantuan
-        const raw: BotReply = pesertaCallbackBlocked(callback.data as string)
-          ? { text: '', toast: 'Khusus admin.', showAlert: true, skipEdit: true }
-          : await handleBotCallback(ctx, callback.data as string, messageId)
+        // Pembatas akses: peserta hanya boleh tombol alur Daftar Slot + menu/bantuan.
+        // Admin TIDAK pernah diblokir — cek isAdmin ada di dalam shouldBlockForPeserta.
+        const data = callback.data as string
+        let raw: BotReply
+        if (shouldBlockForPeserta(ctx, 'callback', data)) {
+          raw = { text: '', toast: 'Khusus admin.', showAlert: true, skipEdit: true }
+        } else if (!ctx.isAdmin && data === 'm:bantuan') {
+          // Bantuan peserta: tata cara Daftar Slot — tanpa perlu seri terhubung
+          raw = { text: PESERTA_HELP_TEXT, keyboard: [[{ text: '« Menu', callback: 'm:menu' }]] }
+        } else {
+          raw = await handleBotCallback(ctx, data, messageId)
+        }
         const result = applyPesertaAccess(ctx, raw)
         // SELALU jawab callback (sekali per id), lalu perbarui pesan
         await answerCallbackQuery(callback.id as string, result.toast, result.showAlert ?? false)
@@ -295,11 +303,10 @@ export async function POST(request: NextRequest) {
           typeof replied.text === 'string' &&
           replied.text.startsWith(BIND_PROMPT_MARKER)
         const text = isPairingCodeReply ? `BIND ${message.text}` : message.text
-        // Pembatas akses: perintah panitia ditolak sebelum masuk logika bot
-        const raw: BotReply =
-          !ctx.isAdmin && pesertaCommandBlocked(text)
-            ? { text: PESERTA_ADMIN_ONLY_TEXT }
-            : await handleBotText(ctx, text)
+        // Pembatas akses: perintah panitia ditolak sebelum masuk logika bot (admin bebas)
+        const raw: BotReply = shouldBlockForPeserta(ctx, 'text', text)
+          ? { text: pesertaAdminOnlyText('telegram') }
+          : await handleBotText(ctx, text)
         const reply = applyPesertaAccess(ctx, raw)
         await sendReply(chatId, reply)
         await sendFollowUps(chatId, reply)
