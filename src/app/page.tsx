@@ -32,6 +32,7 @@ import { TrendChart } from '@/components/tournament/trend-chart'
 import { StatsPanel } from '@/components/tournament/stats-panel'
 import { ThemeToggle } from '@/components/tournament/theme-toggle'
 import { exportPosterToPng } from '@/lib/poster-export'
+import type { RushState } from '@/lib/champion-rush'
 import { computeTrend, type MatchWithResults, type StandingRow } from '@/lib/tournament'
 import {
   ArrowLeft,
@@ -61,6 +62,7 @@ interface StandingsResponse {
   standings: StandingRow[]
   totalMatches: number
   updatedAt: string | null
+  rush?: RushState
 }
 
 export interface TournamentInfo {
@@ -81,6 +83,7 @@ export default function Home() {
 
   const [standings, setStandings] = useState<StandingRow[]>([])
   const [totalMatches, setTotalMatches] = useState(0)
+  const [rush, setRush] = useState<RushState | null>(null)
   const [matches, setMatches] = useState<MatchWithResults[]>([])
   const [loading, setLoading] = useState(true)
   const [exporting, setExporting] = useState(false)
@@ -207,10 +210,12 @@ export default function Home() {
           if (tid !== activeIdRef.current) return
           setStandings(data.standings)
           setTotalMatches(data.totalMatches)
+          setRush(data.rush ?? null)
           setLastUpdateAt(data.updatedAt ?? null)
         } else {
           setStandings([])
           setTotalMatches(0)
+          setRush(null)
           setLastUpdateAt(null)
         }
         if (matchesRes.ok) {
@@ -635,7 +640,7 @@ export default function Home() {
                     Download Gambar Rekap
                   </Button>
                 </div>
-                <StandingsTable standings={standings} trend={trend} />
+                <StandingsTable standings={standings} trend={trend} rush={rush ?? undefined} />
                 <p className="mt-3 text-xs leading-relaxed text-zinc-500">
                   PP = Placement Point · K = Total Kill · KP = Kill Point · TP = Total Poin (PP + KP).
                   Tiebreaker: TP → Kill → Placement di Match 3.
