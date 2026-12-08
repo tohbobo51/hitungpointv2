@@ -24,6 +24,7 @@ import { GeminiError } from '@/lib/gemini'
 import { parseRosterFromImages, parseScoreboard } from '@/lib/parse-service'
 import { saveMatch, softDeleteMatch } from '@/lib/match-service'
 import { computeStandings, placementPoint, type MatchWithResults } from '@/lib/tournament'
+import { computeChampionRush, normalizeRushConfig, teamKey } from '@/lib/champion-rush'
 import { sanitizeTeamLabel, type RosterTeam } from '@/lib/roster'
 import { upsertRosterTx } from '@/lib/roster-service'
 import { buildShareRedirectUrl } from '@/lib/share-text'
@@ -860,21 +861,27 @@ async function rosterText(tournamentId: string): Promise<string> {
 // ============================================================
 
 async function standingsText(tournamentId: string): Promise<string> {
-  const rows = await sessionDb
-    .select({
-      matchId: results.matchId,
-      matchNumber: matches.matchNumber,
-      rank: results.rank,
-      teamName: results.teamName,
-      kills: results.kills,
-      placementPoint: results.placementPoint,
-      killPoint: results.killPoint,
-      totalPoint: results.totalPoint,
-    })
-    .from(results)
-    .innerJoin(matches, eq(results.matchId, matches.id))
-    .where(and(eq(matches.tournamentId, tournamentId), isNull(matches.deletedAt)))
-    .orderBy(asc(matches.matchNumber), asc(results.rank))
+  const [rows, tRow] = await Promise.all([
+    sessionDb
+      .select({
+        matchId: results.matchId,
+        matchNumber: matches.matchNumber,
+        rank: results.rank,
+        teamName: results.teamName,
+        kills: results.kills,
+        placementPoint: results.placementPoint,
+        killPoint: results.killPoint,
+        totalPoint: results.totalPoint,
+      })
+      .from(results)
+      .innerJoin(matches, eq(results.matchId, matches.id))
+      .where(and(eq(matches.tournamentId, tournamentId), isNull(matches.deletedAt)))
+      .orderBy(asc(matches.matchNumber), asc(results.rank)),
+    sessionDb
+      .select({ name: tournaments.name, rushPoint: tournaments.rushPoint, rushMaxMatch: tournaments.rushMaxMatch })
+      .from(tournaments)
+      .where(eq(tournaments.id, tournamentId)),
+  ])
 
   if (rows.length === 0) {
     return '🏆 Belum ada match tersimpan di seri ini. Admin kirim screenshot papan skor untuk mulai.'
@@ -895,17 +902,44 @@ async function standingsText(tournamentId: string): Promise<string> {
       totalPoint: r.totalPoint,
     })
   }
-  const standings = computeStandings(Array.from(grouped.values()))
-  const name = await getTournamentName(tournamentId)
+  const matchList = Array.from(grouped.values())
+  const standings = computeStandings(matchList)
+  const name = tRow[0]?.name ?? (await getTournamentName(tournamentId))
+  const rush = computeChampionRush(matchList, normalizeRushConfig(tRow[0] ?? {}), standings)
+
   const lines = standings.slice(0, 12).map((s) => {
     const delta = s.matchesPlayed > 0 ? `${s.placementPoints} PP · ${s.kills} K` : ''
-    return `${s.position}. *${s.teamName}* — ${s.totalPoints} TP${delta ? ` (${delta})` : ''}`
+    const key = teamKey(s.teamName)
+    const badge = rush.enabled
+      ? rush.champion && teamKey(rush.champion.teamName) === key
+        ? ' 🏆'
+        : rush.contenders.some((c) => teamKey(c.teamName) === key)
+          ? ' 🔥'
+          : ''
+      : ''
+    return `${s.position}. *${s.teamName}*${badge} — ${s.totalPoints} TP${delta ? ` (${delta})` : ''}`
   })
-  return [
-    `🏆 *Klasemen ${name}* — ${grouped.size} match`,
-    '',
-    ...lines,
-  ].join('\n')
+
+  const head = [`🏆 *Klasemen ${name}* — ${grouped.size} match`]
+  if (rush.enabled) {
+    if (rush.champion) {
+      head.push(
+        '',
+        rush.champion.reason === 'BOOYAH'
+          ? `🏆 *JUARA: ${rush.champion.teamName}* — Booyah setelah Champion Rush (match ${rush.champion.matchNumber})`
+          : `🏆 *JUARA: ${rush.champion.teamName}* — poin terbanyak di batas ${rush.cap} match`
+      )
+    } else {
+      head.push(
+        '',
+        `⚡ *Champion Rush* — target ${rush.threshold} poin${rush.cap > 0 ? ` · batas ${rush.cap} match` : ' · unlimited match'}`,
+        rush.contenders.length > 0
+          ? `🔥 Lolos: ${rush.contenders.map((c) => `${c.teamName} (${c.totalPoints})`).join(', ')} — menang langsung bila Booyah`
+          : `Belum ada tim mencapai ${rush.threshold} poin`
+      )
+    }
+  }
+  return [...head, '', ...lines].join('\n')
 }
 
 async function matchListText(tournamentId: string): Promise<string> {
@@ -1319,6 +1353,19 @@ async function statusReply(ctx: BotContext): Promise<BotReply> {
   const active = sessions.find((s) => s.active) ?? null
   if (!active) return await notConnectedReply(ctx)
   const lines = [`ℹ️ Seri aktif: *${active.name}* (${active.matchCount} match tersimpan).`]
+  const [tRow] = await sessionDb
+    .select({ rushPoint: tournaments.rushPoint, rushMaxMatch: tournaments.rushMaxMatch })
+    .from(tournaments)
+    .where(eq(tournaments.id, active.tournamentId))
+  const cfg = normalizeRushConfig(tRow ?? {})
+  if (cfg.rushPoint >= 10) {
+    lines.push(
+      `⚡ Sistem: Champion Rush — target ${cfg.rushPoint} poin${cfg.rushMaxMatch > 0 ? ` · batas ${cfg.rushMaxMatch} match` : ' · unlimited match'}.`,
+      'Tim yang lolos target langsung JUARA bila meraih Booyah.'
+    )
+  } else {
+    lines.push('ℹ️ Sistem: Biasa — juara ditentukan klasemen poin.')
+  }
   if (sessions.length > 1) {
     lines.push(`Total ${sessions.length} seri terhubung di chat ini: ${sessions.map((s) => s.name).join(', ')}.`)
   }

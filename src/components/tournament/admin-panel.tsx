@@ -151,6 +151,11 @@ export function AdminPanel({
   const [creating, setCreating] = useState(false)
   const [renaming, setRenaming] = useState(false)
   const [renameValue, setRenameValue] = useState('')
+  // Sistem seri: Biasa / Champion Rush (kolom Tournament.rushPoint & rushMaxMatch)
+  const [rushSystem, setRushSystem] = useState<'biasa' | 'rush'>('biasa')
+  const [rushPoint, setRushPoint] = useState('80')
+  const [rushMaxMatch, setRushMaxMatch] = useState('8')
+  const [rushSaving, setRushSaving] = useState(false)
   const [changingStatus, setChangingStatus] = useState(false)
   const selectedSession = tournaments.find((t) => t.id === tournamentId)
   const locked = selectedSession?.status === 'SELESAI'
@@ -717,6 +722,70 @@ export function AdminPanel({
         description: e instanceof Error ? e.message : 'Terjadi kesalahan.',
         variant: 'destructive',
       })
+    }
+  }
+
+  // ---------------- Muat sistem seri saat seri berganti ----------------
+  useEffect(() => {
+    if (!tournamentId) return
+    let cancelled = false
+    fetch(`/api/tournaments/${encodeURIComponent(tournamentId)}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (cancelled || !data?.tournament) return
+        const rp = Number(data.tournament.rushPoint) || 0
+        const rm = Number(data.tournament.rushMaxMatch) || 0
+        setRushSystem(rp >= 10 ? 'rush' : 'biasa')
+        setRushPoint(rp >= 10 ? String(rp) : '80')
+        setRushMaxMatch(rm > 0 ? String(rm) : '0')
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [tournamentId])
+
+  const saveRush = async () => {
+    if (!tournamentId) return
+    const point = rushSystem === 'rush' ? Math.round(Number(rushPoint)) : 0
+    const cap = rushSystem === 'rush' ? Math.round(Number(rushMaxMatch)) : 0
+    if (rushSystem === 'rush') {
+      if (!Number.isFinite(point) || point < 10 || point > 500) {
+        toast({ title: 'Target poin tidak valid', description: 'Isi antara 10 sampai 500 (umumnya 80 atau 90).', variant: 'destructive' })
+        return
+      }
+      if (!Number.isFinite(cap) || cap < 0 || cap > 30) {
+        toast({ title: 'Batas match tidak valid', description: 'Isi antara 0 (unlimited) sampai 30.', variant: 'destructive' })
+        return
+      }
+    }
+    setRushSaving(true)
+    try {
+      const res = await fetch(`/api/tournaments/${tournamentId}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ rushPoint: point, rushMaxMatch: cap }),
+      })
+      const data = await res.json()
+      if (!res.ok) throw new Error(data?.error || 'Gagal menyimpan sistem seri.')
+      toast({
+        title: rushSystem === 'rush' ? `Champion Rush aktif — target ${point} poin` : 'Sistem seri: Biasa',
+        description:
+          rushSystem === 'rush'
+            ? cap > 0
+              ? `Batas ${cap} match — bila tak ada Booyah setelah lolos target, juara = poin terbanyak.`
+              : 'Unlimited match — main terus sampai ada tim lolos target meraih Booyah.'
+            : 'Klasemen dihitung seperti biasa tanpa aturan Champion Rush.',
+      })
+      await onDataChanged()
+    } catch (e) {
+      toast({
+        title: 'Gagal menyimpan sistem seri',
+        description: e instanceof Error ? e.message : 'Terjadi kesalahan.',
+        variant: 'destructive',
+      })
+    } finally {
+      setRushSaving(false)
     }
   }
 
@@ -1448,6 +1517,86 @@ export function AdminPanel({
               className="btn-gold rounded-full border-0 font-black"
             >
               Simpan
+            </Button>
+          </CardContent>
+        </Card>
+
+        {/* Sistem seri: Biasa / Champion Rush */}
+        <Card className="glass rounded-2xl border-white/10">
+          <CardHeader className="pb-3">
+            <CardTitle className="flex items-center gap-2 text-base">
+              <Sparkles className="h-5 w-5 text-amber-300" />
+              Sistem Seri Aktif
+            </CardTitle>
+            <CardDescription className="text-zinc-400">
+              Champion Rush: tim yang mencapai target poin menang otomatis bila meraih Booyah.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            <div className="flex flex-wrap gap-2">
+              <Button
+                size="sm"
+                variant={rushSystem === 'biasa' ? 'default' : 'outline'}
+                className={`rounded-full font-black ${rushSystem === 'biasa' ? 'btn-gold border-0' : 'border-white/15 bg-white/[0.03] text-zinc-200 hover:bg-white/10 hover:text-white'}`}
+                onClick={() => setRushSystem('biasa')}
+              >
+                Biasa
+              </Button>
+              <Button
+                size="sm"
+                variant={rushSystem === 'rush' ? 'default' : 'outline'}
+                className={`rounded-full font-black ${rushSystem === 'rush' ? 'btn-gold border-0' : 'border-white/15 bg-white/[0.03] text-zinc-200 hover:bg-white/10 hover:text-white'}`}
+                onClick={() => setRushSystem('rush')}
+              >
+                ⚡ Champion Rush
+              </Button>
+            </div>
+            {rushSystem === 'rush' && (
+              <>
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="space-y-1.5">
+                    <Label className="text-zinc-300">Target Poin Champion Rush</Label>
+                    <Input
+                      type="number"
+                      min={10}
+                      max={500}
+                      value={rushPoint}
+                      onChange={(e) => setRushPoint(e.target.value)}
+                      className="border-white/10 bg-black/40 text-zinc-100 focus-visible:ring-amber-300/40"
+                      aria-label="Target poin Champion Rush"
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label className="text-zinc-300">Batas Match (0 = unlimited)</Label>
+                    <Input
+                      type="number"
+                      min={0}
+                      max={30}
+                      value={rushMaxMatch}
+                      onChange={(e) => setRushMaxMatch(e.target.value)}
+                      className="border-white/10 bg-black/40 text-zinc-100 focus-visible:ring-amber-300/40"
+                      aria-label="Batas match Champion Rush"
+                    />
+                  </div>
+                </div>
+                <p className="text-xs leading-relaxed text-zinc-500">
+                  Umumnya target <span className="text-amber-200">80</span> atau{' '}
+                  <span className="text-amber-200">90</span> poin. Dengan batas{' '}
+                  <span className="text-amber-200">8</span> match: bila tidak ada tim yang Booyah
+                  setelah lolos target, juara ditentukan poin terbanyak. Isi{' '}
+                  <span className="text-amber-200">0</span> untuk unlimited match — main terus
+                  sampai ada tim lolos target yang Booyah.
+                </p>
+              </>
+            )}
+            <Button
+              onClick={saveRush}
+              disabled={rushSaving || !tournamentId || locked}
+              size="sm"
+              className="btn-gold rounded-full border-0 font-black"
+            >
+              <Save className="mr-1 h-4 w-4" />
+              Simpan Sistem
             </Button>
           </CardContent>
         </Card>
