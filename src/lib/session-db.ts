@@ -14,6 +14,8 @@ const status = pgEnum('SessionStatus', ['AKAN_DATANG', 'BERLANGSUNG', 'SELESAI']
 export const tournaments = pgTable('Tournament', {
   id: text('id').primaryKey(), name: text('name').notNull(), createdAt: timestamp('createdAt').notNull(), status: status('status').notNull(),
   startedAt: timestamp('startedAt'), closedAt: timestamp('closedAt'), reopenedAt: timestamp('reopenedAt'), reopenedBy: text('reopenedBy'),
+  // Champion Rush: 0 = sistem biasa; target poin (mis. 80/90) + batas total match (0 = unlimited)
+  rushPoint: integer('rushPoint').notNull().default(0), rushMaxMatch: integer('rushMaxMatch').notNull().default(0),
 })
 export const teams = pgTable('Team', { id: text('id').primaryKey(), tournamentId: text('tournamentId').notNull(), name: text('name').notNull(), timId: text('timId'), players: text('players').array().notNull().default([]) })
 export const matches = pgTable('Match', { id: serial('id').primaryKey(), tournamentId: text('tournamentId').notNull(), matchNumber: integer('matchNumber').notNull(), createdAt: timestamp('createdAt').notNull(), deletedAt: timestamp('deletedAt'), deletedBy: text('deletedBy') })
