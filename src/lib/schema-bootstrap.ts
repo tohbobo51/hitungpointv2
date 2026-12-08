@@ -29,6 +29,11 @@ ALTER TABLE "Tournament" ADD COLUMN IF NOT EXISTS "closedAt" TIMESTAMP(3);
 ALTER TABLE "Tournament" ADD COLUMN IF NOT EXISTS "reopenedAt" TIMESTAMP(3);
 ALTER TABLE "Tournament" ADD COLUMN IF NOT EXISTS "reopenedBy" TEXT;
 
+-- Champion Rush (opsional per seri): 0 = sistem biasa.
+-- rushPoint = target poin (mis. 80/90); rushMaxMatch = batas total match (0 = unlimited).
+ALTER TABLE "Tournament" ADD COLUMN IF NOT EXISTS "rushPoint" INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE "Tournament" ADD COLUMN IF NOT EXISTS "rushMaxMatch" INTEGER NOT NULL DEFAULT 0;
+
 CREATE TABLE IF NOT EXISTS "Tim" (
   "id" TEXT NOT NULL,
   "name" TEXT NOT NULL,
