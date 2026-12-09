@@ -31,8 +31,9 @@ import { WhatsAppShareDialog } from '@/components/tournament/whatsapp-share'
 import { TrendChart } from '@/components/tournament/trend-chart'
 import { StatsPanel } from '@/components/tournament/stats-panel'
 import { ThemeToggle } from '@/components/tournament/theme-toggle'
+import { SlotCatalog } from '@/components/tournament/slot-catalog'
+import { SiteFooter } from '@/components/tournament/site-footer'
 import { exportPosterToPng } from '@/lib/poster-export'
-import type { RushState } from '@/lib/champion-rush'
 import { computeTrend, type MatchWithResults, type StandingRow } from '@/lib/tournament'
 import {
   ArrowLeft,
@@ -53,10 +54,11 @@ import {
   Settings2,
   Shield,
   Swords,
-  Timer,
+  Ticket,
   Trophy,
   Users,
 } from 'lucide-react'
+import type { RushState } from '@/lib/champion-rush'
 
 interface StandingsResponse {
   standings: StandingRow[]
@@ -83,7 +85,6 @@ export default function Home() {
 
   const [standings, setStandings] = useState<StandingRow[]>([])
   const [totalMatches, setTotalMatches] = useState(0)
-  const [rush, setRush] = useState<RushState | null>(null)
   const [matches, setMatches] = useState<MatchWithResults[]>([])
   const [loading, setLoading] = useState(true)
   const [exporting, setExporting] = useState(false)
@@ -96,11 +97,13 @@ export default function Home() {
   const sseLiveRef = useRef(false)
 
   // ---- Navigasi ----
-  const [view, setView] = useState<'klasemen' | 'grafik' | 'statistik' | 'hitung' | 'admin'>('klasemen')
+  const [view, setView] = useState<'slot' | 'klasemen' | 'grafik' | 'statistik' | 'hitung' | 'admin'>('slot')
   const [menuOpen, setMenuOpen] = useState(false)
   const [tournamentsLoaded, setTournamentsLoaded] = useState(false)
   // Sesi yang sedang dipilih, untuk membuang balasan fetch dari sesi sebelumnya
   const activeIdRef = useRef('')
+  // Status Champion Rush klasemen aktif (dari /api/standings)
+  const [rush, setRush] = useState<RushState | null>(null)
 
   // ---- Auth admin ----
   const [authChecked, setAuthChecked] = useState(false)
@@ -210,13 +213,13 @@ export default function Home() {
           if (tid !== activeIdRef.current) return
           setStandings(data.standings)
           setTotalMatches(data.totalMatches)
-          setRush(data.rush ?? null)
           setLastUpdateAt(data.updatedAt ?? null)
+          setRush(data.rush ?? null)
         } else {
           setStandings([])
           setTotalMatches(0)
-          setRush(null)
           setLastUpdateAt(null)
+          setRush(null)
         }
         if (matchesRes.ok) {
           const data = await matchesRes.json()
@@ -474,6 +477,15 @@ export default function Home() {
             <Link href="/riwayat" className="flex items-center gap-3 rounded-xl px-3 py-3 text-sm font-bold text-zinc-300 transition-colors hover:bg-white/10 hover:text-amber-200">
               <History className="h-4 w-4" /> Riwayat Sesi
             </Link>
+            <MenuItem
+              icon={<Ticket className="h-4 w-4" />}
+              label="Daftar Slot"
+              active={view === 'slot'}
+              onClick={() => {
+                setMenuOpen(false)
+                setView('slot')
+              }}
+            />
             <MenuItem
               icon={<Calculator className="h-4 w-4" />}
               label="Hitung Point Saya"
@@ -751,6 +763,9 @@ export default function Home() {
           </div>
         )}
 
+        {/* ---------- DAFTAR SLOT (tampilan default saat website dibuka) ---------- */}
+        {view === 'slot' && <SlotCatalog />}
+
         {/* ---------- HITUNG POINT PRIBADI (lokal) ---------- */}
         {view === 'hitung' && <LocalScorer />}
 
@@ -907,19 +922,8 @@ export default function Home() {
         />
       </main>
 
-      {/* ================= Footer (sticky bottom) ================= */}
-      <footer className="relative z-10 mt-auto border-t border-white/8 bg-black/40 py-5 backdrop-blur-md">
-        <div className="mx-auto flex w-full max-w-6xl flex-col items-center gap-2 px-4 sm:px-6">
-          <span className="gold-line w-40" aria-hidden />
-          <p className="text-center text-xs leading-relaxed text-zinc-500">
-            Sistem Klasemen Turnamen Free Fire · Parsing screenshot via AI Vision
-            (Gemini) · Klasemen terbarui real-time via Server-Sent Events
-          </p>
-          <p className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-[0.3em] text-amber-200/60">
-            <Timer className="h-3 w-3" /> Booyah Royale Scoring
-          </p>
-        </div>
-      </footer>
+      {/* ================= Footer: kontak & bantuan ================= */}
+      <SiteFooter />
     </div>
   )
 }
