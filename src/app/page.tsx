@@ -1,6 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import Link from 'next/link'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -25,7 +26,13 @@ import { AdminPanel } from '@/components/tournament/admin-panel'
 import { Podium } from '@/components/tournament/podium'
 import { StandingsTable } from '@/components/tournament/standings-table'
 import { RecapPoster } from '@/components/tournament/poster'
+import { RecapPosterTemplate } from '@/components/tournament/poster-template'
+import { WhatsAppShareDialog } from '@/components/tournament/whatsapp-share'
+import { TrendChart } from '@/components/tournament/trend-chart'
+import { StatsPanel } from '@/components/tournament/stats-panel'
 import { ThemeToggle } from '@/components/tournament/theme-toggle'
+import { SlotCatalog } from '@/components/tournament/slot-catalog'
+import { SiteFooter } from '@/components/tournament/site-footer'
 import { exportPosterToPng } from '@/lib/poster-export'
 import { computeTrend, type MatchWithResults, type StandingRow } from '@/lib/tournament'
 import {
@@ -39,26 +46,34 @@ import {
   History,
   ImageDown,
   LayoutList,
+  LineChart,
   LogOut,
+  Medal,
   Menu,
+  MessageCircle,
   Settings2,
   Shield,
   Swords,
-  Timer,
+  Ticket,
   Trophy,
   Users,
 } from 'lucide-react'
+import type { RushState } from '@/lib/champion-rush'
 
 interface StandingsResponse {
   standings: StandingRow[]
   totalMatches: number
   updatedAt: string | null
+  rush?: RushState
 }
 
 export interface TournamentInfo {
   id: string
   name: string
   createdAt: string
+  status: 'AKAN_DATANG' | 'BERLANGSUNG' | 'SELESAI'
+  startedAt: string | null
+  closedAt: string | null
   _count: { matches: number }
 }
 
@@ -75,14 +90,20 @@ export default function Home() {
   const [exporting, setExporting] = useState(false)
   const [lastUpdateAt, setLastUpdateAt] = useState<string | null>(null)
   const [posterOpen, setPosterOpen] = useState(false)
+  // Dialog "Bagikan ke WhatsApp" (teks juara 1-3 + link sesi)
+  const [shareOpen, setShareOpen] = useState(false)
   const [, setTick] = useState(0)
+  const [sseLive, setSseLive] = useState(false)
+  const sseLiveRef = useRef(false)
 
   // ---- Navigasi ----
-  const [view, setView] = useState<'klasemen' | 'hitung' | 'admin'>('klasemen')
+  const [view, setView] = useState<'slot' | 'klasemen' | 'grafik' | 'statistik' | 'hitung' | 'admin'>('slot')
   const [menuOpen, setMenuOpen] = useState(false)
   const [tournamentsLoaded, setTournamentsLoaded] = useState(false)
   // Sesi yang sedang dipilih, untuk membuang balasan fetch dari sesi sebelumnya
   const activeIdRef = useRef('')
+  // Status Champion Rush klasemen aktif (dari /api/standings)
+  const [rush, setRush] = useState<RushState | null>(null)
 
   // ---- Auth admin ----
   const [authChecked, setAuthChecked] = useState(false)
@@ -93,6 +114,9 @@ export default function Home() {
   const [loggingIn, setLoggingIn] = useState(false)
 
   const posterRef = useRef<HTMLDivElement>(null)
+  const poster2Ref = useRef<HTMLDivElement>(null)
+  // Pilihan poster di dialog pratinjau: klasemen (Poster 1) atau template FF (Poster 2)
+  const [posterTab, setPosterTab] = useState<'klasemen' | 'template'>('klasemen')
 
   const selected = tournaments.find((t) => t.id === selectedId)
 
@@ -190,10 +214,12 @@ export default function Home() {
           setStandings(data.standings)
           setTotalMatches(data.totalMatches)
           setLastUpdateAt(data.updatedAt ?? null)
+          setRush(data.rush ?? null)
         } else {
           setStandings([])
           setTotalMatches(0)
           setLastUpdateAt(null)
+          setRush(null)
         }
         if (matchesRes.ok) {
           const data = await matchesRes.json()
@@ -217,17 +243,51 @@ export default function Home() {
     fetchTournaments()
   }, [refreshAuth, fetchTournaments])
 
-  // Polling live setiap 5 detik + ticker "X menit lalu" tiap 30 detik
+  useEffect(() => {
+    if (!tournamentsLoaded) return
+    const id = new URLSearchParams(window.location.search).get('sesi')
+    const requested = tournaments.find((t) => t.id === id)
+    if (requested?.status === 'SELESAI') window.location.replace(`/sesi/${encodeURIComponent(requested.id)}`)
+    else if (requested) {
+      selectTournament(requested.id)
+      const url = new URL(window.location.href)
+      url.searchParams.delete('sesi')
+      window.history.replaceState(window.history.state, '', url)
+    }
+  }, [tournamentsLoaded, tournaments, selectTournament])
+
+  // Real-time via SSE: server memberi tahu saat data berubah, klien refetch.
+  // Fallback polling 15 detik bila SSE tidak tersambung (mis. proxy lama).
   useEffect(() => {
     fetchData(selectedId)
-    const interval = setInterval(() => {
-      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+    let es: EventSource | null = null
+    if (selectedId && typeof window !== 'undefined' && typeof window.EventSource === 'function') {
+      es = new EventSource(`/api/stream?tournamentId=${encodeURIComponent(selectedId)}`)
+      es.addEventListener('update', () => {
+        if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+          sseLiveRef.current = true
+          setSseLive(true)
+          fetchData(selectedId)
+        }
+      })
+      es.onopen = () => {
+        sseLiveRef.current = true
+        setSseLive(true)
+      }
+      es.onerror = () => {
+        sseLiveRef.current = false
+        setSseLive(false)
+      }
+    }
+    const fallback = setInterval(() => {
+      if (!sseLiveRef.current && typeof document !== 'undefined' && document.visibilityState === 'visible') {
         fetchData(selectedId)
       }
-    }, 5000)
+    }, 15000)
     const ticker = setInterval(() => setTick((t) => t + 1), 30000)
     return () => {
-      clearInterval(interval)
+      es?.close()
+      clearInterval(fallback)
       clearInterval(ticker)
     }
   }, [selectedId, fetchData])
@@ -245,6 +305,10 @@ export default function Home() {
   }
 
   const openSeries = (id: string) => {
+    if (tournaments.find((t) => t.id === id)?.status === 'SELESAI') {
+      window.location.assign(`/sesi/${encodeURIComponent(id)}`)
+      return
+    }
     setMenuOpen(false)
     setView('klasemen')
     selectTournament(id)
@@ -264,13 +328,14 @@ export default function Home() {
   }
 
   const downloadPoster = async () => {
-    if (!posterRef.current) return
+    const target = posterTab === 'template' ? poster2Ref.current : posterRef.current
+    if (!target) return
     setExporting(true)
     try {
       const slug = (selected?.name ?? 'turnamen').toLowerCase().replace(/\s+/g, '-')
       await exportPosterToPng(
-        posterRef.current,
-        `rekap-${slug}-match-${totalMatches}.png`
+        target,
+        `rekap-${slug}-${posterTab}-match-${totalMatches}.png`
       )
       toast({
         title: 'Poster rekap berhasil diunduh',
@@ -409,12 +474,46 @@ export default function Home() {
               active={view === 'klasemen' && !selected}
               onClick={openList}
             />
+            <Link href="/riwayat" className="flex items-center gap-3 rounded-xl px-3 py-3 text-sm font-bold text-zinc-300 transition-colors hover:bg-white/10 hover:text-amber-200">
+              <History className="h-4 w-4" /> Riwayat Sesi
+            </Link>
+            <MenuItem
+              icon={<Ticket className="h-4 w-4" />}
+              label="Daftar Slot"
+              active={view === 'slot'}
+              onClick={() => {
+                setMenuOpen(false)
+                setView('slot')
+              }}
+            />
             <MenuItem
               icon={<Calculator className="h-4 w-4" />}
               label="Hitung Point Saya"
               active={view === 'hitung'}
               onClick={openHitung}
             />
+            {selected && (
+              <>
+                <MenuItem
+                  icon={<LineChart className="h-4 w-4" />}
+                  label="Grafik Tren Poin"
+                  active={view === 'grafik'}
+                  onClick={() => {
+                    setMenuOpen(false)
+                    setView('grafik')
+                  }}
+                />
+                <MenuItem
+                  icon={<Medal className="h-4 w-4" />}
+                  label="Statistik & MVP"
+                  active={view === 'statistik'}
+                  onClick={() => {
+                    setMenuOpen(false)
+                    setView('statistik')
+                  }}
+                />
+              </>
+            )}
             <MenuItem
               icon={<Settings2 className="h-4 w-4" />}
               label="Admin"
@@ -452,6 +551,9 @@ export default function Home() {
               icon={<LayoutList className="h-4 w-4 text-amber-300" />}
               title="Pilih Sesi"
             />
+            <Link href="/riwayat" className="mb-5 inline-flex items-center gap-2 text-sm font-bold text-amber-200 hover:underline">
+              <History className="h-4 w-4" /> Lihat arsip sesi <ChevronRight className="h-4 w-4" />
+            </Link>
             {!tournamentsLoaded ? (
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
                 <Skeleton className="glass h-28 rounded-2xl" />
@@ -533,6 +635,12 @@ export default function Home() {
                       title="Klasemen Lengkap"
                       noLine
                     />
+                  {sseLive && (
+                    <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-400/40 bg-emerald-400/10 px-2.5 py-1 text-[10px] font-black uppercase tracking-widest text-emerald-300">
+                      <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-400" />
+                      Real-time
+                    </span>
+                  )}
                   {/* Export poster */}
                   <Button
                     size="sm"
@@ -544,9 +652,9 @@ export default function Home() {
                     Download Gambar Rekap
                   </Button>
                 </div>
-                <StandingsTable standings={standings} trend={trend} />
+                <StandingsTable standings={standings} trend={trend} rush={rush ?? undefined} />
                 <p className="mt-3 text-xs leading-relaxed text-zinc-500">
-                  R = Match dimainkan · K = Total Kill · TP = Total Poin (PP + KP).
+                  PP = Placement Point · K = Total Kill · KP = Kill Point · TP = Total Poin (PP + KP).
                   Tiebreaker: TP → Kill → Placement di Match 3.
                 </p>
                 </section>
@@ -591,10 +699,13 @@ export default function Home() {
                                     <td className="py-2 font-semibold text-zinc-200">
                                       {r.teamName}
                                     </td>
-                                    <td className="w-14 py-2 text-center tabular-nums text-zinc-400">
+                                    <td className="w-14 whitespace-nowrap py-2 text-center tabular-nums text-zinc-400" title="Placement Point">
+                                      {r.placementPoint} PP
+                                    </td>
+                                    <td className="w-14 whitespace-nowrap py-2 text-center tabular-nums text-zinc-400">
                                       {r.kills} K
                                     </td>
-                                    <td className="w-16 py-2 text-center font-bold tabular-nums text-amber-300">
+                                    <td className="w-16 whitespace-nowrap py-2 text-center font-bold tabular-nums text-amber-300">
                                       {r.totalPoint} TP
                                     </td>
                                   </tr>
@@ -611,6 +722,49 @@ export default function Home() {
             )}
           </div>
         )}
+
+        {/* ---------- GRAFIK TREN POIN ---------- */}
+        {view === 'grafik' && selected && (
+          <div className="space-y-6">
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={openList}
+              className="rounded-full border-white/15 bg-white/[0.03] text-zinc-300 hover:bg-white/10 hover:text-amber-200"
+            >
+              <ArrowLeft className="mr-1.5 h-4 w-4" />
+              Daftar Sesi
+            </Button>
+            <SectionTitle
+              icon={<LineChart className="h-4 w-4 text-amber-300" />}
+              title="Grafik Tren Poin"
+            />
+            <TrendChart matches={matches} standings={standings} />
+          </div>
+        )}
+
+        {/* ---------- STATISTIK & MVP ---------- */}
+        {view === 'statistik' && selected && (
+          <div className="space-y-6">
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={openList}
+              className="rounded-full border-white/15 bg-white/[0.03] text-zinc-300 hover:bg-white/10 hover:text-amber-200"
+            >
+              <ArrowLeft className="mr-1.5 h-4 w-4" />
+              Daftar Sesi
+            </Button>
+            <SectionTitle
+              icon={<Medal className="h-4 w-4 text-amber-300" />}
+              title="Statistik & MVP"
+            />
+            <StatsPanel matches={matches} standings={standings} />
+          </div>
+        )}
+
+        {/* ---------- DAFTAR SLOT (tampilan default saat website dibuka) ---------- */}
+        {view === 'slot' && <SlotCatalog />}
 
         {/* ---------- HITUNG POINT PRIBADI (lokal) ---------- */}
         {view === 'hitung' && <LocalScorer />}
@@ -657,13 +811,22 @@ export default function Home() {
                         gambar rekap dan bagikan ke grup pemain.
                       </p>
                     </div>
-                    <Button
-                      onClick={() => setPosterOpen(true)}
-                      className="btn-gold animate-glow shrink-0 rounded-full border-0 font-black"
-                    >
-                      <ImageDown className="mr-1.5 h-4 w-4" />
-                      Download Rekap
-                    </Button>
+                    <div className="flex shrink-0 flex-wrap gap-2">
+                      <Button
+                        onClick={() => setShareOpen(true)}
+                        className="shrink-0 rounded-full border border-amber-300/50 bg-transparent font-black text-amber-200 hover:bg-amber-300/10"
+                      >
+                        <MessageCircle className="mr-1.5 h-4 w-4" />
+                        Bagikan ke WhatsApp
+                      </Button>
+                      <Button
+                        onClick={() => setPosterOpen(true)}
+                        className="btn-gold animate-glow rounded-full border-0 font-black"
+                      >
+                        <ImageDown className="mr-1.5 h-4 w-4" />
+                        Download Rekap
+                      </Button>
+                    </div>
                   </div>
                 )}
 
@@ -697,16 +860,45 @@ export default function Home() {
                 Poster Rekap Hasil Turnamen
               </DialogTitle>
               <DialogDescription className="text-zinc-400">
-                Pratinjau poster yang akan diunduh (PNG, kualitas 2x).
+                Pilih desain poster, lalu unduh (PNG, kualitas 2x).
               </DialogDescription>
             </DialogHeader>
+            <div className="flex gap-2">
+              <Button
+                size="sm"
+                variant={posterTab === 'klasemen' ? 'default' : 'outline'}
+                onClick={() => setPosterTab('klasemen')}
+                className="rounded-full font-bold"
+              >
+                Poster 1 — Klasemen
+              </Button>
+              <Button
+                size="sm"
+                variant={posterTab === 'template' ? 'default' : 'outline'}
+                onClick={() => setPosterTab('template')}
+                className="rounded-full font-bold"
+              >
+                Poster 2 — Template FF
+              </Button>
+            </div>
             <div className="overflow-x-auto rounded-xl border border-white/10">
-              <RecapPoster
-                ref={posterRef}
-                tournamentName={displayName}
-                standings={standings}
-                totalMatches={totalMatches}
-              />
+              {posterTab === 'klasemen' ? (
+                <RecapPoster
+                  ref={posterRef}
+                  tournamentName={displayName}
+                  standings={standings}
+                  totalMatches={totalMatches}
+                  matches={matches}
+                />
+              ) : (
+                <RecapPosterTemplate
+                  ref={poster2Ref}
+                  tournamentName={displayName}
+                  standings={standings}
+                  totalMatches={totalMatches}
+                  matches={matches}
+                />
+              )}
             </div>
             <Button
               onClick={downloadPoster}
@@ -718,21 +910,20 @@ export default function Home() {
             </Button>
           </DialogContent>
         </Dialog>
+
+        {/* Dialog bagikan rekap ke WhatsApp */}
+        <WhatsAppShareDialog
+          open={shareOpen}
+          onOpenChange={setShareOpen}
+          tournamentId={selectedId}
+          tournamentName={displayName}
+          standings={standings}
+          totalMatches={totalMatches}
+        />
       </main>
 
-      {/* ================= Footer (sticky bottom) ================= */}
-      <footer className="relative z-10 mt-auto border-t border-white/8 bg-black/40 py-5 backdrop-blur-md">
-        <div className="mx-auto flex w-full max-w-6xl flex-col items-center gap-2 px-4 sm:px-6">
-          <span className="gold-line w-40" aria-hidden />
-          <p className="text-center text-xs leading-relaxed text-zinc-500">
-            Sistem Klasemen Turnamen Free Fire · Parsing screenshot via AI Vision
-            (Gemini) · Klasemen diperbarui otomatis setiap 5 detik
-          </p>
-          <p className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-[0.3em] text-amber-200/60">
-            <Timer className="h-3 w-3" /> Booyah Royale Scoring
-          </p>
-        </div>
-      </footer>
+      {/* ================= Footer: kontak & bantuan ================= */}
+      <SiteFooter />
     </div>
   )
 }

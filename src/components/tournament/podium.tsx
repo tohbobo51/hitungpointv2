@@ -92,11 +92,17 @@ export function Podium({ top3 }: { top3: StandingRow[] }) {
               >
                 {row.teamName}
               </p>
-              <div className="mt-3 flex items-center gap-2 text-xs">
+              <div className="mt-3 flex flex-wrap items-center justify-center gap-2 text-xs">
                 <span
                   className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 font-semibold ${s.chip}`}
                 >
                   <Swords className="h-3 w-3" /> {row.kills} kill
+                </span>
+                <span
+                  className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 font-semibold ${s.chip}`}
+                  title="Placement Point"
+                >
+                  {row.placementPoints} PP
                 </span>
                 <span
                   className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 font-bold ${s.chip}`}

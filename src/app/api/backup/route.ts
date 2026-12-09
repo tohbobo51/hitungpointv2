@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { eq } from 'drizzle-orm'
 import { db } from '@/lib/db'
 import { getAdminSession } from '@/lib/auth'
+import { sessionDb, teams } from '@/lib/session-db'
 
 export const dynamic = 'force-dynamic'
 
@@ -21,24 +23,22 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ error: 'Seri tidak ditemukan.' }, { status: 404 })
     }
 
-    const [matches, teams, aliases, logs] = await Promise.all([
+    const [matches, teamRows, logs] = await Promise.all([
       db.match.findMany({
         where: { tournamentId },
         orderBy: { matchNumber: 'asc' },
         include: { results: { orderBy: { rank: 'asc' } } },
       }),
-      db.team.findMany({ where: { tournamentId }, orderBy: { name: 'asc' } }),
-      db.teamAlias.findMany({ where: { tournamentId }, orderBy: { alias: 'asc' } }),
+      sessionDb.select().from(teams).where(eq(teams.tournamentId, tournamentId)),
       db.matchLog.findMany({ where: { tournamentId }, orderBy: { createdAt: 'asc' } }),
     ])
 
     const payload = {
       app: 'Booyah Royale Scoring',
-      version: 1,
+      version: 2,
       exportedAt: new Date().toISOString(),
       tournament: { id: tournament.id, name: tournament.name, createdAt: tournament.createdAt },
-      teams: teams.map((t) => ({ name: t.name })),
-      aliases: aliases.map((a) => ({ alias: a.alias, officialName: a.officialName })),
+      teams: teamRows.map((t) => ({ name: t.name, players: t.players ?? [] })),
       matches: matches.map((m) => ({
         matchNumber: m.matchNumber,
         createdAt: m.createdAt,

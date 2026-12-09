@@ -1,70 +1,27 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { db } from '@/lib/db'
 import { getActor, actorLabel } from '@/lib/access'
+import { softDeleteMatch } from '@/lib/match-service'
+import { SessionError } from '@/lib/session-db'
 
 export const dynamic = 'force-dynamic'
 
-// DELETE /api/matches/[matchNumber]?tournamentId=xxx — hapus satu match (admin ATAU panitia berkode akses)
-export async function DELETE(
-  request: NextRequest,
-  { params }: { params: Promise<{ matchNumber: string }> }
-) {
+/**
+ * DELETE /api/matches/[matchNumber]?tournamentId=xxx
+ * Hapus lunak — data hasil dipertahankan dan bisa dipulihkan admin.
+ */
+export async function DELETE(request: NextRequest, { params }: { params: Promise<{ matchNumber: string }> }) {
   const actor = await getActor(request)
-  if (!actor) {
-    return NextResponse.json(
-      { error: 'Akses ditolak. Silakan login sebagai admin atau masukkan kode akses panitia.' },
-      { status: 401 }
-    )
-  }
-
+  if (!actor) return NextResponse.json({ error: 'Akses ditolak. Silakan login sebagai admin atau masukkan kode akses panitia.' }, { status: 401 })
   try {
     const { matchNumber } = await params
     const num = Math.round(Number(matchNumber))
     const tournamentId = request.nextUrl.searchParams.get('tournamentId') ?? ''
-    if (!Number.isFinite(num)) {
-      return NextResponse.json(
-        { error: 'Nomor match tidak valid.' },
-        { status: 400 }
-      )
-    }
-    if (!tournamentId) {
-      return NextResponse.json(
-        { error: 'Turnamen belum dipilih.' },
-        { status: 400 }
-      )
-    }
-
-    const existing = await db.match.findUnique({
-      where: { tournamentId_matchNumber: { tournamentId, matchNumber: num } },
-      include: { results: { orderBy: { rank: 'asc' } } },
-    })
-    if (!existing) {
-      return NextResponse.json(
-        { error: `Match ${num} tidak ditemukan.` },
-        { status: 404 }
-      )
-    }
-
-    // Snapshot untuk riwayat versi sebelum dihapus
-    const snap = existing.results.map((r) => ({
-      rank: r.rank,
-      teamName: r.teamName,
-      kills: r.kills,
-    }))
-    await db.matchLog.create({
-      data: {
-        tournamentId,
-        matchNumber: num,
-        action: 'DELETE',
-        actor: actorLabel(actor),
-        before: JSON.stringify(snap),
-        after: null,
-      },
-    })
-
-    await db.match.delete({ where: { id: existing.id } })
+    if (!Number.isFinite(num) || num < 1 || num > 50) throw new SessionError('Nomor match tidak valid.', 400)
+    if (!tournamentId) throw new SessionError('Turnamen belum dipilih.', 400)
+    await softDeleteMatch(tournamentId, num, actorLabel(actor))
     return NextResponse.json({ ok: true })
   } catch (error) {
+    if (error instanceof SessionError) return NextResponse.json({ error: error.message }, { status: error.status })
     console.error('DELETE /api/matches/[matchNumber] error:', error)
     return NextResponse.json({ error: 'Gagal menghapus match.' }, { status: 500 })
   }
