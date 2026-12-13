@@ -14,11 +14,13 @@ async function main() {
     console.log('Tournament sudah ada:', t.id, t.name)
   }
 
-  const res = await db.match.updateMany({
-    where: { tournamentId: null },
-    data: { tournamentId: t.id },
-  })
-  console.log('Match lama dipindahkan:', res.count)
+  // Migrasi data lama yang dibuat sebelum tournamentId diwajibkan.
+  const count = await db.$executeRaw`
+    UPDATE "Match"
+    SET "tournamentId" = ${t.id}
+    WHERE "tournamentId" IS NULL
+  `
+  console.log('Match lama dipindahkan:', count)
 }
 
 main()

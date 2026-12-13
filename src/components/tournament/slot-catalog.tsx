@@ -1,0 +1,781 @@
+'use client'
+
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  AlertCircle,
+  CalendarDays,
+  CheckCircle2,
+  Clock,
+  Copy,
+  Info,
+  RefreshCw,
+  SearchCheck,
+  Ticket,
+  Upload,
+  Users,
+  X,
+} from 'lucide-react'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import { Skeleton } from '@/components/ui/skeleton'
+import { useToast } from '@/hooks/use-toast'
+import { compressToDataUrl } from '@/lib/compress-image'
+import type { SlotScheduleView } from '@/lib/slot-service'
+
+// ============================================================
+// KATALOG DAFTAR SLOT (sisi publik website).
+// Dipakai halaman utama (view default) dan halaman /daftar.
+// Semua aturan kuota/tahan slot dihitung di server (slot-service);
+// komponen ini hanya menampilkan dan mengirim permintaan.
+// ============================================================
+
+const STATUS_LABEL: Record<string, string> = {
+  MENUNGGU_BUKTI: 'Menunggu bukti',
+  MENUNGGU_VERIFIKASI: 'Menunggu pengecekan',
+  DITERIMA: 'Diterima',
+  DITOLAK: 'Ditolak',
+  KEDALUWARSA: 'Kedaluwarsa',
+  DIBATALKAN: 'Dibatalkan',
+}
+
+const STATUS_STYLE: Record<string, string> = {
+  MENUNGGU_BUKTI: 'border-zinc-400/30 bg-zinc-400/10 text-zinc-200',
+  MENUNGGU_VERIFIKASI: 'border-sky-300/30 bg-sky-400/10 text-sky-200',
+  DITERIMA: 'border-emerald-300/30 bg-emerald-400/10 text-emerald-200',
+  DITOLAK: 'border-red-300/30 bg-red-400/10 text-red-200',
+  KEDALUWARSA: 'border-zinc-500/30 bg-zinc-500/10 text-zinc-400',
+  DIBATALKAN: 'border-zinc-500/30 bg-zinc-500/10 text-zinc-400',
+}
+
+/** Pendaftaran yang dibaca peserta — bentuk dari /api/slots (tanpa data chat) */
+interface SlotRegView {
+  id: string
+  code: string
+  teamName: string
+  representative: string
+  status: string
+  slotNumber: number
+  overQuota: boolean
+  hasProof: boolean
+  proofSentAt: string | null
+  decidedAt: string | null
+  rejectReason: string | null
+  heldUntil: string | null
+  scheduleId: string
+  scheduleCode: string
+  slotDate: string
+  slotTime: string
+  tournamentId: string
+  tournamentName: string
+  fee: number
+  createdAt: string
+}
+
+interface SlotConfigLite {
+  merchantName: string
+  hasQris: boolean
+  holdMinutes: number
+  maxPerUser: number
+}
+
+async function api<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(path, {
+    cache: 'no-store',
+    ...init,
+    headers: {
+      'Content-Type': 'application/json',
+      'x-visitor-id': getVisitorId(),
+      ...(init?.headers ?? {}),
+    },
+  })
+  const data = (await res.json().catch(() => ({}))) as T & { error?: string }
+  if (!res.ok) throw new Error(data.error || `Gagal memuat (HTTP ${res.status}).`)
+  return data
+}
+
+/** ID browser untuk mengenali pendaftaran milik pengunjung ini (seperti chatId di bot) */
+function getVisitorId(): string {
+  if (typeof window === 'undefined') return 'pending-visitor'
+  let id = window.localStorage.getItem('slot-visitor-id') ?? ''
+  if (!/^[A-Za-z0-9_-]{8,64}$/.test(id)) {
+    const raw =
+      typeof crypto !== 'undefined' && 'randomUUID' in crypto
+        ? crypto.randomUUID()
+        : `w-${Date.now()}-${Math.random().toString(36).slice(2, 12)}`
+    id = raw.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 64)
+    window.localStorage.setItem('slot-visitor-id', id)
+  }
+  return id
+}
+
+function formatRupiah(value: number): string {
+  return new Intl.NumberFormat('id-ID').format(Math.max(0, Math.round(Number(value) || 0)))
+}
+
+/** "2026-12-09" → "Sel, 9 Des 2026" (zona WIB) */
+function formatWibDate(slotDate: string): string {
+  const d = new Date(`${slotDate}T00:00:00+07:00`)
+  if (Number.isNaN(d.getTime())) return slotDate
+  return new Intl.DateTimeFormat('id-ID', {
+    weekday: 'short',
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+    timeZone: 'Asia/Jakarta',
+  }).format(d)
+}
+
+function statusBadge(status: string) {
+  return (
+    <Badge variant="outline" className={`text-[11px] ${STATUS_STYLE[status] ?? ''}`}>
+      {STATUS_LABEL[status] ?? status}
+    </Badge>
+  )
+}
+
+/** Mundur sampai waktu tahan slot habis (dipakai selama MENUNGGU_BUKTI) */
+function Countdown({ until, onDone }: { until: string | null; onDone?: () => void }) {
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(timer)
+  }, [])
+  const msLeft = until ? new Date(until).getTime() - now : 0
+  const done = msLeft <= 0
+  useEffect(() => {
+    if (done && until) onDone?.()
+  }, [done])
+  if (!until) return null
+  const totalSec = Math.max(0, Math.floor(msLeft / 1000))
+  const h = Math.floor(totalSec / 3600)
+  const m = Math.floor((totalSec % 3600) / 60)
+  const s = totalSec % 60
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return (
+    <span className={`inline-flex items-center gap-1.5 font-mono text-sm font-bold ${done ? 'text-red-300' : 'text-amber-200'}`}>
+      <Clock className="h-4 w-4" />
+      {h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${pad(m)}:${pad(s)}`}
+    </span>
+  )
+}
+
+export function SlotCatalog() {
+  const { toast } = useToast()
+  const [config, setConfig] = useState<SlotConfigLite | null>(null)
+  const [schedules, setSchedules] = useState<SlotScheduleView[] | null>(null)
+  const [mine, setMine] = useState<SlotRegView[]>([])
+  const [refreshing, setRefreshing] = useState(false)
+
+  // Dialog daftar
+  const [picked, setPicked] = useState<SlotScheduleView | null>(null)
+  const [teamName, setTeamName] = useState('')
+  const [representative, setRepresentative] = useState('')
+  const [submitting, setSubmitting] = useState(false)
+
+  // Dialog pembayaran setelah berhasil daftar
+  const [payment, setPayment] = useState<{
+    registration: SlotRegView
+    holdMinutes: number
+    fee: number
+    merchantName: string
+    qrisImage: string | null
+  } | null>(null)
+  const [uploading, setUploading] = useState(false)
+  /** Kode pendaftaran yang sedang menunggu file bukti dipilih (ref, bukan state, agar tidak race) */
+  const uploadTargetRef = useRef<string | null>(null)
+  const fileRef = useRef<HTMLInputElement>(null)
+
+  /** Satu input file tersembunyi untuk SEMUA tombol kirim bukti di halaman ini */
+  function pickProofFile(code: string) {
+    uploadTargetRef.current = code
+    requestAnimationFrame(() => fileRef.current?.click())
+  }
+
+  // Cek status lewat kode
+  const [checkOpen, setCheckOpen] = useState(false)
+  const [checkCode, setCheckCode] = useState('')
+  const [checkResult, setCheckResult] = useState<SlotRegView | null>(null)
+  const [checking, setChecking] = useState(false)
+  const [checkError, setCheckError] = useState('')
+
+  const load = useCallback(async (showSpinner = false) => {
+    if (showSpinner) setRefreshing(true)
+    try {
+      const [cat, my] = await Promise.all([
+        api<{ config: SlotConfigLite; schedules: SlotScheduleView[] }>('/api/slots'),
+        api<{ registrations: SlotRegView[] }>('/api/slots/my').catch(() => ({ registrations: [] as SlotRegView[] })),
+      ])
+      setConfig(cat.config)
+      setSchedules(cat.schedules)
+      setMine(my.registrations)
+    } catch (error) {
+      if (showSpinner) {
+        toast({
+          title: 'Gagal memuat katalog',
+          description: error instanceof Error ? error.message : 'Coba lagi.',
+        })
+      }
+    } finally {
+      if (showSpinner) setRefreshing(false)
+    }
+  }, [toast])
+
+  useEffect(() => {
+    load(true)
+    const timer = setInterval(() => load(), 30_000)
+    return () => clearInterval(timer)
+  }, [load])
+
+  const openSchedules = useMemo(
+    () => (schedules ?? []).filter((s) => s.status === 'BUKA'),
+    [schedules]
+  )
+  const closedSchedules = useMemo(
+    () => (schedules ?? []).filter((s) => s.status !== 'BUKA'),
+    [schedules]
+  )
+
+  async function submitRegistration() {
+    if (!picked) return
+    setSubmitting(true)
+    try {
+      const res = await api<{
+        registration: SlotRegView
+        holdMinutes: number
+        fee: number
+        merchantName: string
+        qrisImage: string | null
+      }>('/api/slots', {
+        method: 'POST',
+        body: JSON.stringify({
+          scheduleId: picked.id,
+          teamName,
+          representative,
+        }),
+      })
+      setPicked(null)
+      setTeamName('')
+      setRepresentative('')
+      setPayment({
+        registration: res.registration,
+        holdMinutes: res.holdMinutes,
+        fee: res.fee,
+        merchantName: res.merchantName,
+        qrisImage: res.qrisImage,
+      })
+      await load()
+    } catch (error) {
+      toast({
+        title: 'Gagal mendaftar',
+        description: error instanceof Error ? error.message : 'Coba lagi.',
+      })
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  async function uploadProof(code: string, file: File | undefined) {
+    if (!file) {
+      toast({ title: 'Pilih foto bukti dulu', description: 'Screenshot bukti transfer atau QRIS berhasil.' })
+      return
+    }
+    setUploading(true)
+    try {
+      const dataUrl = await compressToDataUrl(file)
+      await api('/api/slots/proof', { method: 'POST', body: JSON.stringify({ code, dataUrl }) })
+      toast({ title: 'Bukti terkirim', description: 'Menunggu pengecekan panitia. Statusnya muncul di Daftar Saya.' })
+      uploadTargetRef.current = null
+      if (fileRef.current) fileRef.current.value = ''
+      setPayment(null)
+      await load()
+    } catch (error) {
+      toast({
+        title: 'Gagal mengirim bukti',
+        description: error instanceof Error ? error.message : 'Coba lagi.',
+      })
+    } finally {
+      setUploading(false)
+    }
+  }
+
+  async function cancelMine(code: string) {
+    try {
+      await api('/api/slots/cancel', { method: 'POST', body: JSON.stringify({ code }) })
+      toast({ title: 'Pendaftaran dibatalkan', description: 'Slotnya sudah dilepas.' })
+      await load()
+    } catch (error) {
+      toast({
+        title: 'Gagal membatalkan',
+        description: error instanceof Error ? error.message : 'Coba lagi.',
+      })
+    }
+  }
+
+  async function checkStatus() {
+    setChecking(true)
+    setCheckError('')
+    setCheckResult(null)
+    try {
+      const res = await api<{ registration: SlotRegView }>(
+        `/api/slots/status?code=${encodeURIComponent(checkCode.trim())}`
+      )
+      setCheckResult(res.registration)
+    } catch (error) {
+      setCheckError(error instanceof Error ? error.message : 'Coba lagi.')
+    } finally {
+      setChecking(false)
+    }
+  }
+
+  function copyCode(code: string) {
+    navigator.clipboard?.writeText(code).then(
+      () => toast({ title: 'Kode tersalin', description: code }),
+      () => toast({ title: 'Gagal menyalin', description: code })
+    )
+  }
+
+  function scheduleCard(s: SlotScheduleView) {
+    const full = s.remaining <= 0
+    const canRegister = s.status === 'BUKA' && !full
+    const pct = s.maxSlots > 0 ? Math.min(100, Math.round((s.taken / s.maxSlots) * 100)) : 0
+    return (
+      <article key={s.id} className="glass flex flex-col gap-3 rounded-2xl p-5">
+        <div className="flex items-start justify-between gap-3">
+          <div className="min-w-0">
+            <p className="truncate text-xs font-bold uppercase tracking-widest text-amber-200/80">{s.tournamentName}</p>
+            <p className="text-gold font-display text-lg font-black uppercase">{s.code}</p>
+          </div>
+          <Badge
+            variant="outline"
+            className={`shrink-0 text-[11px] ${
+              s.status === 'BUKA'
+                ? 'border-emerald-300/30 bg-emerald-400/10 text-emerald-200'
+                : 'border-zinc-500/30 bg-zinc-500/10 text-zinc-400'
+            }`}
+          >
+            {s.status}
+          </Badge>
+        </div>
+        <p className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-zinc-300">
+          <span className="inline-flex items-center gap-1.5">
+            <CalendarDays className="h-4 w-4 text-amber-200/70" /> {formatWibDate(s.slotDate)} · {s.slotTime} WIB
+          </span>
+        </p>
+        <div className="flex items-baseline gap-2">
+          <p className="text-2xl font-black text-amber-200">
+            {s.fee > 0 ? `Rp ${formatRupiah(s.fee)}` : 'Gratis'}
+          </p>
+          <span className="text-xs text-zinc-500">/ tim</span>
+        </div>
+        <div>
+          <div className="mb-1.5 flex items-center justify-between text-xs">
+            <span className="inline-flex items-center gap-1.5 text-zinc-400">
+              <Users className="h-3.5 w-3.5" /> {s.taken} terisi dari {s.maxSlots}
+            </span>
+            <span className={`font-bold ${full ? 'text-red-300' : 'text-emerald-300'}`}>
+              {full ? 'PENUH' : `Sisa ${s.remaining}`}
+            </span>
+          </div>
+          <div className="h-2 overflow-hidden rounded-full bg-white/10">
+            <div
+              className={`h-full rounded-full transition-all ${full ? 'bg-red-400/70' : 'bg-gradient-to-r from-amber-300 to-amber-500'}`}
+              style={{ width: `${pct}%` }}
+            />
+          </div>
+        </div>
+        <Button
+          disabled={!canRegister}
+          onClick={() => setPicked(s)}
+          className="btn-gold mt-auto w-full rounded-full border-0 font-black"
+        >
+          <Ticket className="mr-1.5 h-4 w-4" />
+          {s.status !== 'BUKA' ? 'Jadwal Ditutup' : full ? 'Slot Penuh' : 'Daftar Sekarang'}
+        </Button>
+      </article>
+    )
+  }
+
+  function myCard(r: SlotRegView) {
+    const needProof = r.status === 'MENUNGGU_BUKTI' || r.status === 'KEDALUWARSA'
+    return (
+      <div key={r.id} className="glass rounded-2xl p-5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="min-w-0">
+            <p className="text-gold font-display text-base font-black">{r.teamName}</p>
+            <p className="mt-0.5 text-xs text-zinc-400">
+              {r.scheduleCode} · {formatWibDate(r.slotDate)} · {r.slotTime} WIB · {r.tournamentName}
+            </p>
+          </div>
+          {statusBadge(r.status)}
+        </div>
+        <div className="mt-3 flex flex-wrap items-center gap-x-5 gap-y-2 text-sm">
+          <button
+            type="button"
+            onClick={() => copyCode(r.code)}
+            className="inline-flex items-center gap-1.5 font-mono font-bold text-amber-200 hover:underline"
+            title="Salin kode"
+          >
+            <Copy className="h-3.5 w-3.5" /> Kode: {r.code}
+          </button>
+          {r.slotNumber > 0 && <span className="text-zinc-400">Slot #{r.slotNumber}</span>}
+          <span className="text-zinc-400">Rp {formatRupiah(r.fee)}</span>
+          {needProof && <Countdown until={r.heldUntil} onDone={() => load()} />}
+        </div>
+        {r.status === 'DITOLAK' && r.rejectReason && (
+          <p className="mt-3 rounded-xl border border-red-300/30 bg-red-400/10 px-3 py-2 text-xs text-red-200">
+            Alasan penolakan: {r.rejectReason}
+          </p>
+        )}
+        {r.status === 'DITERIMA' && (
+          <p className="mt-3 flex items-center gap-1.5 text-xs text-emerald-300">
+            <CheckCircle2 className="h-4 w-4" /> Tim sudah masuk Daftar Tim Resmi seri ini.
+          </p>
+        )}
+        {needProof && (
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            <Button
+              size="sm"
+              disabled={uploading}
+              onClick={() => pickProofFile(r.code)}
+              className="rounded-full font-bold"
+            >
+              <Upload className="mr-1.5 h-4 w-4" />
+              {uploading ? 'Mengirim…' : r.hasProof ? 'Kirim Ulang Bukti' : 'Kirim Bukti Transfer'}
+            </Button>
+            {r.status === 'MENUNGGU_BUKTI' && (
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => cancelMine(r.code)}
+                className="rounded-full border-white/15 bg-white/[0.03] text-zinc-300 hover:bg-red-950/60 hover:text-red-300"
+              >
+                <X className="mr-1.5 h-4 w-4" /> Batalkan
+              </Button>
+            )}
+          </div>
+        )}
+        {r.status === 'MENUNGGU_VERIFIKASI' && (
+          <p className="mt-3 text-xs text-sky-200">
+            Bukti sudah dikirim{r.proofSentAt ? ` (${new Intl.DateTimeFormat('id-ID', { dateStyle: 'short', timeStyle: 'short', timeZone: 'Asia/Jakarta' }).format(new Date(r.proofSentAt))} WIB)` : ''} —
+            menunggu pengecekan panitia.
+          </p>
+        )}
+      </div>
+    )
+  }
+
+  return (
+    <div className="space-y-8">
+      {/* Satu input file untuk semua tombol "Kirim Bukti" di halaman ini */}
+      <input
+        ref={fileRef}
+        type="file"
+        accept="image/*"
+        className="hidden"
+        onChange={(e) => {
+          const file = e.target.files?.[0]
+          const target = uploadTargetRef.current
+          if (target) uploadProof(target, file)
+          e.target.value = ''
+        }}
+      />
+
+      {/* Judul + cara kerja singkat */}
+      <section className="flex flex-wrap items-start justify-between gap-4">
+        <div>
+          <h1 className="text-gold font-display text-3xl font-black uppercase sm:text-4xl">Daftar Slot</h1>
+          <p className="mt-1 max-w-xl text-sm leading-relaxed text-zinc-400">
+            Pilih jadwal, isi nama tim, bayar sesi nominal via QRIS, lalu kirim bukti.
+            Panitia cek bukti dan timmu otomatis masuk Daftar Tim Resmi seri yang dituju.
+          </p>
+        </div>
+        <div className="flex shrink-0 gap-2">
+          <Button
+            variant="outline"
+            onClick={() => setCheckOpen(true)}
+            className="rounded-full border-white/15 bg-white/[0.03] font-bold text-zinc-300 hover:bg-white/10 hover:text-amber-200"
+          >
+            <SearchCheck className="mr-1.5 h-4 w-4" /> Cek Status
+          </Button>
+          <Button
+            variant="outline"
+            onClick={() => load(true)}
+            disabled={refreshing}
+            className="rounded-full border-white/15 bg-white/[0.03] font-bold text-zinc-300 hover:bg-white/10 hover:text-amber-200"
+          >
+            <RefreshCw className={`mr-1.5 h-4 w-4 ${refreshing ? 'animate-spin' : ''}`} /> Segarkan
+          </Button>
+        </div>
+      </section>
+
+      {/* Info tahan slot & batas */}
+      {config && (
+        <div className="glass-deep flex flex-wrap items-center gap-x-6 gap-y-2 rounded-2xl px-5 py-3 text-xs text-zinc-400">
+          <span className="inline-flex items-center gap-1.5">
+            <Info className="h-4 w-4 text-amber-200/70" />
+            Slot ditahan <b className="text-zinc-200">{config.holdMinutes} menit</b> setelah mendaftar — kirim bukti sebelum waktunya habis.
+          </span>
+          <span>
+            Batas <b className="text-zinc-200">{config.maxPerUser} slot aktif</b> per pemain.
+          </span>
+          {config.merchantName && <span>Merchant: <b className="text-zinc-200">{config.merchantName}</b></span>}
+        </div>
+      )}
+
+      {/* Katalog */}
+      {schedules === null ? (
+        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          {[0, 1, 2].map((i) => (
+            <Skeleton key={i} className="h-64 rounded-2xl bg-white/10" />
+          ))}
+        </div>
+      ) : schedules.length === 0 ? (
+        <div className="glass rounded-2xl p-8 text-center text-sm text-zinc-300">
+          Belum ada jadwal slot yang dibuat panitia. Pantau halaman ini, atau hubungi
+          panitia lewat kontak di bawah halaman untuk info jadwal terbaru.
+        </div>
+      ) : (
+        <>
+          {openSchedules.length > 0 && (
+            <section className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3" aria-label="Jadwal slot terbuka">
+              {openSchedules.map(scheduleCard)}
+            </section>
+          )}
+          {closedSchedules.length > 0 && (
+            <section aria-label="Jadwal slot tutup/penuh">
+              <h2 className="mb-4 flex items-center gap-3 font-display text-sm font-black uppercase tracking-[0.22em] text-zinc-400">
+                Jadwal Ditutup / Penuh
+              </h2>
+              <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 opacity-70">
+                {closedSchedules.map(scheduleCard)}
+              </div>
+            </section>
+          )}
+        </>
+      )}
+
+      {/* Daftar saya */}
+      {mine.length > 0 && (
+        <section aria-label="Pendaftaran saya">
+          <h2 className="mb-4 flex items-center gap-3 font-display text-sm font-black uppercase tracking-[0.22em] text-amber-200">
+            <Ticket className="h-4 w-4" /> Daftar Saya
+          </h2>
+          <div className="flex flex-col gap-3">{mine.map(myCard)}</div>
+        </section>
+      )}
+
+      {/* Dialog: form pendaftaran */}
+      <Dialog open={picked !== null} onOpenChange={(open) => !open && setPicked(null)}>
+        <DialogContent className="max-h-[90vh] overflow-y-auto border-white/10 bg-[#0b0d13]/95 backdrop-blur-xl sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle className="text-gold font-display uppercase tracking-wide">
+              Daftar — {picked?.code}
+            </DialogTitle>
+            <DialogDescription className="text-zinc-400">
+              {picked?.tournamentName} · {picked ? formatWibDate(picked.slotDate) : ''} · {picked?.slotTime} WIB
+            </DialogDescription>
+          </DialogHeader>
+          {picked && (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault()
+                submitRegistration()
+              }}
+              className="space-y-4"
+            >
+              <div className="glass-deep rounded-xl px-4 py-3 text-sm">
+                Biaya pendaftaran:{' '}
+                <b className="text-amber-200">
+                  {picked.fee > 0 ? `Rp ${formatRupiah(picked.fee)}` : 'Gratis'}
+                </b>{' '}
+                · sisa slot <b className="text-emerald-300">{picked.remaining}</b>
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="slot-team" className="text-zinc-300">Nama Tim</Label>
+                <Input
+                  id="slot-team"
+                  value={teamName}
+                  onChange={(e) => setTeamName(e.target.value)}
+                  placeholder="Contoh: RRQ Hoshi"
+                  minLength={3}
+                  maxLength={30}
+                  required
+                  className="border-white/10 bg-black/40 text-zinc-100 placeholder:text-zinc-600 focus-visible:ring-amber-300/40"
+                />
+                <p className="text-[11px] text-zinc-500">3-30 karakter. Satu nama tim hanya boleh dipakai sekali di jadwal ini.</p>
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="slot-rep" className="text-zinc-300">Nick Perwakilan</Label>
+                <Input
+                  id="slot-rep"
+                  value={representative}
+                  onChange={(e) => setRepresentative(e.target.value)}
+                  placeholder="Contoh: Budi07"
+                  minLength={2}
+                  maxLength={20}
+                  required
+                  className="border-white/10 bg-black/40 text-zinc-100 placeholder:text-zinc-600 focus-visible:ring-amber-300/40"
+                />
+                <p className="text-[11px] text-zinc-500">Nick ID pemain yang mewakili tim (2-20 karakter).</p>
+              </div>
+              <Button type="submit" disabled={submitting} className="btn-gold w-full rounded-full border-0 font-black">
+                {submitting ? 'Menyimpan…' : 'Ambil Slot Sekarang'}
+              </Button>
+              <p className="text-center text-[11px] text-zinc-500">
+                Setelah ini slot ditahan {config?.holdMinutes ?? 30} menit dan QRIS pembayaran muncul.
+              </p>
+            </form>
+          )}
+        </DialogContent>
+      </Dialog>
+
+      {/* Dialog: pembayaran + kirim bukti */}
+      <Dialog open={payment !== null} onOpenChange={(open) => !open && setPayment(null)}>
+        <DialogContent className="max-h-[90vh] overflow-y-auto border-white/10 bg-[#0b0d13]/95 backdrop-blur-xl sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle className="text-gold font-display uppercase tracking-wide">
+              Bayar & Kirim Bukti
+            </DialogTitle>
+            <DialogDescription className="text-zinc-400">
+              Slot ditahan selama {payment?.holdMinutes ?? 30} menit — kirim bukti sebelum waktunya habis.
+            </DialogDescription>
+          </DialogHeader>
+          {payment && (
+            <div className="space-y-4">
+              <div className="glass-deep flex items-center justify-between gap-3 rounded-xl px-4 py-3">
+                <div>
+                  <p className="text-xs text-zinc-400">Kode pendaftaran</p>
+                  <p className="font-mono text-xl font-black tracking-widest text-amber-200">{payment.registration.code}</p>
+                </div>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => copyCode(payment.registration.code)}
+                  className="rounded-full border-white/15 bg-white/[0.03] text-zinc-300 hover:bg-white/10"
+                >
+                  <Copy className="mr-1 h-3.5 w-3.5" /> Salin
+                </Button>
+              </div>
+              <div className="grid grid-cols-2 gap-3 text-sm">
+                <div className="glass-deep rounded-xl px-4 py-3">
+                  <p className="text-xs text-zinc-400">Total bayar</p>
+                  <p className="font-black text-amber-200">
+                    {payment.fee > 0 ? `Rp ${formatRupiah(payment.fee)}` : 'Gratis'}
+                  </p>
+                </div>
+                <div className="glass-deep rounded-xl px-4 py-3">
+                  <p className="text-xs text-zinc-400">Waktu tersisa</p>
+                  <Countdown until={payment.registration.heldUntil} onDone={() => load()} />
+                </div>
+              </div>
+              {payment.qrisImage ? (
+                <div className="space-y-2 text-center">
+                  <img
+                    src={payment.qrisImage}
+                    alt="QRIS pembayaran"
+                    className="mx-auto max-h-72 w-auto rounded-xl border border-white/10 bg-white p-2"
+                  />
+                  <p className="text-xs text-zinc-400">
+                    Scan QRIS di atas{payment.merchantName ? ` (a/n ${payment.merchantName})` : ''} — nominal{" "}
+                    <b className="text-amber-200">{payment.fee > 0 ? `Rp ${formatRupiah(payment.fee)}` : 'sesuai kesepakatan'}</b>.
+                  </p>
+                </div>
+              ) : (
+                <div className="glass-deep rounded-xl px-4 py-3 text-xs leading-relaxed text-zinc-300">
+                  <p className="flex items-start gap-1.5">
+                    <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-200" />
+                    QRIS belum dipasang panitia. Transfer manual ke rekening panitia
+                    (lihat kontak di bawah halaman) dan cantumkan kode{' '}
+                    <b className="font-mono text-amber-200">{payment.registration.code}</b> pada berita transfer.
+                  </p>
+                </div>
+              )}
+              <div className="space-y-2">
+                <Button
+                  onClick={() => pickProofFile(payment.registration.code)}
+                  disabled={uploading}
+                  className="btn-gold w-full rounded-full border-0 font-black"
+                >
+                  <Upload className="mr-1.5 h-4 w-4" />
+                  {uploading ? 'Mengirim…' : 'Kirim Foto Bukti Transfer'}
+                </Button>
+                <p className="text-center text-[11px] text-zinc-500">
+                  Screenshot bukti transfer/QRIS berhasil. Setelah terkirim, status di
+                  &quot;Daftar Saya&quot; berubah jadi Menunggu Pengecekan.
+                </p>
+                <Button
+                  variant="outline"
+                  onClick={() => setPayment(null)}
+                  className="w-full rounded-full border-white/15 bg-white/[0.03] font-bold text-zinc-300 hover:bg-white/10"
+                >
+                  Nanti Saja (tetap di Daftar Saya)
+                </Button>
+              </div>
+            </div>
+          )}
+        </DialogContent>
+      </Dialog>
+
+      {/* Dialog: cek status lewat kode */}
+      <Dialog open={checkOpen} onOpenChange={(open) => !open && setCheckOpen(false)}>
+        <DialogContent className="border-white/10 bg-[#0b0d13]/95 backdrop-blur-xl sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle className="text-gold font-display uppercase tracking-wide">Cek Status Slot</DialogTitle>
+            <DialogDescription className="text-zinc-400">
+              Masukkan kode pendaftaran (6 karakter) yang kamu terima waktu mendaftar.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3">
+            <div className="flex gap-2">
+              <Input
+                value={checkCode}
+                onChange={(e) => setCheckCode(e.target.value.toUpperCase())}
+                placeholder="Contoh: H7KM2P"
+                maxLength={10}
+                className="border-white/10 bg-black/40 font-mono uppercase tracking-widest text-zinc-100 placeholder:text-zinc-600 focus-visible:ring-amber-300/40"
+              />
+              <Button onClick={checkStatus} disabled={checking || checkCode.trim().length < 4} className="btn-gold shrink-0 rounded-full border-0 font-black">
+                {checking ? '…' : 'Cek'}
+              </Button>
+            </div>
+            {checkError && (
+              <p className="rounded-xl border border-red-300/30 bg-red-400/10 px-3 py-2 text-xs text-red-200">{checkError}</p>
+            )}
+            {checkResult && (
+              <div className="glass-deep rounded-xl p-4 text-sm">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="font-black text-zinc-100">{checkResult.teamName}</p>
+                  {statusBadge(checkResult.status)}
+                </div>
+                <p className="mt-1 text-xs text-zinc-400">
+                  {checkResult.scheduleCode} · {formatWibDate(checkResult.slotDate)} · {checkResult.slotTime} WIB · {checkResult.tournamentName}
+                </p>
+                <p className="mt-2 text-xs text-zinc-400">
+                  Perwakilan: <b className="text-zinc-200">{checkResult.representative}</b> · Rp {formatRupiah(checkResult.fee)}
+                  {checkResult.slotNumber > 0 ? ` · Slot #${checkResult.slotNumber}` : ''}
+                </p>
+                {checkResult.status === 'DITOLAK' && checkResult.rejectReason && (
+                  <p className="mt-2 text-xs text-red-200">Alasan: {checkResult.rejectReason}</p>
+                )}
+                {checkResult.status === 'MENUNGGU_BUKTI' && (
+                  <p className="mt-2 text-xs text-amber-200">
+                    Kirim bukti dari browser tempat mendaftar (menu Daftar Saya) sebelum waktu tahan habis.
+                  </p>
+                )}
+              </div>
+            )}
+          </div>
+        </DialogContent>
+      </Dialog>
+    </div>
+  )
+}

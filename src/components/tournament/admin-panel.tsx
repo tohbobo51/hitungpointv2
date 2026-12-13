@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { compressToDataUrl } from '@/lib/compress-image'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -29,7 +29,6 @@ import { Separator } from '@/components/ui/separator'
 import { useToast } from '@/hooks/use-toast'
 import {
   AlertTriangle,
-  ArrowLeftRight,
   Calculator,
   Camera,
   Check,
@@ -38,6 +37,8 @@ import {
   ImagePlus,
   KeyRound,
   Layers,
+  Link2,
+  MessageSquare,
   Pencil,
   Plus,
   RefreshCcw,
@@ -45,11 +46,18 @@ import {
   ShieldCheck,
   Sparkles,
   Trash2,
+  Undo2,
   X,
 } from 'lucide-react'
 import { placementPoint, type MatchWithResults } from '@/lib/tournament'
-import { matchRoster } from '@/lib/roster'
+import {
+  matchRosterEntry,
+  parseRosterLines,
+  formatRosterLine,
+  type RosterTeam,
+} from '@/lib/roster'
 import type { TournamentInfo } from '@/app/page'
+import { SlotAdmin } from '@/components/tournament/slot-admin'
 
 interface DraftRow {
   rank: string
@@ -65,6 +73,12 @@ export interface MatchLogEntry {
   before: string | null
   after: string | null
   createdAt: string
+}
+
+interface DeletedMatch {
+  matchNumber: number
+  deletedAt: string | null
+  deletedBy: string | null
 }
 
 interface AdminPanelProps {
@@ -101,17 +115,27 @@ export function AdminPanel({
   const [parsing, setParsing] = useState(false)
   const [saving, setSaving] = useState(false)
 
-  // Daftar tim resmi (roster) seri aktif
-  const [roster, setRoster] = useState<string[]>([])
+  // Daftar tim resmi (roster) seri aktif: nama tim + nama pemain/perwakilan
+  const [roster, setRoster] = useState<RosterTeam[]>([])
   const [rosterDraft, setRosterDraft] = useState('')
   const [rosterLoading, setRosterLoading] = useState(false)
   const [savingRoster, setSavingRoster] = useState(false)
+  const [buildingRoster, setBuildingRoster] = useState(false)
+  const rosterImageRef = useRef<HTMLInputElement>(null)
   const [confirmSaveOpen, setConfirmSaveOpen] = useState(false)
 
-  // Alias nama tim
-  const [aliasDraft, setAliasDraft] = useState('')
-  const [aliasCount, setAliasCount] = useState(0)
-  const [savingAlias, setSavingAlias] = useState(false)
+  // Match terhapus (soft delete) + pulihkan
+  const [deletedMatches, setDeletedMatches] = useState<DeletedMatch[]>([])
+  const [restoring, setRestoring] = useState<number | null>(null)
+
+  // Bot WhatsApp/Telegram
+  const [botCode, setBotCode] = useState('')
+  const [botExpiry, setBotExpiry] = useState<string | null>(null)
+  const [botLoading, setBotLoading] = useState(false)
+  const [, setBotTick] = useState(0)
+  // Pasang webhook Telegram (setWebhook + secret + menu perintah)
+  const [webhookLoading, setWebhookLoading] = useState(false)
+  const [webhookInfo, setWebhookInfo] = useState<string | null>(null)
 
   // Kode akses panitia (/scorer)
   const [scorerCodeDraft, setScorerCodeDraft] = useState('')
@@ -127,6 +151,14 @@ export function AdminPanel({
   const [creating, setCreating] = useState(false)
   const [renaming, setRenaming] = useState(false)
   const [renameValue, setRenameValue] = useState('')
+  // Sistem seri: Biasa / Champion Rush (kolom Tournament.rushPoint & rushMaxMatch)
+  const [rushSystem, setRushSystem] = useState<'biasa' | 'rush'>('biasa')
+  const [rushPoint, setRushPoint] = useState('80')
+  const [rushMaxMatch, setRushMaxMatch] = useState('8')
+  const [rushSaving, setRushSaving] = useState(false)
+  const [changingStatus, setChangingStatus] = useState(false)
+  const selectedSession = tournaments.find((t) => t.id === tournamentId)
+  const locked = selectedSession?.status === 'SELESAI'
 
   const file1Ref = useRef<HTMLInputElement>(null)
   const file2Ref = useRef<HTMLInputElement>(null)
@@ -144,9 +176,10 @@ export function AdminPanel({
       .then((r) => r.json())
       .then((data) => {
         if (cancelled) return
-        const teams: Array<{ name: string }> = data?.teams ?? []
-        setRoster(teams.map((t) => t.name))
-        setRosterDraft(teams.map((t) => t.name).join('\n'))
+        const teams: Array<{ name: string; players?: string[] }> = data?.teams ?? []
+        const next: RosterTeam[] = teams.map((t) => ({ name: t.name, players: t.players ?? [] }))
+        setRoster(next)
+        setRosterDraft(next.map(formatRosterLine).join('\n'))
       })
       .catch(() => {})
       .finally(() => {
@@ -157,17 +190,69 @@ export function AdminPanel({
     }
   }, [tournamentId])
 
+  // ---------------- Muat match terhapus (soft delete) ----------------
+  useEffect(() => {
+    if (!tournamentId) {
+      setDeletedMatches([])
+      return
+    }
+    let cancelled = false
+    fetch(`/api/matches?tournamentId=${encodeURIComponent(tournamentId)}&includeDeleted=1`)
+      .then((r) => (r.ok ? r.json() : { matches: [] }))
+      .then((data) => {
+        if (cancelled) return
+        const all = (data?.matches ?? []) as DeletedMatch[]
+        setDeletedMatches(all.filter((m) => m.deletedAt))
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [tournamentId, matches.length])
+
+  // ---------------- Kode pairing bot aktif ----------------
+  useEffect(() => {
+    if (!tournamentId) {
+      setBotCode('')
+      setBotExpiry(null)
+      return
+    }
+    let cancelled = false
+    fetch(`/api/bot/pairing?tournamentId=${encodeURIComponent(tournamentId)}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (cancelled) return
+        setBotCode(data?.code ?? '')
+        setBotExpiry(data?.expiresAt ?? null)
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [tournamentId, matches.length])
+
+  // Detik kedaluwarsa kode bot
+  useEffect(() => {
+    if (!botExpiry) return
+    const t = setInterval(() => setBotTick((v) => v + 1), 1000)
+    return () => clearInterval(t)
+  }, [botExpiry])
+
   // ---------------- Validasi roster ----------------
   const flagFor = (name: string) => {
     if (roster.length === 0 || !name.trim()) return null
-    return matchRoster(name, roster)
+    return matchRosterEntry(name, roster)
   }
+  const rosterPlayerCount = useMemo(
+    () => roster.reduce((total, team) => total + (team.players?.length ?? 0), 0),
+    [roster]
+  )
   const unknownTeams = rows
     .filter((r) => flagFor(r.teamName)?.status === 'unknown')
     .map((r) => r.teamName.trim())
   const unknownCount = unknownTeams.length
 
-  // ---------------- Muat alias & riwayat versi ----------------
+  // ---------------- Muat riwayat versi ----------------
   const refreshLogs = useCallback((tid: string) => {
     if (!tid) return
     fetch(`/api/logs?tournamentId=${encodeURIComponent(tid)}`)
@@ -178,25 +263,10 @@ export function AdminPanel({
 
   useEffect(() => {
     if (!tournamentId) {
-      setAliasDraft('')
-      setAliasCount(0)
       setLogs([])
       return
     }
-    let cancelled = false
-    fetch(`/api/tournaments/${tournamentId}/aliases`)
-      .then((r) => (r.ok ? r.json() : { aliases: [] }))
-      .then((data) => {
-        if (cancelled) return
-        const list: Array<{ alias: string; officialName: string }> = data?.aliases ?? []
-        setAliasCount(list.length)
-        setAliasDraft(list.map((a) => `${a.alias} = ${a.officialName}`).join('\n'))
-      })
-      .catch(() => {})
     refreshLogs(tournamentId)
-    return () => {
-      cancelled = true
-    }
   }, [tournamentId, matches.length, refreshLogs])
 
   // Muat kode akses panitia (hanya dikirim server ke admin)
@@ -269,7 +339,12 @@ export function AdminPanel({
       const res = await fetch('/api/parse', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ images: active, roster }),
+        body: JSON.stringify({
+          images: active,
+          rosterTeams: roster,
+          tournamentId,
+          matchNumber: Number(matchNumber) || null,
+        }),
       })
       if (res.status === 401) {
         throw new Error('Sesi admin habis. Muat ulang halaman lalu login kembali.')
@@ -294,6 +369,17 @@ export function AdminPanel({
             ? `${results.length} tim terdeteksi — ${foreign} tim TIDAK ada di daftar resmi seri ini (tanda merah).`
             : `${results.length} tim terdeteksi. Periksa dan edit bila perlu sebelum menyimpan.`,
       })
+      const duplicates = (data?.duplicates ?? []) as Array<{ matchNumber: number | null }>
+      if (duplicates.length > 0) {
+        const nums = duplicates
+          .map((d) => (d.matchNumber ? `Match ${d.matchNumber}` : 'match tanpa nomor'))
+          .join(', ')
+        toast({
+          title: '⚠️ Screenshot sudah pernah dipakai',
+          description: `Gambar ini tercatat sebelumnya (${nums}). Cek nomor match agar tidak tersimpan dua kali.`,
+          variant: 'destructive',
+        })
+      }
     } catch (e) {
       toast({
         title: 'Parsing AI gagal',
@@ -426,6 +512,94 @@ export function AdminPanel({
     }
   }
 
+  // ---------------- Pulihkan match terhapus ----------------
+  const restoreMatch = async (num: number) => {
+    setRestoring(num)
+    try {
+      const res = await fetch(
+        `/api/matches/${num}/restore?tournamentId=${encodeURIComponent(tournamentId)}`,
+        { method: 'POST' }
+      )
+      const data = await res.json()
+      if (!res.ok) throw new Error(data?.error || 'Gagal memulihkan match.')
+      toast({
+        title: `Match ${num} dipulihkan`,
+        description: 'Hasil match kembali masuk ke klasemen.',
+      })
+      refreshLogs(tournamentId)
+      await onDataChanged()
+    } catch (e) {
+      toast({
+        title: 'Gagal memulihkan',
+        description: e instanceof Error ? e.message : 'Terjadi kesalahan.',
+        variant: 'destructive',
+      })
+    } finally {
+      setRestoring(null)
+    }
+  }
+
+  // ---------------- Bot WhatsApp/Telegram ----------------
+  const createBotPairing = async () => {
+    if (!tournamentId) return
+    setBotLoading(true)
+    try {
+      const res = await fetch('/api/bot/pairing', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ tournamentId }),
+      })
+      const data = await res.json()
+      if (!res.ok) throw new Error(data?.error || 'Gagal membuat kode pairing.')
+      setBotCode(data.code)
+      setBotExpiry(data.expiresAt)
+      toast({
+        title: 'Kode pairing dibuat',
+        description: 'Kode berlaku 15 menit — kirim BIND <KODE> ke bot dari chat panitia.',
+      })
+    } catch (e) {
+      toast({
+        title: 'Gagal membuat kode',
+        description: e instanceof Error ? e.message : 'Terjadi kesalahan.',
+        variant: 'destructive',
+      })
+    } finally {
+      setBotLoading(false)
+    }
+  }
+
+  // Pasang webhook Telegram: setWebhook (dengan secret token) + menu perintah
+  const installTelegramWebhook = async () => {
+    setWebhookLoading(true)
+    try {
+      const res = await fetch('/api/bot/telegram/webhook', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      })
+      const data = await res.json()
+      if (!res.ok) throw new Error(data?.error || 'Gagal memasang webhook.')
+      const info = data?.info as { pending_update_count?: number; last_error_message?: string } | null
+      setWebhookInfo(
+        info && !info.last_error_message
+          ? `Webhook aktif${typeof info.pending_update_count === 'number' ? ` · ${info.pending_update_count} update menunggu` : ''}`
+          : 'Webhook terpasang'
+      )
+      toast({
+        title: 'Webhook terpasang',
+        description: 'setWebhook + secret token + menu perintah sudah diset ke Telegram.',
+      })
+    } catch (e) {
+      toast({
+        title: 'Gagal memasang webhook',
+        description: e instanceof Error ? e.message : 'Terjadi kesalahan.',
+        variant: 'destructive',
+      })
+    } finally {
+      setWebhookLoading(false)
+    }
+  }
+
   // ---------------- Kelola turnamen ----------------
   const createTournaments = async (names: string[]) => {
     if (names.length === 0) {
@@ -551,102 +725,178 @@ export function AdminPanel({
     }
   }
 
+  // ---------------- Muat sistem seri saat seri berganti ----------------
+  useEffect(() => {
+    if (!tournamentId) return
+    let cancelled = false
+    fetch(`/api/tournaments/${encodeURIComponent(tournamentId)}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (cancelled || !data?.tournament) return
+        const rp = Number(data.tournament.rushPoint) || 0
+        const rm = Number(data.tournament.rushMaxMatch) || 0
+        setRushSystem(rp >= 10 ? 'rush' : 'biasa')
+        setRushPoint(rp >= 10 ? String(rp) : '80')
+        setRushMaxMatch(rm > 0 ? String(rm) : '0')
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [tournamentId])
+
+  const saveRush = async () => {
+    if (!tournamentId) return
+    const point = rushSystem === 'rush' ? Math.round(Number(rushPoint)) : 0
+    const cap = rushSystem === 'rush' ? Math.round(Number(rushMaxMatch)) : 0
+    if (rushSystem === 'rush') {
+      if (!Number.isFinite(point) || point < 10 || point > 500) {
+        toast({ title: 'Target poin tidak valid', description: 'Isi antara 10 sampai 500 (umumnya 80 atau 90).', variant: 'destructive' })
+        return
+      }
+      if (!Number.isFinite(cap) || cap < 0 || cap > 30) {
+        toast({ title: 'Batas match tidak valid', description: 'Isi antara 0 (unlimited) sampai 30.', variant: 'destructive' })
+        return
+      }
+    }
+    setRushSaving(true)
+    try {
+      const res = await fetch(`/api/tournaments/${tournamentId}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ rushPoint: point, rushMaxMatch: cap }),
+      })
+      const data = await res.json()
+      if (!res.ok) throw new Error(data?.error || 'Gagal menyimpan sistem seri.')
+      toast({
+        title: rushSystem === 'rush' ? `Champion Rush aktif — target ${point} poin` : 'Sistem seri: Biasa',
+        description:
+          rushSystem === 'rush'
+            ? cap > 0
+              ? `Batas ${cap} match — bila tak ada Booyah setelah lolos target, juara = poin terbanyak.`
+              : 'Unlimited match — main terus sampai ada tim lolos target meraih Booyah.'
+            : 'Klasemen dihitung seperti biasa tanpa aturan Champion Rush.',
+      })
+      await onDataChanged()
+    } catch (e) {
+      toast({
+        title: 'Gagal menyimpan sistem seri',
+        description: e instanceof Error ? e.message : 'Terjadi kesalahan.',
+        variant: 'destructive',
+      })
+    } finally {
+      setRushSaving(false)
+    }
+  }
+
   // ---------------- Daftar tim resmi ----------------
-  const saveRoster = async () => {
+  const applyRoster = (teams: Array<{ name: string; players?: string[] }>) => {
+    const next: RosterTeam[] = teams.map((t) => ({ name: t.name, players: t.players ?? [] }))
+    setRoster(next)
+    setRosterDraft(next.map(formatRosterLine).join('\n'))
+    return next
+  }
+
+  const persistRoster = async (parsed: RosterTeam[]): Promise<boolean> => {
     if (!tournamentId) {
       toast({
         title: 'Pilih seri dulu',
         description: 'Klik salah satu chip seri sebelum mengisi daftar tim.',
         variant: 'destructive',
       })
-      return
+      return false
     }
-    const names = rosterDraft
-      .split('\n')
-      .map((s) => s.trim())
-      .filter(Boolean)
     setSavingRoster(true)
     try {
       const res = await fetch(`/api/tournaments/${tournamentId}/teams`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ names }),
+        body: JSON.stringify({
+          teams: parsed.map((t) => ({ name: t.name, players: t.players ?? [] })),
+        }),
       })
       const data = await res.json()
       if (!res.ok) throw new Error(data?.error || 'Gagal menyimpan daftar tim.')
-      const teams: Array<{ name: string }> = data?.teams ?? []
-      setRoster(teams.map((t) => t.name))
-      setRosterDraft(teams.map((t) => t.name).join('\n'))
+      const teams: Array<{ name: string; players?: string[] }> = data?.teams ?? []
+      applyRoster(teams)
       toast({
         title: 'Daftar tim resmi tersimpan',
-        description: `${teams.length} tim terdaftar untuk ${tournamentName}. AI hanya menerima tim dari daftar ini.`,
+        description: `${teams.length} tim terdaftar untuk ${tournamentName}. AI mengenali nama tim maupun nama pemainnya.`,
       })
+      return true
     } catch (e) {
       toast({
         title: 'Gagal menyimpan daftar tim',
         description: e instanceof Error ? e.message : 'Terjadi kesalahan.',
         variant: 'destructive',
       })
+      return false
     } finally {
       setSavingRoster(false)
     }
   }
 
-  // ---------------- Alias nama tim ----------------
-  const saveAlias = async () => {
-    if (!tournamentId) {
-      toast({ title: 'Pilih seri dulu', variant: 'destructive' })
+  const saveRoster = async () => {
+    const parsed = parseRosterLines(rosterDraft)
+    if (parsed.length === 0) {
+      toast({
+        title: 'Daftar masih kosong',
+        description: 'Tulis nama tim per baris, atau NamaTim=Perwakilan1, Perwakilan2.',
+        variant: 'destructive',
+      })
       return
     }
-    const aliases: Array<{ alias: string; officialName: string }> = []
-    for (const line of aliasDraft.split('\n')) {
-      const t = line.trim()
-      if (!t) continue
-      const sepIdx = t.search(/=|:/)
-      if (sepIdx === -1) {
-        toast({
-          title: 'Format alias salah',
-          description: `Baris "${t}" tidak memakai tanda =. Contoh benar: EVOS = EVOS Legends`,
-          variant: 'destructive',
-        })
-        return
-      }
-      const alias = t.slice(0, sepIdx).trim()
-      const officialName = t.slice(sepIdx + 1).trim()
-      if (!alias || !officialName) {
-        toast({
-          title: 'Format alias salah',
-          description: `Baris "${t}" tidak lengkap. Contoh benar: EVOS = EVOS Legends`,
-          variant: 'destructive',
-        })
-        return
-      }
-      aliases.push({ alias, officialName })
-    }
-    setSavingAlias(true)
-    try {
-      const res = await fetch(`/api/tournaments/${tournamentId}/aliases`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ aliases }),
-      })
-      const data = await res.json()
-      if (!res.ok) throw new Error(data?.error || 'Gagal menyimpan alias.')
-      const list: Array<{ alias: string; officialName: string }> = data?.aliases ?? []
-      setAliasCount(list.length)
-      setAliasDraft(list.map((a) => `${a.alias} = ${a.officialName}`).join('\n'))
+    await persistRoster(parsed)
+  }
+
+  // Bangun daftar tim + perwakilan otomatis dari screenshot (AI)
+  const buildRosterFromImages = async (files: FileList | null) => {
+    if (!files || files.length === 0) return
+    if (files.length > 2) {
       toast({
-        title: 'Alias tersimpan',
-        description: `${list.length} alias aktif — dipakai otomatis saat menyimpan match di seri ini.`,
+        title: 'Terlalu banyak gambar',
+        description: 'Maksimal 2 screenshot daftar tim.',
+        variant: 'destructive',
       })
+      return
+    }
+    setBuildingRoster(true)
+    try {
+      const images = await Promise.all(
+        Array.from(files).map(async (file) => {
+          if (!file.type.startsWith('image/')) throw new Error('File harus berupa gambar.')
+          if (file.size > 8 * 1024 * 1024) throw new Error('Maksimal 8MB per gambar.')
+          return compressToDataUrl(file)
+        })
+      )
+      const res = await fetch('/api/parse/roster', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ images }),
+      })
+      if (res.status === 401) throw new Error('Sesi admin habis. Muat ulang halaman lalu login kembali.')
+      const data = await res.json()
+      if (!res.ok) throw new Error(data?.error || 'Gagal membaca daftar tim.')
+      const teams: Array<{ name: string; players?: string[] }> = data?.teams ?? []
+      if (teams.length === 0) throw new Error('AI tidak menemukan daftar tim pada screenshot.')
+      const parsed: RosterTeam[] = teams.map((t) => ({ name: t.name, players: t.players ?? [] }))
+      applyRoster(parsed)
+      // Langsung simpan supaya daftar resmi terisi otomatis (masih bisa diedit lalu disimpan ulang)
+      const saved = await persistRoster(parsed)
+      if (saved) {
+        toast({
+          title: `${teams.length} tim terbaca dari screenshot`,
+          description: 'Daftar tim resmi sudah terisi dan tersimpan. Periksa kembali bila ada yang keliru.',
+        })
+      }
     } catch (e) {
       toast({
-        title: 'Gagal menyimpan alias',
+        title: 'Gagal membangun daftar tim',
         description: e instanceof Error ? e.message : 'Terjadi kesalahan.',
         variant: 'destructive',
       })
     } finally {
-      setSavingAlias(false)
+      setBuildingRoster(false)
     }
   }
 
@@ -717,10 +967,51 @@ export function AdminPanel({
 
   const existingNumbers = matches.map((m) => m.matchNumber)
 
+  const changeSessionStatus = async (action: 'start' | 'close' | 'reopen') => {
+    if (!tournamentId) return
+    setChangingStatus(true)
+    try {
+      const res = await fetch(`/api/tournaments/${encodeURIComponent(tournamentId)}/lifecycle`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action }),
+      })
+      const data = await res.json()
+      if (!res.ok) throw new Error(data?.error || 'Gagal mengubah status sesi.')
+      await onDataChanged()
+      toast({ title: action === 'close' ? 'Sesi ditutup' : action === 'reopen' ? 'Sesi dibuka kembali' : 'Sesi dimulai', description: action === 'close' ? 'Hasil akhir disimpan dan perubahan dikunci.' : 'Status sesi berhasil diperbarui.' })
+    } catch (error) {
+      toast({ title: 'Status sesi tidak berubah', description: error instanceof Error ? error.message : 'Terjadi kesalahan.', variant: 'destructive' })
+    } finally {
+      setChangingStatus(false)
+    }
+  }
+
   return (
     <div className="grid gap-4 lg:grid-cols-5">
       {/* ---------- Kolom kiri: input match ---------- */}
       <div className="space-y-4 lg:col-span-3">
+        {selectedSession && (
+          <Card className="glass rounded-2xl border-white/10">
+            <CardHeader>
+              <CardTitle className="text-base">Status sesi: {selectedSession.status === 'SELESAI' ? 'Selesai' : selectedSession.status === 'AKAN_DATANG' ? 'Akan datang' : 'Berlangsung'}</CardTitle>
+              <CardDescription>{locked ? 'Hasil terkunci. Buka kembali untuk melakukan koreksi; snapshot sebelumnya tetap disimpan.' : 'Tutup sesi untuk menyimpan hasil akhir dan mengunci perubahan.'}</CardDescription>
+            </CardHeader>
+            <CardContent>
+              <AlertDialog>
+                <AlertDialogTrigger asChild><Button disabled={changingStatus} variant="outline">{locked ? 'Buka Kembali' : selectedSession.status === 'AKAN_DATANG' ? 'Mulai Sesi' : 'Tutup Sesi'}</Button></AlertDialogTrigger>
+                <AlertDialogContent>
+                  <AlertDialogHeader>
+                    <AlertDialogTitle>{locked ? 'Buka kembali sesi ini?' : selectedSession.status === 'AKAN_DATANG' ? 'Mulai sesi ini?' : 'Tutup sesi ini?'}</AlertDialogTitle>
+                    <AlertDialogDescription>{locked ? 'Admin dan panitia dapat mengoreksi hasil. Arsip sebelumnya tetap tersimpan sampai sesi ditutup kembali.' : 'Penutupan menyimpan snapshot klasemen dan mengunci perubahan match dan tim.'}</AlertDialogDescription>
+                  </AlertDialogHeader>
+                  <AlertDialogFooter>
+                    <AlertDialogCancel>Batal</AlertDialogCancel>
+                    <AlertDialogAction onClick={() => changeSessionStatus(locked ? 'reopen' : selectedSession.status === 'AKAN_DATANG' ? 'start' : 'close')}>Lanjutkan</AlertDialogAction>
+                  </AlertDialogFooter>
+                </AlertDialogContent>
+              </AlertDialog>
+            </CardContent>
+          </Card>
+        )}
         <Card className="glass rounded-2xl border-white/10">
           <CardHeader className="pb-4">
             <CardTitle className="flex flex-wrap items-center gap-2 text-lg">
@@ -858,13 +1149,13 @@ export function AdminPanel({
                 <table className="w-full text-sm">
                   <thead className="sticky top-0 bg-[#0b0d14] text-xs uppercase tracking-wide text-zinc-400">
                     <tr>
-                      <th className="w-16 px-2 py-2 text-center font-semibold">Rank</th>
+                      <th className="w-12 px-1.5 py-2 text-center font-semibold sm:w-14 sm:px-2">Rank</th>
                       <th className="px-2 py-2 text-left font-semibold">Nama Tim</th>
-                      <th className="w-20 px-2 py-2 text-center font-semibold">Kill</th>
-                      <th className="w-14 px-2 py-2 text-center font-semibold">PP</th>
-                      <th className="w-14 px-2 py-2 text-center font-semibold">KP</th>
-                      <th className="w-16 px-2 py-2 text-center font-semibold text-amber-300">TP</th>
-                      <th className="w-10 px-2 py-2" />
+                      <th className="w-12 px-1.5 py-2 text-center font-semibold sm:w-16 sm:px-2">Kill</th>
+                      <th className="hidden w-14 px-2 py-2 text-center font-semibold sm:table-cell">PP</th>
+                      <th className="hidden w-14 px-2 py-2 text-center font-semibold sm:table-cell">KP</th>
+                      <th className="w-12 px-1.5 py-2 text-center font-semibold text-amber-300 sm:w-16 sm:px-2">TP</th>
+                      <th className="w-8 px-1 py-2 sm:w-10 sm:px-2" />
                     </tr>
                   </thead>
                   <tbody>
@@ -876,17 +1167,18 @@ export function AdminPanel({
                       return (
                         <tr
                           key={i}
-                          className="border-t border-white/5 [&_input]:h-8 [&_input]:rounded-md [&_input]:border [&_input]:border-white/10 [&_input]:bg-black/40 [&_input]:px-2 [&_input]:text-sm [&_input]:text-zinc-100"
+                          className="border-t border-white/5 [&_input]:h-10 [&_input]:rounded-md [&_input]:border [&_input]:border-white/10 [&_input]:bg-black/40 [&_input]:px-2 [&_input]:text-base [&_input]:text-zinc-100 sm:[&_input]:h-8 sm:[&_input]:text-sm"
                         >
-                          <td className="px-2 py-1.5 text-center">
+                          <td className="px-1.5 py-1.5 text-center sm:px-2">
                             <input
                               type="number"
+                              inputMode="numeric"
                               min={1}
                               value={row.rank}
                               onChange={(e) =>
                                 updateRow(i, { rank: e.target.value })
                               }
-                              className="w-12 text-center"
+                              className="w-10 text-center sm:w-12"
                               aria-label={`Rank tim baris ${i + 1}`}
                             />
                           </td>
@@ -896,7 +1188,7 @@ export function AdminPanel({
                               onChange={(e) =>
                                 updateRow(i, { teamName: e.target.value })
                               }
-                              className={`w-full ${
+                              className={`w-full min-w-0 ${
                                 flagFor(row.teamName)?.status === 'unknown'
                                   ? 'border-red-400/60'
                                   : ''
@@ -930,28 +1222,29 @@ export function AdminPanel({
                               return null
                             })()}
                           </td>
-                          <td className="px-2 py-1.5 text-center">
+                          <td className="px-1.5 py-1.5 text-center sm:px-2">
                             <input
                               type="number"
+                              inputMode="numeric"
                               min={0}
                               value={row.kills}
                               onChange={(e) =>
                                 updateRow(i, { kills: e.target.value })
                               }
-                              className="w-14 text-center"
+                              className="w-11 text-center sm:w-14"
                               aria-label={`Kill tim baris ${i + 1}`}
                             />
                           </td>
-                          <td className="px-2 py-1.5 text-center tabular-nums text-zinc-400">
+                          <td className="hidden px-2 py-1.5 text-center tabular-nums text-zinc-400 sm:table-cell">
                             {rank > 0 ? pp : '–'}
                           </td>
-                          <td className="px-2 py-1.5 text-center tabular-nums text-zinc-400">
+                          <td className="hidden px-2 py-1.5 text-center tabular-nums text-zinc-400 sm:table-cell">
                             {kills}
                           </td>
-                          <td className="px-2 py-1.5 text-center font-bold tabular-nums text-amber-300">
+                          <td className="px-1.5 py-1.5 text-center font-bold tabular-nums text-amber-300 sm:px-2">
                             {tp}
                           </td>
-                          <td className="px-2 py-1.5 text-center">
+                          <td className="px-1 py-1.5 text-center sm:px-2">
                             <button
                               type="button"
                               onClick={() => removeRow(i)}
@@ -980,7 +1273,7 @@ export function AdminPanel({
                 <div className="flex-1" />
                 <Button
                   onClick={saveMatch}
-                  disabled={saving}
+                  disabled={saving || locked}
                   className="btn-gold rounded-full border-0 font-black"
                 >
                   {saving ? (
@@ -1084,7 +1377,7 @@ export function AdminPanel({
                         {t.name}
                       </p>
                       <p className="text-xs text-zinc-500">
-                        {t._count.matches} match
+                        {t._count.matches} match · {t.status === 'SELESAI' ? 'Selesai' : t.status === 'AKAN_DATANG' ? 'Akan datang' : 'Berlangsung'}
                       </p>
                     </button>
                     <AlertDialog>
@@ -1093,6 +1386,7 @@ export function AdminPanel({
                           variant="ghost"
                           size="icon"
                           className="h-8 w-8 shrink-0 text-zinc-500 hover:bg-red-950 hover:text-red-400"
+                          disabled={t.status === 'SELESAI'}
                           aria-label={`Hapus seri ${t.name}`}
                         >
                           <Trash2 className="h-4 w-4" />
@@ -1227,6 +1521,86 @@ export function AdminPanel({
           </CardContent>
         </Card>
 
+        {/* Sistem seri: Biasa / Champion Rush */}
+        <Card className="glass rounded-2xl border-white/10">
+          <CardHeader className="pb-3">
+            <CardTitle className="flex items-center gap-2 text-base">
+              <Sparkles className="h-5 w-5 text-amber-300" />
+              Sistem Seri Aktif
+            </CardTitle>
+            <CardDescription className="text-zinc-400">
+              Champion Rush: tim yang mencapai target poin menang otomatis bila meraih Booyah.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            <div className="flex flex-wrap gap-2">
+              <Button
+                size="sm"
+                variant={rushSystem === 'biasa' ? 'default' : 'outline'}
+                className={`rounded-full font-black ${rushSystem === 'biasa' ? 'btn-gold border-0' : 'border-white/15 bg-white/[0.03] text-zinc-200 hover:bg-white/10 hover:text-white'}`}
+                onClick={() => setRushSystem('biasa')}
+              >
+                Biasa
+              </Button>
+              <Button
+                size="sm"
+                variant={rushSystem === 'rush' ? 'default' : 'outline'}
+                className={`rounded-full font-black ${rushSystem === 'rush' ? 'btn-gold border-0' : 'border-white/15 bg-white/[0.03] text-zinc-200 hover:bg-white/10 hover:text-white'}`}
+                onClick={() => setRushSystem('rush')}
+              >
+                ⚡ Champion Rush
+              </Button>
+            </div>
+            {rushSystem === 'rush' && (
+              <>
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="space-y-1.5">
+                    <Label className="text-zinc-300">Target Poin Champion Rush</Label>
+                    <Input
+                      type="number"
+                      min={10}
+                      max={500}
+                      value={rushPoint}
+                      onChange={(e) => setRushPoint(e.target.value)}
+                      className="border-white/10 bg-black/40 text-zinc-100 focus-visible:ring-amber-300/40"
+                      aria-label="Target poin Champion Rush"
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label className="text-zinc-300">Batas Match (0 = unlimited)</Label>
+                    <Input
+                      type="number"
+                      min={0}
+                      max={30}
+                      value={rushMaxMatch}
+                      onChange={(e) => setRushMaxMatch(e.target.value)}
+                      className="border-white/10 bg-black/40 text-zinc-100 focus-visible:ring-amber-300/40"
+                      aria-label="Batas match Champion Rush"
+                    />
+                  </div>
+                </div>
+                <p className="text-xs leading-relaxed text-zinc-500">
+                  Umumnya target <span className="text-amber-200">80</span> atau{' '}
+                  <span className="text-amber-200">90</span> poin. Dengan batas{' '}
+                  <span className="text-amber-200">8</span> match: bila tidak ada tim yang Booyah
+                  setelah lolos target, juara ditentukan poin terbanyak. Isi{' '}
+                  <span className="text-amber-200">0</span> untuk unlimited match — main terus
+                  sampai ada tim lolos target yang Booyah.
+                </p>
+              </>
+            )}
+            <Button
+              onClick={saveRush}
+              disabled={rushSaving || !tournamentId || locked}
+              size="sm"
+              className="btn-gold rounded-full border-0 font-black"
+            >
+              <Save className="mr-1 h-4 w-4" />
+              Simpan Sistem
+            </Button>
+          </CardContent>
+        </Card>
+
         {/* Daftar tim resmi */}
         <Card className="glass rounded-2xl border-white/10">
           <CardHeader className="pb-3">
@@ -1235,6 +1609,7 @@ export function AdminPanel({
               Daftar Tim Resmi
               <Badge variant="secondary" className="border border-amber-300/25 bg-amber-400/10 text-amber-200">
                 {roster.length} tim
+                {rosterPlayerCount > 0 ? ` · ${rosterPlayerCount} pemain` : ''}
               </Badge>
             </CardTitle>
             <CardDescription className="text-zinc-400">
@@ -1242,22 +1617,60 @@ export function AdminPanel({
               <span className="font-semibold text-amber-200">
                 {tournamentName || 'seri ini'}
               </span>
-              , satu nama per baris. Saat screenshot diproses AI, tim yang tidak ada di
-              daftar ini (mis. tim dari C2) otomatis ditandai dan tidak langsung tersimpan.
+              . Bisa sekalian nama pemain/perwakilan dengan format{' '}
+              <span className="font-mono text-amber-200">NamaTim=Perwakilan1, Perwakilan2</span>
+              . AI memakai nama pemain itu untuk mengenali tim saat papan skor hanya menampilkan
+              nama player (mis. &quot;ONIC Siycho&quot; → ONIC RAVEN).
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-2">
             <Textarea
               value={rosterDraft}
               onChange={(e) => setRosterDraft(e.target.value)}
-              placeholder={'TIM ALFA ESPORTS\nTIM BRAVO\nTIM CHARLIE\n...'}
-              rows={7}
+              placeholder={'ONIC RAVEN=Siycho, Clover\nEVOS Legends=Botts, Khan\nRRQ KAZU=Velix\n...'}
+              rows={8}
               className="border-white/10 bg-black/40 font-mono text-sm text-zinc-100 placeholder:text-zinc-600 focus-visible:ring-amber-300/40"
               aria-label="Daftar tim resmi"
             />
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                ref={rosterImageRef}
+                type="file"
+                accept="image/*"
+                multiple
+                className="hidden"
+                onChange={(e) => {
+                  void buildRosterFromImages(e.target.files)
+                  e.target.value = ''
+                }}
+              />
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => rosterImageRef.current?.click()}
+                disabled={buildingRoster || !tournamentId || locked}
+                className="border-amber-300/30 bg-black/30 text-amber-200 hover:bg-amber-400/10 hover:text-amber-100"
+              >
+                {buildingRoster ? (
+                  <>
+                    <RefreshCcw className="mr-2 h-4 w-4 animate-spin" />
+                    Membaca daftar...
+                  </>
+                ) : (
+                  <>
+                    <Camera className="mr-2 h-4 w-4" />
+                    Bangun dari Screenshot (AI)
+                  </>
+                )}
+              </Button>
+              <span className="text-xs text-zinc-500">
+                Kirim 1-2 screenshot daftar tim + perwakilan, AI mengisinya otomatis.
+              </span>
+            </div>
             <Button
               onClick={saveRoster}
-              disabled={savingRoster || rosterLoading || !tournamentId}
+              disabled={savingRoster || rosterLoading || !tournamentId || locked}
               size="sm"
               className="btn-gold w-full rounded-full border-0 font-black"
             >
@@ -1274,56 +1687,184 @@ export function AdminPanel({
               )}
             </Button>
             <p className="text-xs leading-relaxed text-zinc-500">
-              Cukup diisi sekali per seri. Nama di daftar ini juga dipakai AI sebagai
-              ejaan baku, jadi klasemen tidak terpecah karena beda ejaan/typo.
+              Cukup diisi sekali per seri. Nama tim di daftar ini dipakai AI sebagai ejaan baku;
+              nama pemain dipakai untuk menerjemahkan baris papan skor yang hanya menampilkan IGN.
+              Tim di luar daftar tetap ditandai merah.
             </p>
           </CardContent>
         </Card>
 
-        {/* Alias nama tim */}
+        {/* Bot WhatsApp/Telegram */}
         <Card className="glass rounded-2xl border-white/10">
           <CardHeader className="pb-3">
             <CardTitle className="flex items-center gap-2 text-base">
-              <ArrowLeftRight className="h-5 w-5 text-amber-300" />
-              Alias Nama Tim
-              <Badge variant="secondary" className="border border-amber-300/25 bg-amber-400/10 text-amber-200">
-                {aliasCount}
-              </Badge>
+              <MessageSquare className="h-5 w-5 text-amber-300" />
+              Bot WhatsApp/Telegram
             </CardTitle>
             <CardDescription className="text-zinc-400">
-              Petakan nama singkat ke nama resmi per seri. Contoh:{' '}
-              <span className="text-amber-200">EVOS = EVOS Legends</span> — saat match
-              disimpan, nama di screenshot otomatis diganti nama resmi supaya akumulasi
-              poin tidak terpecah.
+              Hubungkan chat panitia ke seri ini: buat kode, kirim{' '}
+              <span className="font-mono text-amber-200">BIND KODE</span> ke bot (atau di bot: tombol 🗂️
+              lalu ✏️ Kirim kode pairing). Satu chat boleh terhubung ke banyak seri — ganti seri aktif
+              lewat tombol 🗂️ di menu bot. Screenshot dibaca AI menjadi draf; baru masuk klasemen
+              setelah admin menekan ✅ Simpan.
             </CardDescription>
           </CardHeader>
-          <CardContent className="space-y-2">
-            <Textarea
-              value={aliasDraft}
-              onChange={(e) => setAliasDraft(e.target.value)}
-              placeholder={'EVOS = EVOS Legends\nRRQ = RRQ Kazu\nBTR = BTR Alter Ego'}
-              rows={4}
-              className="border-white/10 bg-black/40 font-mono text-sm text-zinc-100 placeholder:text-zinc-600 focus-visible:ring-amber-300/40"
-              aria-label="Alias nama tim"
-            />
+          <CardContent className="space-y-3">
+            {botCode ? (
+              <div className="flex flex-wrap items-center gap-3 rounded-xl border border-amber-300/30 bg-amber-400/10 px-4 py-3">
+                <div className="min-w-0">
+                  <p className="text-[10px] font-black uppercase tracking-[0.25em] text-amber-200/80">
+                    Kode Pairing
+                  </p>
+                  <p className="font-mono text-2xl font-black tracking-[0.3em] text-amber-200">{botCode}</p>
+                  <p className="text-xs text-zinc-400">
+                    {botExpiry
+                      ? (() => {
+                          const sisa = Math.max(0, Math.floor((new Date(botExpiry).getTime() - Date.now()) / 1000))
+                          const jam = new Date(botExpiry).toLocaleTimeString('id-ID', {
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          })
+                          return sisa > 0 ? `Kedaluwarsa ${jam} (${Math.floor(sisa / 60)}m ${sisa % 60}s lagi)` : 'Kode kedaluwarsa'
+                        })()
+                      : ''}
+                  </p>
+                </div>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    void navigator.clipboard?.writeText(botCode)
+                    toast({ title: 'Kode disalin', description: 'Kirim BIND <KODE> ke bot dari chat panitia.' })
+                  }}
+                  className="ml-auto rounded-full border-white/15 bg-black/30 text-zinc-200 hover:bg-white/10"
+                >
+                  <Copy className="mr-1.5 h-4 w-4" />
+                  Salin
+                </Button>
+              </div>
+            ) : (
+              <p className="text-xs text-zinc-500">Belum ada kode aktif — buat kode baru di bawah.</p>
+            )}
             <Button
-              onClick={saveAlias}
-              disabled={savingAlias || !tournamentId}
+              onClick={createBotPairing}
+              disabled={botLoading || !tournamentId || locked}
               size="sm"
               className="btn-gold w-full rounded-full border-0 font-black"
             >
-              {savingAlias ? (
+              {botLoading ? (
                 <>
                   <RefreshCcw className="mr-2 h-4 w-4 animate-spin" />
-                  Menyimpan...
+                  Membuat kode...
                 </>
               ) : (
                 <>
-                  <Check className="mr-2 h-4 w-4" />
-                  Simpan Alias
+                  <MessageSquare className="mr-2 h-4 w-4" />
+                  {botCode ? 'Buat Kode Baru' : 'Buat Kode Pairing'}
                 </>
               )}
             </Button>
+            <div className="h-px bg-white/10" />
+            <Button
+              onClick={installTelegramWebhook}
+              disabled={webhookLoading}
+              size="sm"
+              variant="outline"
+              className="w-full rounded-full border-white/15 bg-black/30 text-zinc-200 hover:bg-white/10"
+            >
+              {webhookLoading ? (
+                <>
+                  <RefreshCcw className="mr-2 h-4 w-4 animate-spin" />
+                  Memasang webhook...
+                </>
+              ) : (
+                <>
+                  <Link2 className="mr-2 h-4 w-4" />
+                  Pasang Webhook Telegram
+                </>
+              )}
+            </Button>
+            {webhookInfo && <p className="text-xs text-emerald-300">{webhookInfo}</p>}
+            <p className="text-xs leading-relaxed text-zinc-500">
+              Tombol di atas memanggil setWebhook dengan secret token (env{' '}
+              <span className="font-mono text-zinc-300">TELEGRAM_WEBHOOK_SECRET</span>) dan mendaftarkan menu
+              perintah. Wajib ditekan sekali setelah env diisi — sebelum itu bot tidak menerima pesan.
+            </p>
+            <p className="text-xs leading-relaxed text-zinc-500">
+              Perintah bot: <span className="font-mono text-zinc-300">BIND KODE</span> ·{' '}
+              <span className="font-mono text-zinc-300">SIMPAN NOMOR</span> ·{' '}
+              <span className="font-mono text-zinc-300">STATUS</span> ·{' '}
+              <span className="font-mono text-zinc-300">BATAL</span> ·{' '}
+              <span className="font-mono text-zinc-300">UNBIND</span>. Perintah pengubah data hanya untuk admin
+              (env <span className="font-mono text-zinc-300">TELEGRAM_ADMIN_IDS</span> atau admin grup). Bot
+              butuh env <span className="font-mono text-zinc-300">TELEGRAM_BOT_TOKEN</span> atau{' '}
+              <span className="font-mono text-zinc-300">WHATSAPP_TOKEN + WHATSAPP_PHONE_NUMBER_ID</span> di Vercel.
+            </p>
+          </CardContent>
+        </Card>
+
+        {/* Daftar slot online (Telegram): jadwal, QRIS, pendaftar, Terima/Tolak */}
+        <SlotAdmin
+          tournaments={tournaments}
+          selectedTournamentId={tournamentId}
+          onDataChanged={onDataChanged}
+        />
+
+        {/* Match terhapus (soft delete) */}
+        <Card className="glass rounded-2xl border-white/10">
+          <CardHeader className="pb-3">
+            <CardTitle className="flex items-center gap-2 text-base">
+              <Trash2 className="h-5 w-5 text-amber-300" />
+              Match Terhapus
+              <Badge variant="secondary" className="border border-amber-300/25 bg-amber-400/10 text-amber-200">
+                {deletedMatches.length}
+              </Badge>
+            </CardTitle>
+            <CardDescription className="text-zinc-400">
+              Menghapus match kini hanya menyembunyikannya — data bisa dipulihkan bila terlanjur salah.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-2">
+            {deletedMatches.length === 0 ? (
+              <p className="text-xs text-zinc-500">Tidak ada match terhapus di seri ini.</p>
+            ) : (
+              deletedMatches.map((m) => (
+                <div
+                  key={m.matchNumber}
+                  className="flex items-center justify-between gap-3 rounded-xl border border-white/10 bg-black/30 px-3 py-2.5"
+                >
+                  <div className="min-w-0 text-xs text-zinc-400">
+                    <span className="font-black text-zinc-200">Match {m.matchNumber}</span>
+                    {m.deletedAt && (
+                      <span className="ml-2">
+                        dihapus{' '}
+                        {new Date(m.deletedAt).toLocaleString('id-ID', {
+                          day: 'numeric',
+                          month: 'short',
+                          hour: '2-digit',
+                          minute: '2-digit',
+                        })}
+                        {m.deletedBy ? ` oleh ${m.deletedBy}` : ''}
+                      </span>
+                    )}
+                  </div>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={restoring !== null || locked}
+                    onClick={() => void restoreMatch(m.matchNumber)}
+                    className="rounded-full border-emerald-400/30 bg-emerald-400/10 text-emerald-300 hover:bg-emerald-400/20 hover:text-emerald-200"
+                  >
+                    {restoring === m.matchNumber ? (
+                      <RefreshCcw className="mr-1.5 h-4 w-4 animate-spin" />
+                    ) : (
+                      <Undo2 className="mr-1.5 h-4 w-4" />
+                    )}
+                    Pulihkan
+                  </Button>
+                </div>
+              ))
+            )}
           </CardContent>
         </Card>
 
@@ -1384,7 +1925,7 @@ export function AdminPanel({
               </Button>
             </div>
             <p className="text-xs leading-relaxed text-zinc-500">
-              Backup JSON berisi seluruh match, roster, alias, dan riwayat versi seri
+              Backup JSON berisi seluruh match, roster, dan riwayat versi seri
               aktif — simpan sebagai arsip atau untuk pemindahan data.
             </p>
           </CardContent>

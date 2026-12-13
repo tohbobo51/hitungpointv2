@@ -9,7 +9,7 @@ export async function GET() {
   try {
     const tournaments = await db.tournament.findMany({
       orderBy: { createdAt: 'asc' },
-      include: { _count: { select: { matches: true } } },
+      include: { _count: { select: { matches: { where: { deletedAt: null } } } } },
     })
     return NextResponse.json({ tournaments })
   } catch (error) {

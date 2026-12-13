@@ -1,7 +1,7 @@
 'use client'
 
 import { forwardRef } from 'react'
-import type { StandingRow } from '@/lib/tournament'
+import { type MatchWithResults, type StandingRow } from '@/lib/tournament'
 
 // ============================================================
 // Poster Rekap Hasil Turnamen — edisi "Booyah Royale Gold"
@@ -25,6 +25,7 @@ const C = {
   muted: '#b9a77a',
   rowAlt: 'rgba(255, 255, 255, 0.03)',
   rowTop: 'rgba(240, 199, 94, 0.10)',
+  flame: '#ff8c1a',
 }
 
 function formatTanggalID(d: Date): string {
@@ -40,13 +41,47 @@ function formatTanggalID(d: Date): string {
 const trunc = (s: string, n: number) =>
   s.length > n ? s.slice(0, n - 1).trimEnd() + '…' : s
 
+/** Satu angka pada kotak PP/K/TP podium */
+function StatCell({ label, value, accent }: { label: string; value: number; accent: string }) {
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', minWidth: 30 }}>
+      <span style={{ fontSize: 8, fontWeight: 800, letterSpacing: 1, color: accent }}>{label}</span>
+      <span style={{ fontSize: 14, fontWeight: 900, lineHeight: 1.3, color: C.white, fontVariantNumeric: 'tabular-nums' }}>
+        {value}
+      </span>
+    </div>
+  )
+}
+
 export const RecapPoster = forwardRef<
   HTMLDivElement,
-  { tournamentName: string; standings: StandingRow[]; totalMatches: number }
->(function RecapPoster({ tournamentName, standings, totalMatches }, ref) {
+  {
+    tournamentName: string
+    standings: StandingRow[]
+    totalMatches: number
+    matches: MatchWithResults[]
+  }
+>(function RecapPoster({ tournamentName, standings, totalMatches, matches }, ref) {
   const top3 = standings.slice(0, 3)
   const podiumOrder = [top3[1], top3[0], top3[2]].filter(Boolean) // 2 - 1 - 3
   const dateStr = formatTanggalID(new Date())
+
+  // Data per-match tiap tim: nama tim -> { nomor match -> PP/K/TP }
+  const orderedMatches = [...matches].sort((a, b) => a.matchNumber - b.matchNumber)
+  const perTeam = new Map<string, Map<number, { pp: number; k: number; tp: number }>>()
+  for (const m of orderedMatches) {
+    for (const r of m.results) {
+      const key = r.teamName.trim().replace(/\s+/g, ' ')
+      let perMatch = perTeam.get(key)
+      if (!perMatch) {
+        perMatch = new Map()
+        perTeam.set(key, perMatch)
+      }
+      perMatch.set(m.matchNumber, { pp: r.placementPoint, k: r.kills, tp: r.totalPoint })
+    }
+  }
+  const matchNumbers = orderedMatches.map((m) => m.matchNumber)
+  const lastMatch = matchNumbers.length > 0 ? matchNumbers[matchNumbers.length - 1] : 0
 
   const podiumBox = (row: StandingRow, idx: number) => {
     const isFirst = row.position === 1
@@ -69,16 +104,22 @@ export const RecapPoster = forwardRef<
         }}
       >
         {isFirst && (
-          <div
-            style={{
-              fontSize: 22,
-              color: C.gold,
-              marginBottom: 2,
-              fontWeight: 900,
-              letterSpacing: 3,
-            }}
-          >
-            ★ CHAMPION ★
+          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
+            {/* Ornamen juara ala Free Fire: mahkota + api + pita BOOYAH */}
+            <div style={{ fontSize: 26, lineHeight: 1.2 }}>👑</div>
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 6,
+                fontSize: 17,
+                color: C.gold,
+                fontWeight: 900,
+                letterSpacing: 3,
+              }}
+            >
+              🔥 CHAMPION 🔥
+            </div>
           </div>
         )}
         <div
@@ -122,9 +163,42 @@ export const RecapPoster = forwardRef<
           >
             {trunc(row.teamName, 18)}
           </div>
-          <div style={{ marginTop: 2, fontSize: 12, lineHeight: 1.5, color: C.muted }}>
-            {row.kills} kill · {row.totalPoints} TP
+          {/* Kotak PP/K/TP */}
+          <div
+            style={{
+              marginTop: 6,
+              display: 'flex',
+              gap: 10,
+              alignItems: 'center',
+              justifyContent: 'center',
+              border: `1px solid ${colors.accent}`,
+              borderRadius: 8,
+              background: 'rgba(8, 9, 14, 0.6)',
+              padding: '4px 12px',
+            }}
+          >
+            <StatCell label="PP" value={row.placementPoints} accent={colors.accent} />
+            <span style={{ color: colors.accent, fontSize: 12, fontWeight: 700 }}>/</span>
+            <StatCell label="K" value={row.kills} accent={colors.accent} />
+            <span style={{ color: colors.accent, fontSize: 12, fontWeight: 700 }}>/</span>
+            <StatCell label="TP" value={row.totalPoints} accent={colors.accent} />
           </div>
+          {isFirst && (
+            <div
+              style={{
+                marginTop: 8,
+                background: `linear-gradient(90deg, ${C.flame} 0%, ${C.gold} 100%)`,
+                color: C.goldDark,
+                fontSize: 11,
+                fontWeight: 900,
+                letterSpacing: 2.5,
+                padding: '3px 14px',
+                borderRadius: 999,
+              }}
+            >
+              BOOYAH!
+            </div>
+          )}
         </div>
         <div
           style={{
@@ -261,11 +335,11 @@ export const RecapPoster = forwardRef<
             color: C.goldDark,
           }}
         >
-          <div style={{ width: 64, textAlign: 'center' }}>POS</div>
+          <div style={{ width: 44, textAlign: 'center' }}>POS</div>
           <div style={{ flex: 1 }}>TIM</div>
-          <div style={{ width: 90, textAlign: 'center' }}>R</div>
-          <div style={{ width: 90, textAlign: 'center' }}>K</div>
-          <div style={{ width: 90, textAlign: 'center' }}>TP</div>
+          <div style={{ width: 300, textAlign: 'center' }}>DETAIL PER MATCH — PP/K/TP</div>
+          <div style={{ width: 56, textAlign: 'center' }}>TP</div>
+          <div style={{ width: 48, textAlign: 'center' }}>TK</div>
         </div>
 
         {standings.map((row, i) => {
@@ -275,6 +349,7 @@ export const RecapPoster = forwardRef<
             : i % 2 === 0
               ? 'rgba(8, 9, 14, 0.55)'
               : C.rowAlt
+          const perMatch = perTeam.get(row.teamName.trim().replace(/\s+/g, ' '))
           return (
             <div
               key={row.teamName}
@@ -287,7 +362,7 @@ export const RecapPoster = forwardRef<
                 fontSize: 14,
               }}
             >
-              <div style={{ width: 64, textAlign: 'center' }}>
+              <div style={{ width: 44, textAlign: 'center' }}>
                 <span
                   style={{
                     display: 'inline-block',
@@ -320,33 +395,56 @@ export const RecapPoster = forwardRef<
                   paddingRight: 12,
                 }}
               >
-                {trunc(row.teamName, 30)}
+                {trunc(row.teamName, 24)}
               </div>
+              {/* Detail per match: chip M1..Mn berisi PP/K/TP; bila >4 match,
+                  chip membungkus ke baris berikutnya agar tetap rapi */}
               <div
                 style={{
-                  width: 90,
-                  textAlign: 'center',
-                  color: C.muted,
-                  fontVariantNumeric: 'tabular-nums',
-                  fontWeight: 700,
+                  width: 300,
+                  display: 'flex',
+                  flexWrap: 'wrap',
+                  gap: 4,
+                  justifyContent: 'center',
                 }}
               >
-                {row.matchesPlayed}
+                {matchNumbers.map((num) => {
+                  const stat = perMatch?.get(num)
+                  return (
+                    <div
+                      key={num}
+                      style={{
+                        display: 'flex',
+                        flexDirection: 'column',
+                        alignItems: 'center',
+                        border: `1px solid ${stat ? 'rgba(240, 199, 94, 0.45)' : 'rgba(255,255,255,0.15)'}`,
+                        borderRadius: 6,
+                        background: stat ? 'rgba(240, 199, 94, 0.10)' : 'transparent',
+                        padding: '2px 6px',
+                        minWidth: 52,
+                      }}
+                    >
+                      <span style={{ fontSize: 8, fontWeight: 900, letterSpacing: 1, color: C.gold }}>
+                        M{num}
+                      </span>
+                      <span
+                        style={{
+                          fontSize: 10,
+                          fontWeight: 700,
+                          lineHeight: 1.4,
+                          color: stat ? C.white : 'rgba(255,255,255,0.35)',
+                          fontVariantNumeric: 'tabular-nums',
+                        }}
+                      >
+                        {stat ? `${stat.pp}/${stat.k}/${stat.tp}` : '–'}
+                      </span>
+                    </div>
+                  )
+                })}
               </div>
               <div
                 style={{
-                  width: 90,
-                  textAlign: 'center',
-                  color: C.white,
-                  fontVariantNumeric: 'tabular-nums',
-                  fontWeight: 700,
-                }}
-              >
-                {row.kills}
-              </div>
-              <div
-                style={{
-                  width: 90,
+                  width: 56,
                   textAlign: 'center',
                   color: C.gold,
                   fontVariantNumeric: 'tabular-nums',
@@ -356,15 +454,40 @@ export const RecapPoster = forwardRef<
               >
                 {row.totalPoints}
               </div>
+              <div
+                style={{
+                  width: 48,
+                  textAlign: 'center',
+                  color: C.white,
+                  fontVariantNumeric: 'tabular-nums',
+                  fontWeight: 700,
+                }}
+              >
+                {row.kills}
+              </div>
             </div>
           )
         })}
       </div>
 
+      {/* Keterangan kolom total */}
+      <div
+        style={{
+          marginTop: 10,
+          display: 'flex',
+          justifyContent: 'flex-end',
+          gap: 8,
+        }}
+      >
+        <span style={{ fontSize: 11, color: C.muted, letterSpacing: 0.5 }}>
+          TP = Total Akumulasi Poin (M1–M{lastMatch || totalMatches}) &nbsp;·&nbsp; TK = Total Kill
+        </span>
+      </div>
+
       {/* Footer */}
       <div
         style={{
-          marginTop: 22,
+          marginTop: 18,
           display: 'flex',
           justifyContent: 'space-between',
           alignItems: 'center',
@@ -372,8 +495,8 @@ export const RecapPoster = forwardRef<
           paddingTop: 14,
         }}
       >
-        <span style={{ fontSize: 11, color: C.muted, letterSpacing: 1 }}>
-          PP: Rank 1 = 12 poin · s.d. Rank 10 = 1 poin &nbsp;|&nbsp; KP: 1 kill = 1 poin
+        <span style={{ fontSize: 11, color: C.muted, letterSpacing: 0.5 }}>
+          PP : Point Placement &nbsp;·&nbsp; K : Kill &nbsp;·&nbsp; TP : Total Point &nbsp;·&nbsp; TK : Total Kill
         </span>
         <span
           style={{

@@ -16,6 +16,7 @@ import {
   KeyRound,
   Layers,
   Lock,
+  MessageCircle,
   Pencil,
   RefreshCcw,
   Save,
@@ -27,8 +28,10 @@ import {
 import { useToast } from '@/hooks/use-toast'
 import { ThemeToggle } from '@/components/tournament/theme-toggle'
 import { RecapPoster } from '@/components/tournament/poster'
+import { RecapPosterTemplate } from '@/components/tournament/poster-template'
+import { WhatsAppShareDialog } from '@/components/tournament/whatsapp-share'
 import { exportPosterToPng } from '@/lib/poster-export'
-import { matchRoster } from '@/lib/roster'
+import { matchRosterEntry, type RosterTeam } from '@/lib/roster'
 import { placementPoint, type MatchWithResults, type StandingRow } from '@/lib/tournament'
 
 interface DraftRow {
@@ -47,6 +50,7 @@ interface Block {
 interface TournamentInfo {
   id: string
   name: string
+  status: 'AKAN_DATANG' | 'BERLANGSUNG' | 'SELESAI'
   _count: { matches: number }
 }
 
@@ -68,7 +72,7 @@ export default function ScorerPage() {
   const [selectedId, setSelectedId] = useState('')
   const [matches, setMatches] = useState<MatchWithResults[]>([])
   const [standings, setStandings] = useState<StandingRow[]>([])
-  const [roster, setRoster] = useState<string[]>([])
+  const [roster, setRoster] = useState<RosterTeam[]>([])
   const [loading, setLoading] = useState(false)
 
   // ---- Mode input ----
@@ -77,10 +81,13 @@ export default function ScorerPage() {
   const [savedNums, setSavedNums] = useState<Set<number>>(new Set())
   const [savingAll, setSavingAll] = useState(false)
   const [exporting, setExporting] = useState(false)
+  // Dialog "Bagikan ke WhatsApp" (teks juara 1-3 + link sesi)
+  const [shareOpen, setShareOpen] = useState(false)
   /** Seri yang datanya sudah selesai dimuat (agar blok pakai nomor match benar) */
   const [dataLoadedFor, setDataLoadedFor] = useState('')
 
   const posterRef = useRef<HTMLDivElement>(null)
+  const poster2Ref = useRef<HTMLDivElement>(null)
   const fileRefs = useRef<Map<string, HTMLInputElement | null>>(new Map())
 
   const selected = tournaments.find((t) => t.id === selectedId)
@@ -159,14 +166,21 @@ export default function ScorerPage() {
   // ================= Muat data =================
   useEffect(() => {
     if (!code) return
-    fetch('/api/tournaments')
-      .then((r) => (r.ok ? r.json() : { tournaments: [] }))
-      .then((data) => {
-        const list: TournamentInfo[] = data?.tournaments ?? []
-        setTournaments(list)
-        if (list.length > 0) setSelectedId((prev) => prev || list[0].id)
-      })
-      .catch(() => {})
+    let active = true
+    const refreshSessions = () => {
+      fetch('/api/tournaments')
+        .then((r) => r.ok ? r.json() : null)
+        .then((data) => {
+          if (!active || !data) return
+          const list: TournamentInfo[] = data.tournaments ?? []
+          setTournaments(list)
+          if (list.length > 0) setSelectedId((prev) => prev || list[0].id)
+        })
+        .catch(() => {})
+    }
+    refreshSessions()
+    const interval = setInterval(refreshSessions, 5000)
+    return () => { active = false; clearInterval(interval) }
   }, [code])
 
   const refreshData = useCallback(
@@ -201,7 +215,14 @@ export default function ScorerPage() {
     refreshData(selectedId)
     fetch(`/api/tournaments/${selectedId}/teams`)
       .then((r) => (r.ok ? r.json() : { teams: [] }))
-      .then((data) => setRoster((data?.teams ?? []).map((t: { name: string }) => t.name)))
+      .then((data) =>
+        setRoster(
+          (data?.teams ?? []).map((t: { name: string; players?: string[] }) => ({
+            name: t.name,
+            players: t.players ?? [],
+          }))
+        )
+      )
       .catch(() => {})
   }, [selectedId, code, refreshData])
 
@@ -312,7 +333,12 @@ export default function ScorerPage() {
       const res = await fetch('/api/parse', {
         method: 'POST',
         headers: authHeaders(),
-        body: JSON.stringify({ images: active, roster }),
+        body: JSON.stringify({
+          images: active,
+          rosterTeams: roster,
+          tournamentId: selectedId,
+          matchNumber,
+        }),
       })
       const data = await res.json()
       if (!res.ok) throw new Error(data?.error || 'Gagal memproses screenshot.')
@@ -328,6 +354,17 @@ export default function ScorerPage() {
             ? `${foreign} tim TIDAK ada di daftar resmi seri ini — periksa baris merah.`
             : 'Periksa dan edit bila perlu sebelum menyimpan.',
       })
+      const duplicates = (data?.duplicates ?? []) as Array<{ matchNumber: number | null }>
+      if (duplicates.length > 0) {
+        const nums = duplicates
+          .map((d) => (d.matchNumber ? `Match ${d.matchNumber}` : 'match lain'))
+          .join(', ')
+        toast({
+          title: `⚠️ Screenshot sudah pernah dipakai (${nums})`,
+          description: 'Jangan simpan dua kali — cek nomor match sebelum menyimpan.',
+          variant: 'destructive',
+        })
+      }
     } catch (e) {
       toast({
         title: `Match ${matchNumber}: parsing gagal`,
@@ -342,6 +379,10 @@ export default function ScorerPage() {
   const saveBlock = async (matchNumber: number): Promise<boolean> => {
     const block = blocks.find((b) => b.matchNumber === matchNumber)
     if (!block || block.rows.length === 0) return false
+    if (selected?.status === 'SELESAI') {
+      toast({ title: 'Sesi telah ditutup', description: 'Hubungi admin untuk membuka kembali sesi.', variant: 'destructive' })
+      return false
+    }
     try {
       const res = await fetch('/api/matches', {
         method: 'POST',
@@ -400,6 +441,10 @@ export default function ScorerPage() {
     }
     const fresh = await refreshData(selectedId)
     setSavingAll(false)
+    if (ok !== pending.length) {
+      toast({ title: `${ok} dari ${pending.length} match tersimpan`, description: 'Hasil yang gagal tetap tersedia untuk diperiksa.', variant: 'destructive' })
+      return
+    }
     toast({
       title: `${ok} match tersimpan`,
       description: 'Klasemen publik otomatis diperbarui.',
@@ -411,7 +456,7 @@ export default function ScorerPage() {
 
   const flagFor = (name: string) => {
     if (roster.length === 0 || !name.trim()) return null
-    return matchRoster(name, roster)
+    return matchRosterEntry(name, roster)
   }
 
   const downloadRekap = async () => {
@@ -424,6 +469,28 @@ export default function ScorerPage() {
         `rekap-${slug}-match-${matches.length}.png`
       )
       toast({ title: 'Rekap berhasil diunduh', description: 'File PNG disimpan.' })
+    } catch {
+      toast({
+        title: 'Gagal membuat gambar',
+        description: 'Coba lagi atau gunakan screenshot manual.',
+        variant: 'destructive',
+      })
+    } finally {
+      setExporting(false)
+    }
+  }
+
+  // Poster 2 — desain template FF (canvas)
+  const downloadRekapTemplate = async () => {
+    if (!poster2Ref.current) return
+    setExporting(true)
+    try {
+      const slug = (selected?.name ?? 'turnamen').toLowerCase().replace(/\s+/g, '-')
+      await exportPosterToPng(
+        poster2Ref.current,
+        `rekap-${slug}-template-${matches.length}.png`
+      )
+      toast({ title: 'Poster FF berhasil diunduh', description: 'File PNG disimpan.' })
     } catch {
       toast({
         title: 'Gagal membuat gambar',
@@ -533,6 +600,9 @@ export default function ScorerPage() {
             })}
           </div>
 
+          {selected?.status === 'SELESAI' && (
+            <p role="status" className="mt-4 text-sm text-amber-200">Sesi telah ditutup. Hubungi admin untuk membuka kembali sebelum mengubah hasil.</p>
+          )}
           <p className="mb-3 mt-5 flex items-center gap-2 text-[11px] font-black uppercase tracking-[0.22em] text-amber-200">
             <Sparkles className="h-3.5 w-3.5" />
             2 · Cara Input
@@ -567,12 +637,27 @@ export default function ScorerPage() {
               </p>
             </div>
             <Button
+              onClick={() => setShareOpen(true)}
+              className="shrink-0 rounded-full border border-amber-300/50 bg-transparent font-black text-amber-200 hover:bg-amber-300/10"
+            >
+              <MessageCircle className="mr-1.5 h-4 w-4" />
+              Bagikan ke WhatsApp
+            </Button>
+            <Button
               onClick={downloadRekap}
               disabled={exporting}
               className="btn-gold animate-glow shrink-0 rounded-full border-0 font-black"
             >
               <ImageDown className="mr-1.5 h-4 w-4" />
               {exporting ? 'Membuat gambar...' : 'Download Rekap PNG'}
+            </Button>
+            <Button
+              onClick={downloadRekapTemplate}
+              disabled={exporting}
+              className="btn-gold shrink-0 rounded-full border-0 font-black"
+            >
+              <ImageDown className="mr-1.5 h-4 w-4" />
+              {exporting ? 'Membuat gambar...' : 'Download Poster FF'}
             </Button>
           </div>
         )}
@@ -589,7 +674,7 @@ export default function ScorerPage() {
                 blocks.some((b) => b.rows.length > 0 && !savedNums.has(b.matchNumber)) && (
                   <Button
                     onClick={saveAll}
-                    disabled={savingAll}
+                    disabled={savingAll || selected?.status === 'SELESAI'}
                     className="btn-gold rounded-full border-0 font-black"
                   >
                     {savingAll ? (
@@ -617,6 +702,7 @@ export default function ScorerPage() {
               key={block.matchNumber}
               block={block}
               saved={savedNums.has(block.matchNumber)}
+              locked={selected?.status === 'SELESAI'}
               rosterOn={roster.length > 0}
               onFile={(slot, file) => handleFile(block.matchNumber, slot, file)}
               onClear={(slot) => clearImage(block.matchNumber, slot)}
@@ -646,9 +732,27 @@ export default function ScorerPage() {
             tournamentName={selected?.name ?? 'TURNAMEN FREE FIRE'}
             standings={standings}
             totalMatches={matches.length}
+            matches={matches}
+          />
+          <RecapPosterTemplate
+            ref={poster2Ref}
+            tournamentName={selected?.name ?? 'TURNAMEN FREE FIRE'}
+            standings={standings}
+            totalMatches={matches.length}
+            matches={matches}
           />
         </div>
       )}
+
+      {/* Dialog bagikan rekap ke WhatsApp */}
+      <WhatsAppShareDialog
+        open={shareOpen}
+        onOpenChange={setShareOpen}
+        tournamentId={selectedId}
+        tournamentName={selected?.name ?? 'TURNAMEN FREE FIRE'}
+        standings={standings}
+        totalMatches={matches.length}
+      />
     </div>
   )
 }
@@ -767,6 +871,7 @@ function ModeCard({
 function MatchBlockCard({
   block,
   saved,
+  locked,
   rosterOn,
   onFile,
   onClear,
@@ -779,6 +884,7 @@ function MatchBlockCard({
 }: {
   block: Block
   saved: boolean
+  locked: boolean
   rosterOn: boolean
   onFile: (slot: 0 | 1, file: File | undefined) => void
   onClear: (slot: 0 | 1) => void
@@ -912,6 +1018,7 @@ function MatchBlockCard({
         {block.rows.length > 0 && !saved && (
           <Button
             onClick={onSave}
+            disabled={locked}
             className="rounded-full border border-amber-300/40 bg-amber-400/10 font-black text-amber-200 hover:bg-amber-400/20"
           >
             <Save className="mr-2 h-4 w-4" />
@@ -927,12 +1034,12 @@ function MatchBlockCard({
             <table className="w-full text-sm">
               <thead className="sticky top-0 bg-[#0b0d14] text-xs uppercase tracking-wide text-zinc-400">
                 <tr>
-                  <th className="w-16 px-2 py-2 text-center font-semibold">Rank</th>
+                  <th className="w-12 px-1.5 py-2 text-center font-semibold sm:w-14 sm:px-2">Rank</th>
                   <th className="px-2 py-2 text-left font-semibold">Nama Tim</th>
-                  <th className="w-20 px-2 py-2 text-center font-semibold">Kill</th>
-                  <th className="w-14 px-2 py-2 text-center font-semibold">PP</th>
-                  <th className="w-16 px-2 py-2 text-center font-semibold text-amber-300">TP</th>
-                  <th className="w-10 px-2 py-2" />
+                  <th className="w-12 px-1.5 py-2 text-center font-semibold sm:w-16 sm:px-2">Kill</th>
+                  <th className="hidden w-14 px-2 py-2 text-center font-semibold sm:table-cell">PP</th>
+                  <th className="w-12 px-1.5 py-2 text-center font-semibold text-amber-300 sm:w-16 sm:px-2">TP</th>
+                  <th className="w-8 px-1 py-2 sm:w-10 sm:px-2" />
                 </tr>
               </thead>
               <tbody>
@@ -944,15 +1051,16 @@ function MatchBlockCard({
                   return (
                     <tr
                       key={i}
-                      className="border-t border-white/5 [&_input]:h-8 [&_input]:rounded-md [&_input]:border [&_input]:border-white/10 [&_input]:bg-black/40 [&_input]:px-2 [&_input]:text-sm [&_input]:text-zinc-100"
+                      className="border-t border-white/5 [&_input]:h-10 [&_input]:rounded-md [&_input]:border [&_input]:border-white/10 [&_input]:bg-black/40 [&_input]:px-2 [&_input]:text-base [&_input]:text-zinc-100 sm:[&_input]:h-8 sm:[&_input]:text-sm"
                     >
-                      <td className="px-2 py-1.5 text-center">
+                      <td className="px-1.5 py-1.5 text-center sm:px-2">
                         <input
                           type="number"
+                          inputMode="numeric"
                           min={1}
                           value={row.rank}
                           onChange={(e) => updateRow(i, { rank: e.target.value })}
-                          className="w-12 text-center"
+                          className="w-10 text-center sm:w-12"
                           aria-label={`Rank baris ${i + 1} match ${block.matchNumber}`}
                         />
                       </td>
@@ -960,7 +1068,7 @@ function MatchBlockCard({
                         <input
                           value={row.teamName}
                           onChange={(e) => updateRow(i, { teamName: e.target.value })}
-                          className={`w-full ${f?.status === 'unknown' ? 'border-red-400/60' : ''}`}
+                          className={`w-full min-w-0 ${f?.status === 'unknown' ? 'border-red-400/60' : ''}`}
                           placeholder="Nama tim..."
                           aria-label={`Nama tim baris ${i + 1} match ${block.matchNumber}`}
                         />
@@ -980,23 +1088,24 @@ function MatchBlockCard({
                           </button>
                         )}
                       </td>
-                      <td className="px-2 py-1.5 text-center">
+                      <td className="px-1.5 py-1.5 text-center sm:px-2">
                         <input
                           type="number"
+                          inputMode="numeric"
                           min={0}
                           value={row.kills}
                           onChange={(e) => updateRow(i, { kills: e.target.value })}
-                          className="w-14 text-center"
+                          className="w-11 text-center sm:w-14"
                           aria-label={`Kill baris ${i + 1} match ${block.matchNumber}`}
                         />
                       </td>
-                      <td className="px-2 py-1.5 text-center tabular-nums text-zinc-400">
+                      <td className="hidden px-2 py-1.5 text-center tabular-nums text-zinc-400 sm:table-cell">
                         {rank > 0 ? pp : '–'}
                       </td>
-                      <td className="px-2 py-1.5 text-center font-bold tabular-nums text-amber-300">
+                      <td className="px-1.5 py-1.5 text-center font-bold tabular-nums text-amber-300 sm:px-2">
                         {pp + kills}
                       </td>
-                      <td className="px-2 py-1.5 text-center">
+                      <td className="px-1 py-1.5 text-center sm:px-2">
                         <button
                           type="button"
                           onClick={() => removeRow(i)}
