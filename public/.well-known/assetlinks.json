@@ -1,0 +1,11 @@
+[{
+  "relation": ["delegate_permission/common.handle_all_urls"],
+  "target": {
+    "namespace": "android_app",
+    "package_name": "id.arenachat.arena_chat",
+    "sha256_cert_fingerprints": [
+      "PLACEHOLDER_GANTI_DENGAN_SHA256_DEBUG",
+      "PLACEHOLDER_GANTI_DENGAN_SHA256_RELEASE"
+    ]
+  }
+}]
