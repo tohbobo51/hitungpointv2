@@ -849,6 +849,32 @@ export function AdminPanel({
     await persistRoster(parsed)
   }
 
+  // Tambahkan tim yang sudah diterima di aplikasi Chat WarungFT (tidak menghapus tim yang ada).
+  const importAppRoster = async () => {
+    if (!tournamentId) return
+    setSavingRoster(true)
+    try {
+      const res = await fetch(`/api/tournaments/${tournamentId}/teams/import-app`, { method: 'POST' })
+      const data = await res.json()
+      if (!res.ok) throw new Error(data?.error || 'Gagal mengambil tim dari aplikasi.')
+      applyRoster(data?.teams ?? [])
+      toast({
+        title: data.added > 0 ? `${data.added} tim ditambahkan dari aplikasi` : 'Tidak ada tim baru dari aplikasi',
+        description: data.skippedFull > 0
+          ? `${data.skippedFull} tim tidak masuk karena daftar sudah penuh (50).`
+          : `${data.eligible} tim di aplikasi memenuhi syarat (diterima, dan lunas bila berbayar).`,
+      })
+    } catch (e) {
+      toast({
+        title: 'Gagal mengambil tim',
+        description: e instanceof Error ? e.message : 'Terjadi kesalahan.',
+        variant: 'destructive',
+      })
+    } finally {
+      setSavingRoster(false)
+    }
+  }
+
   // Bangun daftar tim + perwakilan otomatis dari screenshot (AI)
   const buildRosterFromImages = async (files: FileList | null) => {
     if (!files || files.length === 0) return
@@ -1685,6 +1711,17 @@ export function AdminPanel({
                   Simpan Daftar Tim
                 </>
               )}
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={importAppRoster}
+              disabled={savingRoster || rosterLoading || !tournamentId || locked}
+              size="sm"
+              className="w-full rounded-full border-amber-300/30 bg-black/30 text-amber-200 hover:bg-amber-400/10 hover:text-amber-100"
+            >
+              <RefreshCcw className="mr-2 h-4 w-4" />
+              Ambil Tim dari Aplikasi
             </Button>
             <p className="text-xs leading-relaxed text-zinc-500">
               Cukup diisi sekali per seri. Nama tim di daftar ini dipakai AI sebagai ejaan baku;
