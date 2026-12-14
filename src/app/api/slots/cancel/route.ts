@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { and, desc, eq } from 'drizzle-orm'
 import { cancelRegistration, SlotError } from '@/lib/slot-service'
-import { duitkuPayments, sessionDb, slotRegistrations } from '@/lib/session-db'
+import { duitkuPayments, midtransPayments, sessionDb, slotRegistrations } from '@/lib/session-db'
 import { ensureDatabaseSchema } from '@/lib/schema-bootstrap'
 import { publicRegistrationView, readVisitorId, webOwner } from '../_shared'
 
@@ -44,17 +44,29 @@ export async function POST(request: NextRequest) {
         { status: 404 }
       )
     }
-    const [latestPayment] = await sessionDb.select().from(duitkuPayments)
-      .where(eq(duitkuPayments.registrationId, row.id))
-      .orderBy(desc(duitkuPayments.createdAt))
-      .limit(1)
-    if (latestPayment?.status === 'PENDING') {
-      const checkoutAgeMs = Date.now() - latestPayment.createdAt.getTime()
+    const [[latestDuitku], [latestMidtrans]] = await Promise.all([
+      sessionDb.select().from(duitkuPayments)
+        .where(eq(duitkuPayments.registrationId, row.id))
+        .orderBy(desc(duitkuPayments.createdAt)).limit(1),
+      sessionDb.select().from(midtransPayments)
+        .where(eq(midtransPayments.registrationId, row.id))
+        .orderBy(desc(midtransPayments.createdAt)).limit(1),
+    ])
+    const activePayment = [latestDuitku, latestMidtrans]
+      .filter((payment) => payment?.status === 'PENDING')
+      .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())[0]
+    if (activePayment) {
+      const checkoutAgeMs = Date.now() - activePayment.createdAt.getTime()
       if (checkoutAgeMs < 12 * 60_000) {
-        return NextResponse.json({ error: 'Invoice Duitku masih aktif. Selesaikan pembayaran atau tunggu invoice kedaluwarsa sebelum membatalkan.' }, { status: 409 })
+        return NextResponse.json({ error: 'Invoice pembayaran masih aktif. Selesaikan pembayaran atau tunggu invoice kedaluwarsa sebelum membatalkan.' }, { status: 409 })
       }
-      await sessionDb.update(duitkuPayments).set({ status: 'EXPIRED', updatedAt: new Date() })
-        .where(eq(duitkuPayments.id, latestPayment.id))
+      if (activePayment === latestDuitku) {
+        await sessionDb.update(duitkuPayments).set({ status: 'EXPIRED', updatedAt: new Date() })
+          .where(eq(duitkuPayments.id, activePayment.id))
+      } else {
+        await sessionDb.update(midtransPayments).set({ status: 'EXPIRED', updatedAt: new Date() })
+          .where(eq(midtransPayments.id, activePayment.id))
+      }
     }
     const record = await cancelRegistration(row.id, { kind: 'owner', ...owner })
     return NextResponse.json({ registration: publicRegistrationView(record) })

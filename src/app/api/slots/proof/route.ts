@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { eq } from 'drizzle-orm'
 import { attachProof, SlotError } from '@/lib/slot-service'
 import { sessionDb, slotRegistrations } from '@/lib/session-db'
+import { getActivePaymentGateway } from '@/lib/payment-gateway'
 import { publicRegistrationView, readVisitorId, webOwner } from '../_shared'
 
 export const dynamic = 'force-dynamic'
@@ -31,14 +32,35 @@ export async function POST(request: NextRequest) {
       )
     }
     const [row] = await sessionDb
-      .select({ id: slotRegistrations.id })
+      .select({
+        id: slotRegistrations.id,
+        provider: slotRegistrations.provider,
+        chatId: slotRegistrations.chatId,
+        userId: slotRegistrations.userId,
+        status: slotRegistrations.status,
+        heldUntil: slotRegistrations.heldUntil,
+      })
       .from(slotRegistrations)
       .where(eq(slotRegistrations.code, code))
       .limit(1)
     if (!row) {
       return NextResponse.json({ error: 'Pendaftaran tidak ditemukan. Cek kembali kodenya.' }, { status: 404 })
     }
-    const { record } = await attachProof(row.id, { dataUrl }, webOwner(visitorId))
+    const owner = webOwner(visitorId)
+    if (row.provider !== owner.provider || row.chatId !== owner.chatId || row.userId !== owner.userId) {
+      return NextResponse.json({ error: 'Pendaftaran ini bukan milik browser ini.' }, { status: 403 })
+    }
+    if (row.status !== 'MENUNGGU_BUKTI' || !row.heldUntil || row.heldUntil.getTime() <= Date.now()) {
+      return NextResponse.json({ error: 'Waktu pembayaran sudah habis atau pendaftaran sudah berubah. Bukti tidak dapat dikirim.' }, { status: 409 })
+    }
+    const gateway = getActivePaymentGateway()
+    if (gateway === 'midtrans' || gateway === 'duitku') {
+      const gatewayName = gateway === 'duitku' ? 'Duitku' : 'Midtrans'
+      return NextResponse.json({
+        error: `Pendaftaran memakai checkout otomatis ${gatewayName}. Bukti transfer manual tidak diterima. Gunakan tombol Bayar via ${gatewayName}.`,
+      }, { status: 409 })
+    }
+    const { record } = await attachProof(row.id, { dataUrl }, owner, { allowExpired: false })
     return NextResponse.json({ registration: publicRegistrationView(record) })
   } catch (error) {
     if (error instanceof SlotError) {

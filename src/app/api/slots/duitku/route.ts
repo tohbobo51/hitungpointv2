@@ -2,8 +2,9 @@ import { randomBytes } from 'node:crypto'
 import { and, desc, eq } from 'drizzle-orm'
 import { NextRequest, NextResponse } from 'next/server'
 import { createDuitkuInvoice } from '@/lib/duitku'
+import { getActivePaymentGateway } from '@/lib/payment-gateway'
 import { ensureDatabaseSchema } from '@/lib/schema-bootstrap'
-import { duitkuPayments, newId, sessionDb, slotRegistrations } from '@/lib/session-db'
+import { duitkuPayments, midtransPayments, newId, sessionDb, slotRegistrations } from '@/lib/session-db'
 import { slotSchedules } from '@/lib/session-db'
 import { readVisitorId } from '../_shared'
 
@@ -14,6 +15,9 @@ function validEmail(value: unknown): value is string {
 }
 
 export async function POST(request: NextRequest) {
+  if (getActivePaymentGateway() !== 'duitku') {
+    return NextResponse.json({ error: 'Gateway pembayaran saat ini bukan Duitku.' }, { status: 409 })
+  }
   const visitorId = readVisitorId(request)
   if (!visitorId) return NextResponse.json({ error: 'Sesi browser tidak terbaca. Muat ulang halaman.' }, { status: 400 })
 
@@ -45,6 +49,19 @@ export async function POST(request: NextRequest) {
       const [schedule] = await tx.select().from(slotSchedules).where(eq(slotSchedules.id, registration.scheduleId))
       if (!schedule) throw new Error('NOT_FOUND')
       if (schedule.fee <= 0) throw new Error('FREE')
+      const [otherGatewayPayment] = await tx.select().from(midtransPayments)
+        .where(eq(midtransPayments.registrationId, registration.id))
+        .orderBy(desc(midtransPayments.createdAt)).limit(1)
+      if (otherGatewayPayment?.status === 'CREATING'
+        && Date.now() - otherGatewayPayment.createdAt.getTime() < 2 * 60_000) {
+        throw new Error('OTHER_GATEWAY_PENDING')
+      }
+      if (otherGatewayPayment?.status === 'PENDING') {
+        const otherAgeMs = Date.now() - otherGatewayPayment.createdAt.getTime()
+        if (otherAgeMs < 12 * 60_000) throw new Error('OTHER_GATEWAY_PENDING')
+        await tx.update(midtransPayments).set({ status: 'EXPIRED', updatedAt: new Date() })
+          .where(eq(midtransPayments.id, otherGatewayPayment.id))
+      }
       const [latest] = await tx.select().from(duitkuPayments)
         .where(eq(duitkuPayments.registrationId, registration.id))
         .orderBy(desc(duitkuPayments.createdAt))
@@ -88,6 +105,7 @@ export async function POST(request: NextRequest) {
     if (message === 'ALREADY_PAID') return NextResponse.json({ error: 'Pembayaran pendaftaran ini sudah berhasil.' }, { status: 409 })
     if (message === 'FREE') return NextResponse.json({ error: 'Jadwal ini tidak memerlukan pembayaran.' }, { status: 400 })
     if (message === 'CREATING') return NextResponse.json({ error: 'Invoice sedang dibuat. Tunggu sebentar lalu coba lagi.' }, { status: 409 })
+    if (message === 'OTHER_GATEWAY_PENDING') return NextResponse.json({ error: 'Invoice Midtrans masih aktif atau sedang dibuat untuk pendaftaran ini. Selesaikan atau tunggu invoice kedaluwarsa sebelum berpindah gateway.' }, { status: 409 })
     console.error('Duitku order preparation error:', error)
     return NextResponse.json({ error: 'Gagal menyiapkan invoice. Coba lagi.' }, { status: 500 })
   }

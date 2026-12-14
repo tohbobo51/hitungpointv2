@@ -137,6 +137,21 @@ export const duitkuPayments = pgTable('DuitkuPayment', {
   createdAt: timestamp('createdAt').notNull().defaultNow(),
   updatedAt: timestamp('updatedAt').notNull().defaultNow(),
 })
+/** Satu Snap transaction Midtrans per percobaan pembayaran pendaftaran web. */
+export const midtransPayments = pgTable('MidtransPayment', {
+  id: text('id').primaryKey(),
+  registrationId: text('registrationId').notNull(),
+  orderId: text('orderId').notNull(),
+  email: text('email').notNull(),
+  amount: integer('amount').notNull(),
+  snapToken: text('snapToken'),
+  paymentUrl: text('paymentUrl'),
+  transactionId: text('transactionId'),
+  paymentType: text('paymentType'),
+  status: text('status').notNull().default('CREATING'),
+  createdAt: timestamp('createdAt').notNull().defaultNow(),
+  updatedAt: timestamp('updatedAt').notNull().defaultNow(),
+})
 export const slotFlows = pgTable('SlotFlow', {
   provider: text('provider').primaryKey(),
   chatId: text('chatId').primaryKey(),

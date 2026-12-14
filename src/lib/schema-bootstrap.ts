@@ -286,6 +286,25 @@ CREATE UNIQUE INDEX IF NOT EXISTS "DuitkuPayment_merchantOrderId_key"
   ON "DuitkuPayment"("merchantOrderId");
 CREATE INDEX IF NOT EXISTS "DuitkuPayment_registrationId_createdAt_idx"
   ON "DuitkuPayment"("registrationId", "createdAt");
+CREATE TABLE IF NOT EXISTS "MidtransPayment" (
+  "id" TEXT NOT NULL,
+  "registrationId" TEXT NOT NULL,
+  "orderId" TEXT NOT NULL,
+  "email" TEXT NOT NULL,
+  "amount" INTEGER NOT NULL,
+  "snapToken" TEXT,
+  "paymentUrl" TEXT,
+  "transactionId" TEXT,
+  "paymentType" TEXT,
+  "status" TEXT NOT NULL DEFAULT 'CREATING',
+  "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  "updatedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT "MidtransPayment_pkey" PRIMARY KEY ("id")
+);
+CREATE UNIQUE INDEX IF NOT EXISTS "MidtransPayment_orderId_key"
+  ON "MidtransPayment"("orderId");
+CREATE INDEX IF NOT EXISTS "MidtransPayment_registrationId_createdAt_idx"
+  ON "MidtransPayment"("registrationId", "createdAt");
 CREATE TABLE IF NOT EXISTS "SlotFlow" (
   "provider" TEXT NOT NULL,
   "chatId" TEXT NOT NULL,

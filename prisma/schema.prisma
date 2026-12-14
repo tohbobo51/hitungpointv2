@@ -349,6 +349,24 @@ model DuitkuPayment {
   @@index([registrationId, createdAt])
 }
 
+// Invoice Midtrans Snap; dipisah dari Duitku agar riwayat tetap tersedia saat gateway berganti.
+model MidtransPayment {
+  id             String   @id
+  registrationId String
+  orderId        String   @unique
+  email          String
+  amount         Int
+  snapToken      String?
+  paymentUrl     String?
+  transactionId  String?
+  paymentType    String?
+  status         String   @default("CREATING")
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  @@index([registrationId, createdAt])
+}
+
 // Keadaan percakapan daftar slot per chat (langkah berikutnya yang ditunggu).
 // step: TIM (menunggu "NamaTeam=Nick") | ALASAN (admin menulis alasan tolak)
 model SlotFlow {

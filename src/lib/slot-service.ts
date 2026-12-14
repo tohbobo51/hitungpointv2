@@ -869,7 +869,8 @@ export interface AttachProofResult {
 export async function attachProof(
   regId: string,
   proof: ProofInput,
-  owner: { provider: string; chatId: string; userId: string }
+  owner: { provider: string; chatId: string; userId: string },
+  options: { allowExpired?: boolean } = {},
 ): Promise<AttachProofResult> {
   if (!proof.fileId && !proof.dataUrl) throw new SlotError('Bukti pembayaran kosong.', 'VALIDASI')
   const now = new Date()
@@ -885,13 +886,20 @@ export async function attachProof(
     let late = false
     let overQuota = false
     if (reg.status === 'KEDALUWARSA') {
-      if (now.getTime() - reg.updatedAt.getTime() > LATE_PROOF_WINDOW_MS) {
-        throw new SlotError('Batas waktu kirim bukti untuk pendaftaran ini sudah lewat (24 jam). Hubungi admin.', 'TUTUP')
+      if (options.allowExpired === false || now.getTime() - reg.updatedAt.getTime() > LATE_PROOF_WINDOW_MS) {
+        const message = options.allowExpired === false
+          ? 'Waktu pembayaran pendaftaran ini sudah habis. Bukti tidak dapat dikirim.'
+          : 'Batas waktu kirim bukti untuk pendaftaran ini sudah lewat (24 jam). Hubungi admin.'
+        throw new SlotError(message, 'TUTUP')
       }
       const [schedule] = await tx.select().from(slotSchedules).where(eq(slotSchedules.id, reg.scheduleId)).for('update')
       if (!schedule) throw new SlotError('Jadwal slot tidak ditemukan.', 'TIDAK_ADA')
       overQuota = (await countActive(tx, schedule.id)) >= schedule.maxSlots
       late = true
+    } else if (reg.status === 'MENUNGGU_BUKTI'
+      && options.allowExpired === false
+      && (!reg.heldUntil || reg.heldUntil.getTime() <= now.getTime())) {
+      throw new SlotError('Waktu pembayaran pendaftaran ini sudah habis. Bukti tidak dapat dikirim.', 'TUTUP')
     } else if (reg.status !== 'MENUNGGU_BUKTI') {
       throw new SlotError(
         `Pendaftaran ini sudah berstatus ${statusLabel(reg.status)}, jadi bukti tidak bisa ditambahkan. Hubungi admin bila perlu.`,

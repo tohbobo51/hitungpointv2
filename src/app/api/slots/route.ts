@@ -8,6 +8,7 @@ import {
   SlotError,
 } from '@/lib/slot-service'
 import { notifyExpiredSlots } from '@/lib/bot-slots'
+import { getActivePaymentGateway } from '@/lib/payment-gateway'
 import { publicRegistrationView, readVisitorId, webOwner } from './_shared'
 
 export const dynamic = 'force-dynamic'
@@ -32,6 +33,7 @@ export async function GET() {
         hasQris: config.hasQris,
         holdMinutes: config.holdMinutes,
         maxPerUser: config.maxPerUser,
+        paymentGateway: getActivePaymentGateway(),
       },
       schedules,
     })
@@ -80,6 +82,7 @@ export async function POST(request: NextRequest) {
       fee: record.fee,
       merchantName: config.merchantName,
       qrisImage: config.qrisImage,
+      paymentGateway: getActivePaymentGateway(),
     })
   } catch (error) {
     if (error instanceof SlotError) {

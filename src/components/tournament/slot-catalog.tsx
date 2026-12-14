@@ -40,7 +40,7 @@ import type { SlotScheduleView } from '@/lib/slot-service'
 // ============================================================
 
 const STATUS_LABEL: Record<string, string> = {
-  MENUNGGU_BUKTI: 'Menunggu bukti',
+  MENUNGGU_BUKTI: 'Menunggu pembayaran',
   MENUNGGU_VERIFIKASI: 'Menunggu pengecekan',
   DITERIMA: 'Diterima',
   DITOLAK: 'Ditolak',
@@ -86,6 +86,7 @@ interface SlotConfigLite {
   hasQris: boolean
   holdMinutes: number
   maxPerUser: number
+  paymentGateway: 'midtrans' | 'duitku'
 }
 
 async function api<T>(path: string, init?: RequestInit): Promise<T> {
@@ -192,8 +193,10 @@ export function SlotCatalog() {
     manualFallback: boolean
   } | null>(null)
   const [uploading, setUploading] = useState(false)
-  const [duitkuEmail, setDuitkuEmail] = useState('')
-  const [creatingDuitku, setCreatingDuitku] = useState(false)
+  const [paymentEmail, setPaymentEmail] = useState('')
+  const [creatingPayment, setCreatingPayment] = useState(false)
+  const paymentGatewayName = config?.paymentGateway === 'duitku' ? 'Duitku' : 'Midtrans'
+  const automaticGatewayActive = Boolean(config?.paymentGateway)
   /** Kode pendaftaran yang sedang menunggu file bukti dipilih (ref, bukan state, agar tidak race) */
   const uploadTargetRef = useRef<string | null>(null)
   const fileRef = useRef<HTMLInputElement>(null)
@@ -261,6 +264,7 @@ export function SlotCatalog() {
         fee: number
         merchantName: string
         qrisImage: string | null
+        paymentGateway: 'midtrans' | 'duitku'
       }>('/api/slots', {
         method: 'POST',
         body: JSON.stringify({
@@ -278,9 +282,9 @@ export function SlotCatalog() {
         fee: res.fee,
         merchantName: res.merchantName,
         qrisImage: res.qrisImage,
-        manualFallback: true,
+        manualFallback: false,
       })
-      setDuitkuEmail('')
+      setPaymentEmail('')
       await load()
     } catch (error) {
       toast({
@@ -316,25 +320,27 @@ export function SlotCatalog() {
     }
   }
 
-  async function payWithDuitku() {
-    if (!payment || !duitkuEmail.trim()) {
-      toast({ title: 'Email diperlukan', description: 'Masukkan email untuk membuat invoice Duitku.' })
+  async function payWithGateway() {
+    const gateway = config?.paymentGateway ?? 'midtrans'
+    const gatewayName = gateway === 'duitku' ? 'Duitku' : 'Midtrans'
+    if (!payment || !paymentEmail.trim()) {
+      toast({ title: 'Email diperlukan', description: `Masukkan email untuk membuat invoice ${gatewayName}.` })
       return
     }
-    setCreatingDuitku(true)
+    setCreatingPayment(true)
     try {
-      const result = await api<{ paymentUrl: string }>('/api/slots/duitku', {
+      const result = await api<{ paymentUrl: string }>(`/api/slots/${gateway}`, {
         method: 'POST',
-        body: JSON.stringify({ code: payment.registration.code, email: duitkuEmail.trim() }),
+        body: JSON.stringify({ code: payment.registration.code, email: paymentEmail.trim() }),
       })
       window.location.assign(result.paymentUrl)
     } catch (error) {
       toast({
-        title: 'Belum bisa membuka checkout Duitku',
+        title: `Belum bisa membuka checkout ${gatewayName}`,
         description: error instanceof Error ? error.message : 'Coba lagi.',
       })
     } finally {
-      setCreatingDuitku(false)
+      setCreatingPayment(false)
     }
   }
 
@@ -436,7 +442,7 @@ export function SlotCatalog() {
   }
 
   function myCard(r: SlotRegView) {
-    const needProof = r.status === 'MENUNGGU_BUKTI' || r.status === 'KEDALUWARSA'
+    const needProof = r.status === 'MENUNGGU_BUKTI'
     return (
       <div key={r.id} className="glass rounded-2xl p-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -466,6 +472,11 @@ export function SlotCatalog() {
             Alasan penolakan: {r.rejectReason}
           </p>
         )}
+        {r.status === 'KEDALUWARSA' && (
+          <p className="mt-3 rounded-xl border border-zinc-500/20 bg-zinc-500/10 px-3 py-2 text-xs text-zinc-300">
+            Waktu pembayaran sudah habis. Bukti transfer manual tidak dapat dikirim; silakan daftar ulang jika jadwal masih dibuka.
+          </p>
+        )}
         {r.status === 'DITERIMA' && (
           <p className="mt-3 flex items-center gap-1.5 text-xs text-emerald-300">
             <CheckCircle2 className="h-4 w-4" /> Tim sudah masuk Daftar Tim Resmi seri ini.
@@ -477,7 +488,7 @@ export function SlotCatalog() {
               <Button
                 size="sm"
                 onClick={() => {
-                  setDuitkuEmail('')
+                  setPaymentEmail('')
                   setPayment({
                     registration: r,
                     holdMinutes: config?.holdMinutes ?? 30,
@@ -489,18 +500,20 @@ export function SlotCatalog() {
                 }}
                 className="rounded-full font-bold"
               >
-                <CreditCard className="mr-1.5 h-4 w-4" /> Bayar via Duitku
+                <CreditCard className="mr-1.5 h-4 w-4" /> Bayar via {paymentGatewayName}
               </Button>
             )}
-            <Button
-              size="sm"
-              disabled={uploading}
-              onClick={() => pickProofFile(r.code)}
-              className="rounded-full font-bold"
-            >
-              <Upload className="mr-1.5 h-4 w-4" />
-              {uploading ? 'Mengirim…' : r.hasProof ? 'Kirim Ulang Bukti' : 'Kirim Bukti Transfer'}
-            </Button>
+            {!automaticGatewayActive && r.status === 'MENUNGGU_BUKTI' && (
+              <Button
+                size="sm"
+                disabled={uploading}
+                onClick={() => pickProofFile(r.code)}
+                className="rounded-full font-bold"
+              >
+                <Upload className="mr-1.5 h-4 w-4" />
+                {uploading ? 'Mengirim…' : r.hasProof ? 'Kirim Ulang Bukti' : 'Kirim Bukti Transfer'}
+              </Button>
+            )}
             {r.status === 'MENUNGGU_BUKTI' && (
               <Button
                 size="sm"
@@ -544,8 +557,8 @@ export function SlotCatalog() {
         <div>
           <h1 className="text-gold font-display text-3xl font-black uppercase sm:text-4xl">Daftar Slot</h1>
           <p className="mt-1 max-w-xl text-sm leading-relaxed text-zinc-400">
-            Pilih jadwal, isi nama tim, bayar sesi nominal via QRIS, lalu kirim bukti.
-            Panitia cek bukti dan timmu otomatis masuk Daftar Tim Resmi seri yang dituju.
+            Pilih jadwal, isi nama tim, lalu selesaikan pembayaran melalui checkout {paymentGatewayName}.
+            Status pembayaran diperbarui otomatis setelah gateway mengonfirmasi transaksi.
           </p>
         </div>
         <div className="flex shrink-0 gap-2">
@@ -572,7 +585,7 @@ export function SlotCatalog() {
         <div className="glass-deep flex flex-wrap items-center gap-x-6 gap-y-2 rounded-2xl px-5 py-3 text-xs text-zinc-400">
           <span className="inline-flex items-center gap-1.5">
             <Info className="h-4 w-4 text-amber-200/70" />
-            Slot ditahan <b className="text-zinc-200">{config.holdMinutes} menit</b> setelah mendaftar — kirim bukti sebelum waktunya habis.
+            Slot ditahan <b className="text-zinc-200">{config.holdMinutes} menit</b> setelah mendaftar — selesaikan checkout sebelum waktunya habis.
           </span>
           <span>
             Batas <b className="text-zinc-200">{config.maxPerUser} slot aktif</b> per pemain.
@@ -681,7 +694,7 @@ export function SlotCatalog() {
                 {submitting ? 'Menyimpan…' : 'Ambil Slot Sekarang'}
               </Button>
               <p className="text-center text-[11px] text-zinc-500">
-                Setelah ini slot ditahan {config?.holdMinutes ?? 30} menit dan QRIS pembayaran muncul.
+                Setelah ini slot ditahan {config?.holdMinutes ?? 30} menit dan pilihan pembayaran tersedia.
               </p>
             </form>
           )}
@@ -693,10 +706,10 @@ export function SlotCatalog() {
         <DialogContent className="max-h-[90vh] overflow-y-auto border-white/10 bg-[#0b0d13]/95 backdrop-blur-xl sm:max-w-md">
           <DialogHeader>
             <DialogTitle className="text-gold font-display uppercase tracking-wide">
-              {payment?.manualFallback ? 'Bayar & Kirim Bukti' : 'Bayar via Duitku'}
+              {payment?.manualFallback ? 'Bayar & Kirim Bukti' : `Bayar via ${paymentGatewayName}`}
             </DialogTitle>
             <DialogDescription className="text-zinc-400">
-              Slot ditahan selama {payment?.holdMinutes ?? 30} menit — kirim bukti sebelum waktunya habis.
+              Slot ditahan selama {payment?.holdMinutes ?? 30} menit — selesaikan checkout {paymentGatewayName} sebelum waktunya habis.
             </DialogDescription>
           </DialogHeader>
           {payment && (
@@ -724,32 +737,32 @@ export function SlotCatalog() {
                 </div>
                 <div className="glass-deep rounded-xl px-4 py-3">
                   <p className="text-xs text-zinc-400">Waktu tersisa</p>
-                  <Countdown until={payment.registration.heldUntil} onDone={() => load()} />
+                  <Countdown until={payment.registration.heldUntil} onDone={() => { setPayment(null); void load() }} />
                 </div>
               </div>
               {payment.fee > 0 && (
                 <div className="space-y-2 rounded-xl border border-amber-200/20 bg-amber-200/[0.04] p-3">
-                  <Label htmlFor="duitku-email" className="text-xs text-zinc-300">Email untuk invoice Duitku</Label>
+                  <Label htmlFor="payment-email" className="text-xs text-zinc-300">Email untuk invoice {paymentGatewayName}</Label>
                   <Input
-                    id="duitku-email"
+                    id="payment-email"
                     type="email"
                     autoComplete="email"
                     maxLength={255}
-                    value={duitkuEmail}
-                    onChange={(event) => setDuitkuEmail(event.target.value)}
+                    value={paymentEmail}
+                    onChange={(event) => setPaymentEmail(event.target.value)}
                     placeholder="nama@email.com"
                     className="border-white/10 bg-black/40 text-zinc-100 placeholder:text-zinc-600 focus-visible:ring-amber-300/40"
                   />
                   <Button
-                    onClick={payWithDuitku}
-                    disabled={creatingDuitku || !duitkuEmail.trim()}
+                    onClick={payWithGateway}
+                    disabled={creatingPayment || !paymentEmail.trim()}
                     className="btn-gold w-full rounded-full border-0 font-black"
                   >
                     <CreditCard className="mr-1.5 h-4 w-4" />
-                    {creatingDuitku ? 'Membuat invoice…' : 'Bayar via Duitku'}
+                    {creatingPayment ? 'Membuat invoice…' : `Bayar via ${paymentGatewayName}`}
                   </Button>
                   <p className="text-center text-[11px] text-zinc-500">
-                    Checkout Duitku menampilkan metode pembayaran yang aktif, seperti QRIS, bank, atau e-wallet.
+                    Checkout {paymentGatewayName} menampilkan metode pembayaran yang diaktifkan merchant, seperti QRIS, bank, atau e-wallet.
                   </p>
                 </div>
               )}
