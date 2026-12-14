@@ -29,9 +29,9 @@ const HELP_LINKS: FooterLink[] = [
   { label: 'Cara daftar slot', href: waLink('Halo admin, mau tanya cara daftar slot turnamen.'), external: true },
   { label: 'Cek pembayaran', href: waLink('Halo admin, mau konfirmasi pembayaran slot.'), external: true },
   { label: 'Jadwal & harga slot', href: waLink('Halo admin, minta info jadwal dan harga slot terbaru.'), external: true },
-  { label: 'FAQ', href: 'https://tokoanda.com/faq', external: true },
-  { label: 'Kebijakan refund', href: 'https://tokoanda.com/refund', external: true },
-  { label: 'Syarat & ketentuan', href: 'https://tokoanda.com/syarat-ketentuan', external: true },
+  { label: 'FAQ', href: '/faq' },
+  { label: 'Kebijakan refund', href: '/refund' },
+  { label: 'Syarat & ketentuan', href: '/syarat-ketentuan' },
 ]
 
 const CONTACT_LINKS: FooterLink[] = [
