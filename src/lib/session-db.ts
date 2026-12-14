@@ -123,6 +123,20 @@ export const slotRegistrations = pgTable('SlotRegistration', {
   createdAt: timestamp('createdAt').notNull().defaultNow(),
   updatedAt: timestamp('updatedAt').notNull().defaultNow(),
 })
+/** Satu invoice Duitku per percobaan pembayaran pendaftaran web. */
+export const duitkuPayments = pgTable('DuitkuPayment', {
+  id: text('id').primaryKey(),
+  registrationId: text('registrationId').notNull(),
+  merchantOrderId: text('merchantOrderId').notNull(),
+  email: text('email').notNull(),
+  amount: integer('amount').notNull(),
+  reference: text('reference'),
+  paymentUrl: text('paymentUrl'),
+  paymentCode: text('paymentCode'),
+  status: text('status').notNull().default('CREATING'),
+  createdAt: timestamp('createdAt').notNull().defaultNow(),
+  updatedAt: timestamp('updatedAt').notNull().defaultNow(),
+})
 export const slotFlows = pgTable('SlotFlow', {
   provider: text('provider').primaryKey(),
   chatId: text('chatId').primaryKey(),

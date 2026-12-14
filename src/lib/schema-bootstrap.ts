@@ -268,6 +268,24 @@ CREATE INDEX IF NOT EXISTS "SlotRegistration_userId_status_idx"
   ON "SlotRegistration"("userId", "status");
 CREATE INDEX IF NOT EXISTS "SlotRegistration_status_heldUntil_idx"
   ON "SlotRegistration"("status", "heldUntil");
+CREATE TABLE IF NOT EXISTS "DuitkuPayment" (
+  "id" TEXT NOT NULL,
+  "registrationId" TEXT NOT NULL,
+  "merchantOrderId" TEXT NOT NULL,
+  "email" TEXT NOT NULL,
+  "amount" INTEGER NOT NULL,
+  "reference" TEXT,
+  "paymentUrl" TEXT,
+  "paymentCode" TEXT,
+  "status" TEXT NOT NULL DEFAULT 'CREATING',
+  "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  "updatedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT "DuitkuPayment_pkey" PRIMARY KEY ("id")
+);
+CREATE UNIQUE INDEX IF NOT EXISTS "DuitkuPayment_merchantOrderId_key"
+  ON "DuitkuPayment"("merchantOrderId");
+CREATE INDEX IF NOT EXISTS "DuitkuPayment_registrationId_createdAt_idx"
+  ON "DuitkuPayment"("registrationId", "createdAt");
 CREATE TABLE IF NOT EXISTS "SlotFlow" (
   "provider" TEXT NOT NULL,
   "chatId" TEXT NOT NULL,

@@ -332,6 +332,23 @@ model SlotRegistration {
   @@index([status, heldUntil])
 }
 
+// Invoice gateway Duitku; setiap baris mewakili satu percobaan checkout.
+model DuitkuPayment {
+  id             String   @id
+  registrationId String
+  merchantOrderId String  @unique
+  email          String
+  amount         Int
+  reference      String?
+  paymentUrl     String?
+  paymentCode    String?
+  status         String   @default("CREATING")
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  @@index([registrationId, createdAt])
+}
+
 // Keadaan percakapan daftar slot per chat (langkah berikutnya yang ditunggu).
 // step: TIM (menunggu "NamaTeam=Nick") | ALASAN (admin menulis alasan tolak)
 model SlotFlow {

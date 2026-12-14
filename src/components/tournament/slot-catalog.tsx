@@ -7,6 +7,7 @@ import {
   CheckCircle2,
   Clock,
   Copy,
+  CreditCard,
   Info,
   RefreshCw,
   SearchCheck,
@@ -188,8 +189,11 @@ export function SlotCatalog() {
     fee: number
     merchantName: string
     qrisImage: string | null
+    manualFallback: boolean
   } | null>(null)
   const [uploading, setUploading] = useState(false)
+  const [duitkuEmail, setDuitkuEmail] = useState('')
+  const [creatingDuitku, setCreatingDuitku] = useState(false)
   /** Kode pendaftaran yang sedang menunggu file bukti dipilih (ref, bukan state, agar tidak race) */
   const uploadTargetRef = useRef<string | null>(null)
   const fileRef = useRef<HTMLInputElement>(null)
@@ -230,9 +234,12 @@ export function SlotCatalog() {
   }, [toast])
 
   useEffect(() => {
-    load(true)
+    const initialLoad = window.setTimeout(() => load(true), 0)
     const timer = setInterval(() => load(), 30_000)
-    return () => clearInterval(timer)
+    return () => {
+      window.clearTimeout(initialLoad)
+      clearInterval(timer)
+    }
   }, [load])
 
   const openSchedules = useMemo(
@@ -271,7 +278,9 @@ export function SlotCatalog() {
         fee: res.fee,
         merchantName: res.merchantName,
         qrisImage: res.qrisImage,
+        manualFallback: true,
       })
+      setDuitkuEmail('')
       await load()
     } catch (error) {
       toast({
@@ -304,6 +313,28 @@ export function SlotCatalog() {
       })
     } finally {
       setUploading(false)
+    }
+  }
+
+  async function payWithDuitku() {
+    if (!payment || !duitkuEmail.trim()) {
+      toast({ title: 'Email diperlukan', description: 'Masukkan email untuk membuat invoice Duitku.' })
+      return
+    }
+    setCreatingDuitku(true)
+    try {
+      const result = await api<{ paymentUrl: string }>('/api/slots/duitku', {
+        method: 'POST',
+        body: JSON.stringify({ code: payment.registration.code, email: duitkuEmail.trim() }),
+      })
+      window.location.assign(result.paymentUrl)
+    } catch (error) {
+      toast({
+        title: 'Belum bisa membuka checkout Duitku',
+        description: error instanceof Error ? error.message : 'Coba lagi.',
+      })
+    } finally {
+      setCreatingDuitku(false)
     }
   }
 
@@ -442,6 +473,25 @@ export function SlotCatalog() {
         )}
         {needProof && (
           <div className="mt-3 flex flex-wrap items-center gap-2">
+            {r.status === 'MENUNGGU_BUKTI' && (
+              <Button
+                size="sm"
+                onClick={() => {
+                  setDuitkuEmail('')
+                  setPayment({
+                    registration: r,
+                    holdMinutes: config?.holdMinutes ?? 30,
+                    fee: r.fee,
+                    merchantName: config?.merchantName ?? '',
+                    qrisImage: null,
+                    manualFallback: false,
+                  })
+                }}
+                className="rounded-full font-bold"
+              >
+                <CreditCard className="mr-1.5 h-4 w-4" /> Bayar via Duitku
+              </Button>
+            )}
             <Button
               size="sm"
               disabled={uploading}
@@ -643,7 +693,7 @@ export function SlotCatalog() {
         <DialogContent className="max-h-[90vh] overflow-y-auto border-white/10 bg-[#0b0d13]/95 backdrop-blur-xl sm:max-w-md">
           <DialogHeader>
             <DialogTitle className="text-gold font-display uppercase tracking-wide">
-              Bayar & Kirim Bukti
+              {payment?.manualFallback ? 'Bayar & Kirim Bukti' : 'Bayar via Duitku'}
             </DialogTitle>
             <DialogDescription className="text-zinc-400">
               Slot ditahan selama {payment?.holdMinutes ?? 30} menit — kirim bukti sebelum waktunya habis.
@@ -677,7 +727,33 @@ export function SlotCatalog() {
                   <Countdown until={payment.registration.heldUntil} onDone={() => load()} />
                 </div>
               </div>
-              {payment.qrisImage ? (
+              {payment.fee > 0 && (
+                <div className="space-y-2 rounded-xl border border-amber-200/20 bg-amber-200/[0.04] p-3">
+                  <Label htmlFor="duitku-email" className="text-xs text-zinc-300">Email untuk invoice Duitku</Label>
+                  <Input
+                    id="duitku-email"
+                    type="email"
+                    autoComplete="email"
+                    maxLength={255}
+                    value={duitkuEmail}
+                    onChange={(event) => setDuitkuEmail(event.target.value)}
+                    placeholder="nama@email.com"
+                    className="border-white/10 bg-black/40 text-zinc-100 placeholder:text-zinc-600 focus-visible:ring-amber-300/40"
+                  />
+                  <Button
+                    onClick={payWithDuitku}
+                    disabled={creatingDuitku || !duitkuEmail.trim()}
+                    className="btn-gold w-full rounded-full border-0 font-black"
+                  >
+                    <CreditCard className="mr-1.5 h-4 w-4" />
+                    {creatingDuitku ? 'Membuat invoice…' : 'Bayar via Duitku'}
+                  </Button>
+                  <p className="text-center text-[11px] text-zinc-500">
+                    Checkout Duitku menampilkan metode pembayaran yang aktif, seperti QRIS, bank, atau e-wallet.
+                  </p>
+                </div>
+              )}
+              {payment.manualFallback && (payment.qrisImage ? (
                 <div className="space-y-2 text-center">
                   <img
                     src={payment.qrisImage}
@@ -698,8 +774,8 @@ export function SlotCatalog() {
                     <b className="font-mono text-amber-200">{payment.registration.code}</b> pada berita transfer.
                   </p>
                 </div>
-              )}
-              <div className="space-y-2">
+              ))}
+              {payment.manualFallback && <div className="space-y-2">
                 <Button
                   onClick={() => pickProofFile(payment.registration.code)}
                   disabled={uploading}
@@ -712,14 +788,14 @@ export function SlotCatalog() {
                   Screenshot bukti transfer/QRIS berhasil. Setelah terkirim, status di
                   &quot;Daftar Saya&quot; berubah jadi Menunggu Pengecekan.
                 </p>
-                <Button
-                  variant="outline"
-                  onClick={() => setPayment(null)}
-                  className="w-full rounded-full border-white/15 bg-white/[0.03] font-bold text-zinc-300 hover:bg-white/10"
-                >
-                  Nanti Saja (tetap di Daftar Saya)
-                </Button>
-              </div>
+              </div>}
+              <Button
+                variant="outline"
+                onClick={() => setPayment(null)}
+                className="w-full rounded-full border-white/15 bg-white/[0.03] font-bold text-zinc-300 hover:bg-white/10"
+              >
+                Tutup
+              </Button>
             </div>
           )}
         </DialogContent>
