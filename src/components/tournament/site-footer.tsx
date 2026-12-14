@@ -32,6 +32,7 @@ const HELP_LINKS: FooterLink[] = [
   { label: 'FAQ', href: '/faq' },
   { label: 'Kebijakan refund', href: '/refund' },
   { label: 'Syarat & ketentuan', href: '/syarat-ketentuan' },
+  { label: 'Kontak', href: '/kontak' },
 ]
 
 const CONTACT_LINKS: FooterLink[] = [

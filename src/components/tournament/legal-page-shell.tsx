@@ -3,21 +3,24 @@ import Link from 'next/link'
 import { ArrowLeft } from 'lucide-react'
 import { SiteFooter } from '@/components/tournament/site-footer'
 
-const POLICY_LINKS = [
+const HELP_LINKS = [
   { href: '/faq', label: 'FAQ' },
   { href: '/refund', label: 'Kebijakan refund' },
   { href: '/syarat-ketentuan', label: 'Syarat & ketentuan' },
+  { href: '/kontak', label: 'Kontak' },
 ]
 
 export function LegalPageShell({
   title,
   description,
   currentPath,
+  updatedAt = 'Diperbarui 14 Desember 2026',
   children,
 }: {
   title: string
   description: string
   currentPath: string
+  updatedAt?: string | null
   children: ReactNode
 }) {
   return (
@@ -40,7 +43,7 @@ export function LegalPageShell({
       <main className="relative z-10 mx-auto w-full max-w-5xl flex-1 px-4 py-8 sm:px-6 sm:py-12">
         <div className="mx-auto max-w-3xl">
           <nav aria-label="Halaman bantuan dan kebijakan" className="mb-8 flex flex-wrap gap-2">
-            {POLICY_LINKS.map((link) => (
+            {HELP_LINKS.map((link) => (
               <Link
                 key={link.href}
                 href={link.href}
@@ -61,7 +64,7 @@ export function LegalPageShell({
             <p className="mt-3 text-sm leading-relaxed text-zinc-400">{description}</p>
             <div className="mt-7 border-t border-white/10 pt-6">{children}</div>
           </article>
-          <p className="mt-5 text-center text-xs text-zinc-500">Diperbarui 14 Desember 2026</p>
+          {updatedAt && <p className="mt-5 text-center text-xs text-zinc-500">{updatedAt}</p>}
         </div>
       </main>
       <SiteFooter />
