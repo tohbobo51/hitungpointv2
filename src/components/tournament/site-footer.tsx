@@ -1,5 +1,5 @@
 import Link from 'next/link'
-import { Instagram, MessageCircle, Phone } from 'lucide-react'
+import { Instagram, Mail, MessageCircle, Phone } from 'lucide-react'
 
 // Kontak panitia — ganti di sini bila nomor/akun berubah
 const PHONE_DISPLAY = '0857-2748-0993'
@@ -7,6 +7,7 @@ const PHONE_TEL = '+6285727480993'
 const WA_URL = 'https://wa.me/6285727480993'
 const IG_URL = 'https://instagram.com/henzz.st'
 const IG_HANDLE = '@henzz.st'
+const CONTACT_EMAIL = 'ftwarung@gmail.com'
 
 function waLink(text: string): string {
   return `${WA_URL}?text=${encodeURIComponent(text)}`
@@ -28,6 +29,9 @@ const HELP_LINKS: FooterLink[] = [
   { label: 'Cara daftar slot', href: waLink('Halo admin, mau tanya cara daftar slot turnamen.'), external: true },
   { label: 'Cek pembayaran', href: waLink('Halo admin, mau konfirmasi pembayaran slot.'), external: true },
   { label: 'Jadwal & harga slot', href: waLink('Halo admin, minta info jadwal dan harga slot terbaru.'), external: true },
+  { label: 'FAQ', href: 'https://tokoanda.com/faq', external: true },
+  { label: 'Kebijakan refund', href: 'https://tokoanda.com/refund', external: true },
+  { label: 'Syarat & ketentuan', href: 'https://tokoanda.com/syarat-ketentuan', external: true },
 ]
 
 const CONTACT_LINKS: FooterLink[] = [
@@ -100,6 +104,11 @@ export function SiteFooter() {
               <li>
                 <a href={IG_URL} target="_blank" rel="noopener noreferrer" className="flex items-center gap-2 transition-colors hover:text-amber-200">
                   <Instagram className="h-4 w-4 shrink-0 text-amber-200/70" /> {IG_HANDLE}
+                </a>
+              </li>
+              <li>
+                <a href={`mailto:${CONTACT_EMAIL}`} className="flex items-center gap-2 transition-colors hover:text-amber-200">
+                  <Mail className="h-4 w-4 shrink-0 text-amber-200/70" /> {CONTACT_EMAIL}
                 </a>
               </li>
             </ul>
