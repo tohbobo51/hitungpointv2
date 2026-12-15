@@ -25,6 +25,10 @@ export async function POST(request: NextRequest) {
   } catch {
     return NextResponse.json({ error: 'Midtrans belum dikonfigurasi.' }, { status: 503 })
   }
+  if (!config.signatureSecret) {
+    console.error('Midtrans notification signature secret is not configured.')
+    return NextResponse.json({ error: 'Signature Secret Key Midtrans belum dikonfigurasi.' }, { status: 503 })
+  }
 
   const raw = await request.text()
   if (raw.length > 16_384) return NextResponse.json({ error: 'Payload terlalu besar.' }, { status: 413 })

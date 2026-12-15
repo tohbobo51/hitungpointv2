@@ -19,6 +19,15 @@ import {
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
+  AlertDialog,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog'
+import {
   Dialog,
   DialogContent,
   DialogDescription,
@@ -176,6 +185,8 @@ export function SlotCatalog() {
   const [schedules, setSchedules] = useState<SlotScheduleView[] | null>(null)
   const [mine, setMine] = useState<SlotRegView[]>([])
   const [refreshing, setRefreshing] = useState(false)
+  const [cancelTarget, setCancelTarget] = useState<SlotRegView | null>(null)
+  const [cancelling, setCancelling] = useState(false)
 
   // Dialog daftar
   const [picked, setPicked] = useState<SlotScheduleView | null>(null)
@@ -195,6 +206,7 @@ export function SlotCatalog() {
   const [uploading, setUploading] = useState(false)
   const [paymentEmail, setPaymentEmail] = useState('')
   const [creatingPayment, setCreatingPayment] = useState(false)
+  const [checkingPaymentCode, setCheckingPaymentCode] = useState<string | null>(null)
   const paymentGatewayName = config?.paymentGateway === 'duitku' ? 'Duitku' : 'Midtrans'
   const automaticGatewayActive = Boolean(config?.paymentGateway)
   /** Kode pendaftaran yang sedang menunggu file bukti dipilih (ref, bukan state, agar tidak race) */
@@ -323,7 +335,8 @@ export function SlotCatalog() {
   async function payWithGateway() {
     const gateway = config?.paymentGateway ?? 'midtrans'
     const gatewayName = gateway === 'duitku' ? 'Duitku' : 'Midtrans'
-    if (!payment || !paymentEmail.trim()) {
+    if (!payment) return
+    if (gateway === 'duitku' && !paymentEmail.trim()) {
       toast({ title: 'Email diperlukan', description: `Masukkan email untuk membuat invoice ${gatewayName}.` })
       return
     }
@@ -331,7 +344,7 @@ export function SlotCatalog() {
     try {
       const result = await api<{ paymentUrl: string }>(`/api/slots/${gateway}`, {
         method: 'POST',
-        body: JSON.stringify({ code: payment.registration.code, email: paymentEmail.trim() }),
+        body: JSON.stringify({ code: payment.registration.code, email: paymentEmail.trim() || undefined }),
       })
       window.location.assign(result.paymentUrl)
     } catch (error) {
@@ -344,16 +357,47 @@ export function SlotCatalog() {
     }
   }
 
-  async function cancelMine(code: string) {
+  async function checkMidtransPayment(code: string) {
+    if (checkingPaymentCode) return
+    setCheckingPaymentCode(code)
     try {
-      await api('/api/slots/cancel', { method: 'POST', body: JSON.stringify({ code }) })
+      const result = await api<{ registration: SlotRegView; providerStatus: string }>('/api/slots/midtrans/status', {
+        method: 'POST',
+        body: JSON.stringify({ code }),
+      })
+      await load()
+      if (result.registration.status === 'DITERIMA') {
+        toast({ title: 'Pembayaran berhasil', description: 'Midtrans mengonfirmasi pembayaran dan pendaftaran sudah diterima.' })
+      } else if (result.registration.status === 'MENUNGGU_VERIFIKASI') {
+        toast({ title: 'Pembayaran terdeteksi', description: 'Pembayaran tercatat. Status pendaftaran sedang diperbarui panitia.' })
+      } else {
+        toast({ title: 'Status pembayaran diperiksa', description: `Status transaksi Midtrans: ${result.providerStatus}.` })
+      }
+    } catch (error) {
+      toast({
+        title: 'Belum dapat memeriksa pembayaran',
+        description: error instanceof Error ? error.message : 'Coba lagi beberapa saat.',
+      })
+    } finally {
+      setCheckingPaymentCode(null)
+    }
+  }
+
+  async function cancelMine() {
+    if (!cancelTarget || cancelling) return
+    try {
+      setCancelling(true)
+      await api('/api/slots/cancel', { method: 'POST', body: JSON.stringify({ code: cancelTarget.code }) })
       toast({ title: 'Pendaftaran dibatalkan', description: 'Slotnya sudah dilepas.' })
+      setCancelTarget(null)
       await load()
     } catch (error) {
       toast({
         title: 'Gagal membatalkan',
         description: error instanceof Error ? error.message : 'Coba lagi.',
       })
+    } finally {
+      setCancelling(false)
     }
   }
 
@@ -503,6 +547,18 @@ export function SlotCatalog() {
                 <CreditCard className="mr-1.5 h-4 w-4" /> Bayar via {paymentGatewayName}
               </Button>
             )}
+            {r.status === 'MENUNGGU_BUKTI' && config?.paymentGateway === 'midtrans' && (
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={checkingPaymentCode !== null}
+                onClick={() => checkMidtransPayment(r.code)}
+                className="rounded-full border-white/15 bg-white/[0.03] text-zinc-300 hover:bg-white/10"
+              >
+                <RefreshCw className={`mr-1.5 h-4 w-4 ${checkingPaymentCode === r.code ? 'animate-spin' : ''}`} />
+                {checkingPaymentCode === r.code ? 'Memeriksa…' : 'Cek Status Bayar'}
+              </Button>
+            )}
             {!automaticGatewayActive && r.status === 'MENUNGGU_BUKTI' && (
               <Button
                 size="sm"
@@ -518,7 +574,7 @@ export function SlotCatalog() {
               <Button
                 size="sm"
                 variant="outline"
-                onClick={() => cancelMine(r.code)}
+                onClick={() => setCancelTarget(r)}
                 className="rounded-full border-white/15 bg-white/[0.03] text-zinc-300 hover:bg-red-950/60 hover:text-red-300"
               >
                 <X className="mr-1.5 h-4 w-4" /> Batalkan
@@ -742,20 +798,24 @@ export function SlotCatalog() {
               </div>
               {payment.fee > 0 && (
                 <div className="space-y-2 rounded-xl border border-amber-200/20 bg-amber-200/[0.04] p-3">
-                  <Label htmlFor="payment-email" className="text-xs text-zinc-300">Email untuk invoice {paymentGatewayName}</Label>
-                  <Input
-                    id="payment-email"
-                    type="email"
-                    autoComplete="email"
-                    maxLength={255}
-                    value={paymentEmail}
-                    onChange={(event) => setPaymentEmail(event.target.value)}
-                    placeholder="nama@email.com"
-                    className="border-white/10 bg-black/40 text-zinc-100 placeholder:text-zinc-600 focus-visible:ring-amber-300/40"
-                  />
+                  {config?.paymentGateway === 'duitku' && (
+                    <>
+                      <Label htmlFor="payment-email" className="text-xs text-zinc-300">Email untuk invoice Duitku</Label>
+                      <Input
+                        id="payment-email"
+                        type="email"
+                        autoComplete="email"
+                        maxLength={255}
+                        value={paymentEmail}
+                        onChange={(event) => setPaymentEmail(event.target.value)}
+                        placeholder="nama@email.com"
+                        className="border-white/10 bg-black/40 text-zinc-100 placeholder:text-zinc-600 focus-visible:ring-amber-300/40"
+                      />
+                    </>
+                  )}
                   <Button
                     onClick={payWithGateway}
-                    disabled={creatingPayment || !paymentEmail.trim()}
+                    disabled={creatingPayment || (config?.paymentGateway === 'duitku' && !paymentEmail.trim())}
                     className="btn-gold w-full rounded-full border-0 font-black"
                   >
                     <CreditCard className="mr-1.5 h-4 w-4" />
@@ -763,6 +823,7 @@ export function SlotCatalog() {
                   </Button>
                   <p className="text-center text-[11px] text-zinc-500">
                     Checkout {paymentGatewayName} menampilkan metode pembayaran yang diaktifkan merchant, seperti QRIS, bank, atau e-wallet.
+                    {config?.paymentGateway === 'midtrans' ? ' Email tidak diperlukan untuk membuat checkout Midtrans.' : ''}
                   </p>
                 </div>
               )}
@@ -865,6 +926,34 @@ export function SlotCatalog() {
           </div>
         </DialogContent>
       </Dialog>
+
+      <AlertDialog
+        open={cancelTarget !== null}
+        onOpenChange={(open) => {
+          if (!open && !cancelling) setCancelTarget(null)
+        }}
+      >
+        <AlertDialogContent className="border-white/10 bg-[#0b0d13]/95 text-zinc-100 backdrop-blur-xl">
+          <AlertDialogHeader>
+            <AlertDialogTitle className="text-amber-200">Batalkan pendaftaran?</AlertDialogTitle>
+            <AlertDialogDescription className="text-zinc-400">
+              Pendaftaran {cancelTarget?.teamName ? `tim ${cancelTarget.teamName}` : 'ini'} akan dibatalkan dan slot dilepas. Jika ada invoice Midtrans yang masih aktif, invoice akan dibatalkan terlebih dahulu. Jika Midtrans belum mengonfirmasi pembatalan, pendaftaran tetap aman dan tidak berubah.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={cancelling} className="border-white/15 bg-white/[0.03] text-zinc-200">
+              Kembali
+            </AlertDialogCancel>
+            <Button
+              onClick={cancelMine}
+              disabled={cancelling}
+              className="bg-red-700 font-bold text-white hover:bg-red-600"
+            >
+              {cancelling ? 'Membatalkan…' : 'Ya, batalkan'}
+            </Button>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   )
 }

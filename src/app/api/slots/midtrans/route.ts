@@ -30,7 +30,7 @@ export async function POST(request: NextRequest) {
   const code = typeof body?.code === 'string' ? body.code.trim().toUpperCase() : ''
   const email = typeof body?.email === 'string' ? body.email.trim() : ''
   if (!/^[A-HJ-NP-Z2-9]{6}$/.test(code)) return NextResponse.json({ error: 'Kode pendaftaran tidak valid.' }, { status: 400 })
-  if (!validEmail(email)) return NextResponse.json({ error: 'Masukkan alamat email yang valid untuk invoice Midtrans.' }, { status: 400 })
+  if (email && !validEmail(email)) return NextResponse.json({ error: 'Alamat email untuk invoice Midtrans tidak valid.' }, { status: 400 })
 
   let pending: { id: string; orderId: string; amount: number; teamName: string; code: string; paymentUrl?: string | null }
   try {
@@ -81,7 +81,7 @@ export async function POST(request: NextRequest) {
         id,
         registrationId: registration.id,
         orderId,
-        email,
+        email: email || '',
         amount: schedule.fee,
         status: 'CREATING',
         createdAt: new Date(),
@@ -105,11 +105,15 @@ export async function POST(request: NextRequest) {
 
   try {
     const origin = new URL(request.url).origin
+    const notificationOrigin = process.env.VERCEL_ENV === 'production'
+      ? 'https://hitungpointv2.vercel.app'
+      : origin
     const snap = await createMidtransSnap({
       amount: pending.amount,
       orderId: pending.orderId,
       teamName: pending.teamName,
-      email,
+      email: email || undefined,
+      notificationUrl: `${notificationOrigin}/api/midtrans/notification`,
       finishUrl: `${origin}/daftar`,
     })
     await sessionDb.update(midtransPayments).set({

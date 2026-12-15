@@ -2,6 +2,7 @@ import { createHash, timingSafeEqual } from 'node:crypto'
 
 export interface MidtransConfig {
   serverKey: string
+  signatureSecret?: string
   mode: 'sandbox' | 'production'
 }
 
@@ -9,7 +10,8 @@ export interface MidtransSnapInput {
   amount: number
   orderId: string
   teamName: string
-  email: string
+  email?: string
+  notificationUrl: string
   finishUrl: string
 }
 
@@ -35,6 +37,7 @@ export function getMidtransConfig(): MidtransConfig {
   if (!serverKey) throw new Error('MIDTRANS_SERVER_KEY belum dikonfigurasi.')
   return {
     serverKey,
+    signatureSecret: process.env.MIDTRANS_SIGNATURE_SECRET_KEY?.trim() || undefined,
     mode: process.env.MIDTRANS_MODE?.trim().toLowerCase() === 'production' ? 'production' : 'sandbox',
   }
 }
@@ -43,6 +46,136 @@ function getSnapUrl(mode: MidtransConfig['mode']): string {
   return mode === 'production'
     ? 'https://app.midtrans.com/snap/v1/transactions'
     : 'https://app.sandbox.midtrans.com/snap/v1/transactions'
+}
+
+export class MidtransCancellationError extends Error {
+  constructor(message: string, public readonly statusCode = 409) {
+    super(message)
+    this.name = 'MidtransCancellationError'
+  }
+}
+
+export interface MidtransTransactionStatus {
+  status_code?: string
+  order_id?: string
+  transaction_status: string
+  transaction_id?: string
+  payment_type?: string
+  gross_amount?: string
+  currency?: string
+  fraud_status?: string
+}
+
+export class MidtransStatusError extends Error {
+  constructor(message: string, public readonly statusCode = 502) {
+    super(message)
+    this.name = 'MidtransStatusError'
+  }
+}
+
+export async function getMidtransTransactionStatus(orderId: string): Promise<MidtransTransactionStatus> {
+  let config: MidtransConfig
+  try {
+    config = getMidtransConfig()
+  } catch {
+    throw new MidtransStatusError('Konfigurasi Midtrans belum tersedia.', 503)
+  }
+  const host = config.mode === 'production' ? 'https://api.midtrans.com' : 'https://api.sandbox.midtrans.com'
+  const authorization = Buffer.from(`${config.serverKey}:`).toString('base64')
+  let response: Response
+  try {
+    response = await fetch(`${host}/v2/${encodeURIComponent(orderId)}/status`, {
+      method: 'GET',
+      headers: { accept: 'application/json', authorization: `Basic ${authorization}` },
+      cache: 'no-store',
+      signal: AbortSignal.timeout(12_000),
+    })
+  } catch {
+    throw new MidtransStatusError('Tidak dapat menghubungi Midtrans untuk memeriksa status transaksi.')
+  }
+  const result = await response.json().catch(() => null) as MidtransTransactionStatus | null
+  if (response.status === 403) {
+    throw new MidtransStatusError('Server Key Midtrans memerlukan izin Core API → Read untuk memeriksa status transaksi.', 503)
+  }
+  if (response.status === 404) {
+    throw new MidtransStatusError('Midtrans belum memiliki status transaksi untuk invoice ini. Jika checkout Snap belum memilih metode pembayaran, coba lagi setelah metode dipilih.', 409)
+  }
+  if (!response.ok || !result?.transaction_status) {
+    throw new MidtransStatusError('Midtrans belum mengembalikan status transaksi yang valid.')
+  }
+  if (result.order_id && result.order_id !== orderId) {
+    throw new MidtransStatusError('Order ID pada respons Midtrans tidak cocok.')
+  }
+  return result
+}
+
+export async function cancelMidtransTransaction(orderId: string): Promise<'FAILED' | 'EXPIRED'> {
+  if (!orderId || orderId.length > 100) {
+    throw new MidtransCancellationError('Order ID Midtrans tidak valid.', 400)
+  }
+
+  let config: MidtransConfig
+  try {
+    config = getMidtransConfig()
+  } catch {
+    throw new MidtransCancellationError('Konfigurasi Midtrans belum tersedia. Invoice tidak dibatalkan.', 503)
+  }
+
+  const host = config.mode === 'production' ? 'https://api.midtrans.com' : 'https://api.sandbox.midtrans.com'
+  const authorization = Buffer.from(`${config.serverKey}:`).toString('base64')
+  let response: Response | null = null
+  try {
+    response = await fetch(`${host}/v2/${encodeURIComponent(orderId)}/cancel`, {
+      method: 'POST',
+      headers: { accept: 'application/json', authorization: `Basic ${authorization}` },
+      cache: 'no-store',
+      signal: AbortSignal.timeout(12_000),
+    })
+  } catch { /* Periksa status di bawah; request cancel mungkin sudah diterima provider. */ }
+
+  const result = await response?.json().catch(() => null) as {
+    status_code?: string
+    transaction_status?: string
+  } | null
+
+  if (response?.status === 403) {
+    throw new MidtransCancellationError('Server Key Midtrans belum memiliki izin Cancel transaction → Write. Invoice dan pendaftaran tidak dibatalkan.', 503)
+  }
+  if (response?.ok && result?.status_code === '200' && result.transaction_status === 'cancel') return 'FAILED'
+
+  let statusResponse: Response
+  try {
+    statusResponse = await fetch(`${host}/v2/${encodeURIComponent(orderId)}/status`, {
+      method: 'GET',
+      headers: { accept: 'application/json', authorization: `Basic ${authorization}` },
+      cache: 'no-store',
+      signal: AbortSignal.timeout(12_000),
+    })
+  } catch {
+    throw new MidtransCancellationError('Tidak dapat memastikan status invoice dari Midtrans. Pendaftaran dan slot tidak diubah; coba lagi atau periksa status transaksi.')
+  }
+
+  const statusResult = await statusResponse.json().catch(() => null) as {
+    status_code?: string
+    transaction_status?: string
+  } | null
+  if (statusResponse.status === 403) {
+    throw new MidtransCancellationError('Server Key Midtrans perlu izin Core API → Read untuk memverifikasi status invoice. Pendaftaran dan slot tidak diubah.', 503)
+  }
+  if (statusResponse.status === 404) {
+    throw new MidtransCancellationError('Midtrans belum menemukan transaksi pembayaran (checkout Snap mungkin belum memilih metode). Pendaftaran dan slot tidak diubah; tunggu checkout kedaluwarsa atau coba lagi.')
+  }
+  if (!statusResponse.ok || !statusResult?.transaction_status) {
+    throw new MidtransCancellationError('Midtrans belum mengonfirmasi pembatalan atau status terminal invoice. Pendaftaran dan slot tidak diubah; periksa status transaksi lalu coba lagi.')
+  }
+
+  const transactionStatus = statusResult.transaction_status.toLowerCase()
+  if (transactionStatus === 'expire') return 'EXPIRED'
+  if (['cancel', 'deny', 'failure'].includes(transactionStatus)) return 'FAILED'
+  if (['settlement', 'capture', 'authorize'].includes(transactionStatus)) {
+    throw new MidtransCancellationError('Midtrans melaporkan invoice sudah dibayar atau tidak dapat dibatalkan. Pendaftaran dan slot tidak diubah; hubungi panitia untuk pemeriksaan.')
+  }
+  throw new MidtransCancellationError('Invoice masih aktif di Midtrans dan pembatalannya belum dikonfirmasi. Pendaftaran dan slot tidak diubah; coba lagi.')
 }
 
 function formatJakartaTimestamp(date: Date): string {
@@ -65,10 +198,10 @@ export async function createMidtransSnap(input: MidtransSnapInput): Promise<Midt
       quantity: 1,
       name: `Pendaftaran ${input.teamName}`.slice(0, 50),
     }],
-    customer_details: {
+    ...(input.email ? { customer_details: {
       first_name: input.teamName.slice(0, 45),
       email: input.email,
-    },
+    } } : {}),
     callbacks: { finish: input.finishUrl },
     expiry: {
       start_time: formatJakartaTimestamp(new Date()),
@@ -86,6 +219,7 @@ export async function createMidtransSnap(input: MidtransSnapInput): Promise<Midt
       accept: 'application/json',
       authorization: `Basic ${authorization}`,
       'content-type': 'application/json',
+      'x-append-notification': input.notificationUrl,
     },
     body: JSON.stringify(body),
     cache: 'no-store',
@@ -109,9 +243,9 @@ export function verifyMidtransNotification(
   notification: MidtransNotification,
   config = getMidtransConfig(),
 ): boolean {
-  if (!notification.order_id || !notification.status_code || !notification.gross_amount || !notification.signature_key) return false
+  if (!config.signatureSecret || !notification.order_id || !notification.status_code || !notification.gross_amount || !notification.signature_key) return false
   const expected = createHash('sha512')
-    .update(`${notification.order_id}${notification.status_code}${notification.gross_amount}${config.serverKey}`)
+    .update(`${notification.order_id}${notification.status_code}${notification.gross_amount}${config.signatureSecret}`)
     .digest()
   let received: Buffer
   try {

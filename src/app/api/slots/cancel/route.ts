@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { and, desc, eq } from 'drizzle-orm'
+import { cancelMidtransTransaction, MidtransCancellationError } from '@/lib/midtrans'
 import { cancelRegistration, SlotError } from '@/lib/slot-service'
 import { duitkuPayments, midtransPayments, sessionDb, slotRegistrations } from '@/lib/session-db'
 import { ensureDatabaseSchema } from '@/lib/schema-bootstrap'
@@ -57,20 +58,24 @@ export async function POST(request: NextRequest) {
       .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())[0]
     if (activePayment) {
       const checkoutAgeMs = Date.now() - activePayment.createdAt.getTime()
-      if (checkoutAgeMs < 12 * 60_000) {
-        return NextResponse.json({ error: 'Invoice pembayaran masih aktif. Selesaikan pembayaran atau tunggu invoice kedaluwarsa sebelum membatalkan.' }, { status: 409 })
-      }
-      if (activePayment === latestDuitku) {
+      if (activePayment === latestMidtrans && latestMidtrans) {
+        const providerStatus = await cancelMidtransTransaction(latestMidtrans.orderId)
+        await sessionDb.update(midtransPayments).set({ status: providerStatus, updatedAt: new Date() })
+          .where(eq(midtransPayments.id, latestMidtrans.id))
+      } else {
+        if (checkoutAgeMs < 12 * 60_000) {
+          return NextResponse.json({ error: 'Invoice Duitku masih aktif. Selesaikan pembayaran atau tunggu invoice kedaluwarsa sebelum membatalkan.' }, { status: 409 })
+        }
         await sessionDb.update(duitkuPayments).set({ status: 'EXPIRED', updatedAt: new Date() })
           .where(eq(duitkuPayments.id, activePayment.id))
-      } else {
-        await sessionDb.update(midtransPayments).set({ status: 'EXPIRED', updatedAt: new Date() })
-          .where(eq(midtransPayments.id, activePayment.id))
       }
     }
     const record = await cancelRegistration(row.id, { kind: 'owner', ...owner })
     return NextResponse.json({ registration: publicRegistrationView(record) })
   } catch (error) {
+    if (error instanceof MidtransCancellationError) {
+      return NextResponse.json({ error: error.message }, { status: error.statusCode })
+    }
     if (error instanceof SlotError) {
       return NextResponse.json({ error: error.message, code: error.code }, { status: 400 })
     }
