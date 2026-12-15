@@ -7,6 +7,11 @@ export default function InviteLanding({ code }: { code: string }) {
 
   const valid = /^[0-9a-fA-F]{64}$/.test(code);
 
+  // Intent Android membuka aplikasi langsung; tanpa aplikasi, browser kembali ke halaman ini.
+  const openInApp =
+    `intent://hitungpointv2.vercel.app/g/${code}#Intent;scheme=https;package=id.arenachat.arena_chat;` +
+    `S.browser_fallback_url=${encodeURIComponent(`https://hitungpointv2.vercel.app/g/${code}`)};end`;
+
   const copy = async () => {
     const link = `${window.location.origin}/g/${code}`;
     try {
@@ -39,7 +44,7 @@ export default function InviteLanding({ code }: { code: string }) {
             </div>
 
             <a
-              href={`/g/${code}`}
+              href={openInApp}
               className="block w-full rounded-full bg-[#D9A441] text-black font-semibold text-center py-3"
             >
               Buka di aplikasi
