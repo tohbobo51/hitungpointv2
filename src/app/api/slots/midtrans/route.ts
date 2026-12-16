@@ -106,7 +106,7 @@ export async function POST(request: NextRequest) {
   try {
     const origin = new URL(request.url).origin
     const notificationOrigin = process.env.VERCEL_ENV === 'production'
-      ? 'https://hitungpointv2.vercel.app'
+      ? 'https://warungft.my.id'
       : origin
     const snap = await createMidtransSnap({
       amount: pending.amount,

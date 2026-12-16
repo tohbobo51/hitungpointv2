@@ -74,7 +74,7 @@ export interface BotContext {
   isPrivate: boolean
   /** SUDAH diperiksa oleh route (env TELEGRAM_ADMIN_IDS / admin grup / anonim) */
   isAdmin: boolean
-  /** URL dasar web, mis. https://hitungpointv2.vercel.app */
+  /** URL dasar web, mis. https://warungft.my.id */
   baseUrl: string
 }
 

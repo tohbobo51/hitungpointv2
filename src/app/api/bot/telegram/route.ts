@@ -40,7 +40,7 @@ export const maxDuration = 120
 
 /** Derive base URL web dari request (dipakai tombol Edit di web & share) */
 function baseUrlOf(request: NextRequest): string {
-  const host = request.headers.get('x-forwarded-host') ?? request.headers.get('host') ?? 'hitungpointv2.vercel.app'
+  const host = request.headers.get('x-forwarded-host') ?? request.headers.get('host') ?? 'warungft.my.id'
   const proto = request.headers.get('x-forwarded-proto') ?? (host.startsWith('localhost') ? 'http' : 'https')
   return `${proto}://${host}`
 }

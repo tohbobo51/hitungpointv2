@@ -6,7 +6,7 @@ export const dynamic = 'force-dynamic'
 
 /**
  * POST /api/bot/telegram/webhook — pasang webhook + menu perintah (admin).
- * Body opsional: { "domain": "https://hitungpointv2.vercel.app" }.
+ * Body opsional: { "domain": "https://warungft.my.id" }.
  * Tanpa domain, otomatis pakai domain asal request (x-forwarded-host).
  * Wajib env: TELEGRAM_BOT_TOKEN + TELEGRAM_WEBHOOK_SECRET.
  */
