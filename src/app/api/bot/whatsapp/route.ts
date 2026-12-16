@@ -1,6 +1,7 @@
 import { after, NextRequest, NextResponse } from 'next/server'
 import { botProviderConfigured, downloadWhatsAppMedia, handleBotPhoto, handleBotText, sendBotMessage, type BotContext, type BotReply } from '@/lib/bot'
 import { applyPesertaAccess, pesertaAdminOnlyText, shouldBlockForPeserta } from '@/lib/bot-access'
+import { ensureDatabaseSchema } from '@/lib/schema-bootstrap'
 
 export const dynamic = 'force-dynamic'
 export const maxDuration = 120
@@ -41,6 +42,8 @@ export async function POST(request: NextRequest) {
   if (!botProviderConfigured('whatsapp')) {
     return NextResponse.json({ error: 'WHATSAPP_TOKEN / WHATSAPP_PHONE_NUMBER_ID belum diisi di environment.' }, { status: 503 })
   }
+  const schema = await ensureDatabaseSchema()
+  if (!schema.ok) return NextResponse.json({ error: 'Skema layanan bot belum siap.' }, { status: 503 })
 
   let body: { entry?: Array<{ changes?: Array<{ value?: { messages?: WaMessage[] } }> }> }
   try {

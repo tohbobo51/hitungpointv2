@@ -21,6 +21,7 @@ import {
   type BotReply,
 } from '@/lib/bot'
 import { handleSlotProof } from '@/lib/bot-slots'
+import { ensureDatabaseSchema } from '@/lib/schema-bootstrap'
 import {
   applyPesertaAccess,
   pesertaAdminOnlyText,
@@ -140,6 +141,8 @@ export async function POST(request: NextRequest) {
   if (request.headers.get('x-telegram-bot-api-secret-token') !== secret) {
     return NextResponse.json({ error: 'Secret token tidak valid.' }, { status: 401 })
   }
+  const schema = await ensureDatabaseSchema()
+  if (!schema.ok) return NextResponse.json({ error: 'Skema layanan bot belum siap.' }, { status: 503 })
 
   let update: Record<string, unknown>
   try {

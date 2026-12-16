@@ -338,6 +338,7 @@ export interface SlotScheduleView {
   code: string
   maxSlots: number
   fee: number
+  gameMode: 'BR' | 'CS'
   status: 'BUKA' | 'TUTUP'
 }
 
@@ -406,6 +407,7 @@ async function scheduleViews(rows: ScheduleRow[]): Promise<SlotScheduleView[]> {
       slotDate: r.slotDate,
       slotTime: r.slotTime,
       code: r.code,
+      gameMode: r.gameMode === 'CS' ? 'CS' : 'BR',
       maxSlots: r.maxSlots,
       fee: r.fee,
       status: r.status === 'BUKA' ? 'BUKA' : 'TUTUP',
@@ -418,6 +420,7 @@ export interface ScheduleInput {
   slotDate: string
   slotTime: string
   code: string
+  gameMode: 'BR' | 'CS'
   maxSlots: number
   fee: number
   status: 'BUKA' | 'TUTUP'
@@ -428,16 +431,18 @@ export function validateScheduleInput(raw: Record<string, unknown>): { ok: true;
   const slotDate = String(raw.slotDate ?? '').trim()
   const slotTime = String(raw.slotTime ?? '').trim()
   const code = sanitizeTeamLabel(String(raw.code ?? '')).slice(0, 40)
-  const maxSlots = Number(raw.maxSlots)
+  const rawMode = String(raw.gameMode ?? 'BR').toUpperCase()
+  if (rawMode !== 'BR' && rawMode !== 'CS') return { ok: false, error: 'Mode permainan harus BR atau CS.' }
+  const gameMode = rawMode as 'BR' | 'CS'
+  const maxSlots = gameMode === 'CS' ? 4 : 12
   const fee = Number(raw.fee)
   const status = String(raw.status ?? 'TUTUP') === 'BUKA' ? 'BUKA' : 'TUTUP'
   if (!tournamentId) return { ok: false, error: 'Seri tujuan belum dipilih.' }
   if (!isValidSlotDate(slotDate)) return { ok: false, error: 'Tanggal jadwal belum benar (format YYYY-MM-DD).' }
   if (!isValidSlotTime(slotTime)) return { ok: false, error: 'Jam jadwal belum benar (format JJ:MM, contoh 20:00).' }
   if (!code) return { ok: false, error: 'Kode jadwal belum diisi (contoh: 20:00 C1).' }
-  if (!Number.isInteger(maxSlots) || maxSlots < 1 || maxSlots > 100) return { ok: false, error: 'Jumlah slot harus 1-100.' }
-  if (!Number.isInteger(fee) || fee < 0 || fee > 100_000_000) return { ok: false, error: 'Biaya harus 0-100.000.000 rupiah.' }
-  return { ok: true, value: { tournamentId, slotDate, slotTime, code, maxSlots, fee, status } }
+  if (!Number.isInteger(fee) || fee < 1 || fee > 100_000_000) return { ok: false, error: 'Biaya harus 1-100.000.000 rupiah.' }
+  return { ok: true, value: { tournamentId, slotDate, slotTime, code, gameMode, maxSlots, fee, status } }
 }
 
 export async function listSchedules(
@@ -462,6 +467,7 @@ export async function getSchedule(id: string): Promise<SlotScheduleView | null> 
 }
 
 export async function createSchedule(input: ScheduleInput): Promise<SlotScheduleView> {
+  if (input.fee < 1) throw new SlotError('Biaya pendaftaran wajib diisi untuk BR maupun CS.', 'VALIDASI')
   const [tournament] = await sessionDb
     .select({ id: tournaments.id })
     .from(tournaments)
@@ -474,14 +480,17 @@ export async function createSchedule(input: ScheduleInput): Promise<SlotSchedule
 }
 
 export async function updateSchedule(id: string, patch: Record<string, unknown>): Promise<SlotScheduleView> {
-  const [row] = await sessionDb.select().from(slotSchedules).where(eq(slotSchedules.id, id))
-  if (!row) throw new SlotError('Jadwal tidak ditemukan.', 'TIDAK_ADA')
-  const merged = validateScheduleInput({ ...row, ...patch })
-  if (!merged.ok) throw new SlotError(merged.error, 'VALIDASI')
-  await sessionDb
-    .update(slotSchedules)
-    .set({ ...merged.value, updatedAt: new Date() })
-    .where(eq(slotSchedules.id, id))
+  await sessionDb.transaction(async (tx) => {
+    const [row] = await tx.select().from(slotSchedules).where(eq(slotSchedules.id, id)).for('update')
+    if (!row) throw new SlotError('Jadwal tidak ditemukan.', 'TIDAK_ADA')
+    if (patch.gameMode !== undefined && String(patch.gameMode).toUpperCase() !== row.gameMode) {
+      const [{ n }] = await tx.select({ n: sql<number>`count(*)::int` }).from(slotRegistrations).where(eq(slotRegistrations.scheduleId, id))
+      if (Number(n ?? 0) > 0) throw new SlotError('Mode BR/CS tidak bisa diubah setelah ada pendaftaran.', 'VALIDASI')
+    }
+    const merged = validateScheduleInput({ ...row, ...patch })
+    if (!merged.ok) throw new SlotError(merged.error, 'VALIDASI')
+    await tx.update(slotSchedules).set({ ...merged.value, updatedAt: new Date() }).where(eq(slotSchedules.id, id))
+  })
   return (await getSchedule(id))!
 }
 
@@ -534,6 +543,8 @@ export interface SlotRegistrationRecord {
   userHandle: string | null
   teamName: string
   representative: string
+  whatsappNumber: string | null
+  gameMode: 'BR' | 'CS'
   status: SlotRegStatus
   code: string
   heldUntil: Date | null
@@ -625,6 +636,8 @@ async function registrationRecords(rows: RegistrationRow[]): Promise<SlotRegistr
       userHandle: row.userHandle,
       teamName: row.teamName,
       representative: row.representative,
+      whatsappNumber: row.whatsappNumber,
+      gameMode: s?.gameMode ?? 'BR',
       status: row.status as SlotRegStatus,
       code: row.code,
       heldUntil: row.heldUntil,
@@ -707,6 +720,18 @@ export async function findProofTargets(provider: string, chatId: string): Promis
   return registrationRecords(rows)
 }
 
+/** Normalisasi nomor Indonesia ke format internasional untuk notifikasi WhatsApp. */
+export function normalizeWhatsappNumber(raw: unknown): string | null {
+  const source = String(raw ?? '').trim()
+  if (!source) return null
+  let digits = source.replace(/\D/g, '')
+  if (source.startsWith('00')) digits = digits.slice(2)
+  else if (digits.startsWith('0')) digits = `62${digits.slice(1)}`
+  else if (digits.startsWith('8')) digits = `62${digits}`
+  if (digits.length < 10 || digits.length > 15 || digits.startsWith('0')) return null
+  return `+${digits}`
+}
+
 export interface RegisterSlotInput {
   provider: string
   chatId: string
@@ -716,6 +741,7 @@ export interface RegisterSlotInput {
   scheduleId: string
   teamName: string
   representative: string
+  whatsappNumber?: string | null
 }
 
 export interface RegisterSlotResult {
@@ -839,6 +865,7 @@ export async function registerSlot(input: RegisterSlotInput): Promise<RegisterSl
       userHandle: (input.userHandle ?? '').replace(/^@/, '').slice(0, 32) || null,
       teamName: input.teamName,
       representative: input.representative,
+      whatsappNumber: input.whatsappNumber ?? null,
       status: 'MENUNGGU_BUKTI',
       code,
       heldUntil,
@@ -960,10 +987,13 @@ export async function decideRegistration(
     if (!schedule) throw new SlotError('Jadwal slot tidak ditemukan.', 'TIDAK_ADA')
     const now = new Date()
     if (decision === 'TERIMA') {
-      // lockEditableSession (di dalam upsertRosterTx) melempar SessionError bila seri SELESAI
-      await upsertRosterTx(tx, schedule.tournamentId, [{ name: reg.teamName, players: [reg.representative] }], {
-        mergePlayers: true,
-      })
+      // BR masuk roster resmi untuk hitung poin; CS hanya dicatat sebagai peserta sesi.
+      if (schedule.gameMode !== 'CS') {
+        // lockEditableSession (di dalam upsertRosterTx) melempar SessionError bila seri SELESAI
+        await upsertRosterTx(tx, schedule.tournamentId, [{ name: reg.teamName, players: [reg.representative] }], {
+          mergePlayers: true,
+        })
+      }
       await tx
         .update(slotRegistrations)
         .set({ status: 'DITERIMA', decidedAt: now, decidedBy: actor, updatedAt: now })
@@ -983,6 +1013,31 @@ export async function decideRegistration(
   })
   const record = await getRegistrationRecord(id)
   if (!record) throw new SlotError('Pendaftaran tidak ditemukan.', 'TIDAK_ADA')
+  if (decision === 'TERIMA' && record.whatsappNumber) {
+    const webhookUrl = process.env.BOTWA_WEBHOOK_URL?.trim()
+    const webhookToken = process.env.BOTWA_WEBHOOK_TOKEN?.trim()
+    if (webhookUrl && webhookToken) {
+      try {
+        const response = await fetch(webhookUrl, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', authorization: `Bearer ${webhookToken}` },
+          body: JSON.stringify({
+            registrationId: record.id,
+            scheduleId: record.scheduleId,
+            scheduleLabel: `${record.gameMode} · ${record.scheduleCode} · ${record.slotDate} ${record.slotTime}`,
+            gameMode: record.gameMode,
+            teamName: record.teamName,
+            representative: record.representative,
+            whatsappNumber: record.whatsappNumber,
+          }),
+          signal: AbortSignal.timeout(7000),
+        })
+        if (!response.ok) console.error(`[slot] bot WA menolak pendaftaran ${record.code}: ${response.status} ${await response.text().catch(() => '')}`)
+      } catch (error) {
+        console.error(`[slot] notifikasi bot WA gagal untuk ${record.code}:`, error)
+      }
+    }
+  }
   return { record }
 }
 

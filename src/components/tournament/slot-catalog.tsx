@@ -72,6 +72,7 @@ interface SlotRegView {
   code: string
   teamName: string
   representative: string
+  gameMode: 'BR' | 'CS'
   status: string
   slotNumber: number
   overQuota: boolean
@@ -183,6 +184,7 @@ export function SlotCatalog() {
   const { toast } = useToast()
   const [config, setConfig] = useState<SlotConfigLite | null>(null)
   const [schedules, setSchedules] = useState<SlotScheduleView[] | null>(null)
+  const [selectedMode, setSelectedMode] = useState<'BR' | 'CS'>('BR')
   const [mine, setMine] = useState<SlotRegView[]>([])
   const [refreshing, setRefreshing] = useState(false)
   const [cancelTarget, setCancelTarget] = useState<SlotRegView | null>(null)
@@ -192,6 +194,7 @@ export function SlotCatalog() {
   const [picked, setPicked] = useState<SlotScheduleView | null>(null)
   const [teamName, setTeamName] = useState('')
   const [representative, setRepresentative] = useState('')
+  const [whatsappNumber, setWhatsappNumber] = useState('')
   const [submitting, setSubmitting] = useState(false)
 
   // Dialog pembayaran setelah berhasil daftar
@@ -257,13 +260,17 @@ export function SlotCatalog() {
     }
   }, [load])
 
+  const modeSchedules = useMemo(
+    () => (schedules ?? []).filter((s) => s.gameMode === selectedMode),
+    [schedules, selectedMode]
+  )
   const openSchedules = useMemo(
-    () => (schedules ?? []).filter((s) => s.status === 'BUKA'),
-    [schedules]
+    () => modeSchedules.filter((s) => s.status === 'BUKA'),
+    [modeSchedules]
   )
   const closedSchedules = useMemo(
-    () => (schedules ?? []).filter((s) => s.status !== 'BUKA'),
-    [schedules]
+    () => modeSchedules.filter((s) => s.status !== 'BUKA'),
+    [modeSchedules]
   )
 
   async function submitRegistration() {
@@ -283,11 +290,13 @@ export function SlotCatalog() {
           scheduleId: picked.id,
           teamName,
           representative,
+          whatsappNumber,
         }),
       })
       setPicked(null)
       setTeamName('')
       setRepresentative('')
+      setWhatsappNumber('')
       setPayment({
         registration: res.registration,
         holdMinutes: res.holdMinutes,
@@ -432,7 +441,7 @@ export function SlotCatalog() {
       <article key={s.id} className="glass flex flex-col gap-3 rounded-2xl p-5">
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0">
-            <p className="truncate text-xs font-bold uppercase tracking-widest text-amber-200/80">{s.tournamentName}</p>
+            <p className="truncate text-xs font-bold uppercase tracking-widest text-amber-200/80">{s.gameMode === 'BR' ? 'Battle Royal' : 'Clash Squad'} · {s.tournamentName}</p>
             <p className="text-gold font-display text-lg font-black uppercase">{s.code}</p>
           </div>
           <Badge
@@ -613,7 +622,7 @@ export function SlotCatalog() {
         <div>
           <h1 className="text-gold font-display text-3xl font-black uppercase sm:text-4xl">Daftar Slot</h1>
           <p className="mt-1 max-w-xl text-sm leading-relaxed text-zinc-400">
-            Pilih jadwal, isi nama tim, lalu selesaikan pembayaran melalui checkout {paymentGatewayName}.
+            Pilih mode Battle Royal atau Clash Squad, isi data tim dan nomor WhatsApp perwakilan, lalu selesaikan pembayaran melalui checkout {paymentGatewayName}.
             Status pembayaran diperbarui otomatis setelah gateway mengonfirmasi transaksi.
           </p>
         </div>
@@ -650,6 +659,12 @@ export function SlotCatalog() {
         </div>
       )}
 
+      {/* Menu mode pendaftaran */}
+      <div className="flex flex-wrap gap-3" role="tablist" aria-label="Pilih mode turnamen">
+        <Button type="button" role="tab" aria-selected={selectedMode === 'BR'} onClick={() => setSelectedMode('BR')} className={selectedMode === 'BR' ? 'btn-gold rounded-full border-0 font-black' : 'rounded-full border border-white/15 bg-white/[0.03] text-zinc-300'}>Battle Royal</Button>
+        <Button type="button" role="tab" aria-selected={selectedMode === 'CS'} onClick={() => setSelectedMode('CS')} className={selectedMode === 'CS' ? 'btn-gold rounded-full border-0 font-black' : 'rounded-full border border-white/15 bg-white/[0.03] text-zinc-300'}>Clash Squad</Button>
+      </div>
+
       {/* Katalog */}
       {schedules === null ? (
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
@@ -657,9 +672,9 @@ export function SlotCatalog() {
             <Skeleton key={i} className="h-64 rounded-2xl bg-white/10" />
           ))}
         </div>
-      ) : schedules.length === 0 ? (
+      ) : modeSchedules.length === 0 ? (
         <div className="glass rounded-2xl p-8 text-center text-sm text-zinc-300">
-          Belum ada jadwal slot yang dibuat panitia. Pantau halaman ini, atau hubungi
+          Belum ada jadwal {selectedMode === 'BR' ? 'Battle Royal' : 'Clash Squad'} yang tersedia. Pantau halaman ini, atau hubungi
           panitia lewat kontak di bawah halaman untuk info jadwal terbaru.
         </div>
       ) : (
@@ -712,6 +727,7 @@ export function SlotCatalog() {
               className="space-y-4"
             >
               <div className="glass-deep rounded-xl px-4 py-3 text-sm">
+                Mode: <b className="text-amber-200">{picked.gameMode === 'BR' ? 'Battle Royal' : 'Clash Squad'}</b> · kapasitas {picked.maxSlots} tim<br />
                 Biaya pendaftaran:{' '}
                 <b className="text-amber-200">
                   {picked.fee > 0 ? `Rp ${formatRupiah(picked.fee)}` : 'Gratis'}
@@ -731,6 +747,24 @@ export function SlotCatalog() {
                   className="border-white/10 bg-black/40 text-zinc-100 placeholder:text-zinc-600 focus-visible:ring-amber-300/40"
                 />
                 <p className="text-[11px] text-zinc-500">3-30 karakter. Satu nama tim hanya boleh dipakai sekali di jadwal ini.</p>
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="slot-wa" className="text-zinc-300">Nomor WhatsApp Perwakilan</Label>
+                <Input
+                  id="slot-wa"
+                  type="tel"
+                  autoComplete="tel"
+                  inputMode="tel"
+                  value={whatsappNumber}
+                  onChange={(e) => setWhatsappNumber(e.target.value)}
+                  placeholder="081234567890"
+                  minLength={8}
+                  maxLength={24}
+                  required
+                  pattern="[+0-9() .-]{8,24}"
+                  className="border-white/10 bg-black/40 text-zinc-100 placeholder:text-zinc-600 focus-visible:ring-amber-300/40"
+                />
+                <p className="text-[11px] text-zinc-500">Nomor aktif yang bisa menerima undangan dan informasi sesi melalui WhatsApp.</p>
               </div>
               <div className="space-y-1.5">
                 <Label htmlFor="slot-rep" className="text-zinc-300">Nick Perwakilan</Label>
@@ -910,7 +944,7 @@ export function SlotCatalog() {
                   {checkResult.scheduleCode} · {formatWibDate(checkResult.slotDate)} · {checkResult.slotTime} WIB · {checkResult.tournamentName}
                 </p>
                 <p className="mt-2 text-xs text-zinc-400">
-                  Perwakilan: <b className="text-zinc-200">{checkResult.representative}</b> · Rp {formatRupiah(checkResult.fee)}
+                  Mode {checkResult.gameMode === 'BR' ? 'Battle Royal' : 'Clash Squad'} · perwakilan: <b className="text-zinc-200">{checkResult.representative}</b> · Rp {formatRupiah(checkResult.fee)}
                   {checkResult.slotNumber > 0 ? ` · Slot #${checkResult.slotNumber}` : ''}
                 </p>
                 {checkResult.status === 'DITOLAK' && checkResult.rejectReason && (

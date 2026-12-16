@@ -20,6 +20,8 @@ export function registrationDto(r: SlotRegistrationRecord) {
     tournamentName: r.tournamentName,
     teamName: r.teamName,
     representative: r.representative,
+    whatsappNumber: r.whatsappNumber,
+    gameMode: r.gameMode,
     status: r.status,
     code: r.code,
     heldUntil: r.heldUntil ? r.heldUntil.toISOString() : null,

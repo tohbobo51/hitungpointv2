@@ -43,6 +43,7 @@ import type { TournamentInfo } from '@/app/page'
 interface ScheduleView {
   id: string
   tournamentId: string
+  gameMode: 'BR' | 'CS'
   tournamentName: string
   /** Pendaftaran yang memakai slot */
   taken: number
@@ -69,6 +70,8 @@ interface RegistrationView {
   tournamentName: string
   teamName: string
   representative: string
+  whatsappNumber: string | null
+  gameMode: 'BR' | 'CS'
   status: string
   code: string
   heldUntil: string | null
@@ -232,6 +235,7 @@ export function SlotAdmin({ tournaments, selectedTournamentId, onDataChanged }: 
   const [formDate, setFormDate] = useState(todayWib())
   const [formTime, setFormTime] = useState('20:00')
   const [formCode, setFormCode] = useState('')
+  const [formMode, setFormMode] = useState<'BR' | 'CS'>('BR')
   const [formMax, setFormMax] = useState('12')
   const [formFee, setFormFee] = useState('')
   const [adding, setAdding] = useState(false)
@@ -360,6 +364,7 @@ export function SlotAdmin({ tournaments, selectedTournamentId, onDataChanged }: 
           slotDate: formDate,
           slotTime: formTime,
           code: formCode.trim(),
+          gameMode: formMode,
           maxSlots: Number(formMax),
           fee: Number(digitsOnly(formFee) || 0),
         }),
@@ -452,7 +457,9 @@ export function SlotAdmin({ tournaments, selectedTournamentId, onDataChanged }: 
         action === 'TERIMA' ? 'Pendaftaran diterima' : action === 'TOLAK' ? 'Pendaftaran ditolak' : 'Pendaftaran dibatalkan'
       const detail =
         action === 'TERIMA'
-          ? `Tim ${data.registration.teamName} masuk Daftar Tim Resmi seri ${data.registration.tournamentName}.`
+          ? data.registration.gameMode === 'CS'
+            ? `Tim ${data.registration.teamName} diterima di sesi Clash Squad ${data.registration.tournamentName}; tidak masuk hitung poin Battle Royal.`
+            : `Tim ${data.registration.teamName} masuk Daftar Tim Resmi seri ${data.registration.tournamentName}.`
           : 'Slot dibuka kembali.'
       toast({
         title,
@@ -505,9 +512,7 @@ export function SlotAdmin({ tournaments, selectedTournamentId, onDataChanged }: 
           ) : null}
         </CardTitle>
         <CardDescription className="text-zinc-400">
-          Peserta mendaftar lewat tombol 📝 Daftar Slot di bot Telegram, tanpa admin dan tanpa kode pairing.
-          Bukti pembayaran diteruskan ke chat admin; tekan Terima untuk memasukkan tim ke Daftar Tim Resmi
-          seri tujuan.
+          Pendaftaran web memisahkan Battle Royal dan Clash Squad. Satu pendaftaran adalah satu tim dengan nomor WhatsApp perwakilan; kedua mode mengikuti pembayaran aktif. BR berkapasitas 12 tim dan CS 4 tim.
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-5">
@@ -670,6 +675,12 @@ export function SlotAdmin({ tournaments, selectedTournamentId, onDataChanged }: 
               </p>
             ) : null}
 
+            <Field label="Mode permainan">
+              <select value={formMode} onChange={(e) => { const mode = e.target.value === 'CS' ? 'CS' : 'BR'; setFormMode(mode); setFormMax(mode === 'CS' ? '4' : '12') }} className={`h-9 w-full rounded-md border px-3 text-sm ${INPUT_CLASS}`}>
+                <option value="BR">Battle Royal — 12 tim</option>
+                <option value="CS">Clash Squad — 4 tim</option>
+              </select>
+            </Field>
             <div className="grid grid-cols-2 gap-3">
               <Field label="Tanggal">
                 <Input
@@ -690,19 +701,16 @@ export function SlotAdmin({ tournaments, selectedTournamentId, onDataChanged }: 
             </div>
 
             <div className="grid grid-cols-2 gap-3">
-              <Field label="Jumlah slot" hint="Kosongkan = 12.">
-                <Input
-                  value={formMax}
-                  onChange={(e) => setFormMax(digitsOnly(e.target.value))}
-                  inputMode="numeric"
-                  className={INPUT_CLASS}
-                />
+              <Field label="Kuota tim">
+                <Input value={formMode === 'CS' ? '4 tim' : '12 tim'} readOnly aria-readonly="true" className={INPUT_CLASS} />
               </Field>
-              <Field label="Biaya (Rp)" hint={feeDigits ? `= ${rupiah(Number(feeDigits))}` : 'Kosongkan = gratis.'}>
+              <Field label="Biaya (Rp)" hint={feeDigits ? `= ${rupiah(Number(feeDigits))}` : 'Wajib diisi untuk BR dan CS.'}>
                 <Input
                   value={formFee}
                   onChange={(e) => setFormFee(digitsOnly(e.target.value))}
                   inputMode="numeric"
+                  min="1"
+                  required
                   placeholder="25000"
                   className={INPUT_CLASS}
                 />
@@ -792,8 +800,10 @@ export function SlotAdmin({ tournaments, selectedTournamentId, onDataChanged }: 
                         <p className="text-[10px] font-black uppercase tracking-[0.25em] text-zinc-500">
                           {schedule.tournamentName}
                         </p>
+                        <p className="text-[10px] font-black uppercase tracking-[0.2em] text-amber-200">{schedule.gameMode === 'BR' ? 'Battle Royal' : 'Clash Squad'}</p>
                         <p className="truncate text-base font-bold text-zinc-100">{schedule.code}</p>
                         <p className="text-xs text-zinc-400">{whenText(schedule.slotDate, schedule.slotTime)}</p>
+                        <p className="mt-1 break-all font-mono text-[10px] text-zinc-500">ID jadwal bot: {schedule.id}</p>
                       </div>
                       <Badge
                         variant="outline"
@@ -890,6 +900,7 @@ export function SlotAdmin({ tournaments, selectedTournamentId, onDataChanged }: 
                                     </p>
                                     <p className="truncate text-sm font-bold text-zinc-100">{reg.teamName}</p>
                                     <p className="text-xs text-zinc-400">Perwakilan: {reg.representative}</p>
+                                    <p className="text-xs text-zinc-400">WhatsApp: {reg.whatsappNumber ?? 'Belum diisi'}</p>
                                   </div>
                                   <StatusBadge status={reg.status} />
                                 </div>

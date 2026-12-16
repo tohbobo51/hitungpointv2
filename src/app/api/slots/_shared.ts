@@ -19,6 +19,7 @@ export function publicRegistrationView(record: SlotRegistrationRecord) {
     code: record.code,
     teamName: record.teamName,
     representative: record.representative,
+    gameMode: record.gameMode,
     status: record.status,
     slotNumber: record.slotNumber,
     overQuota: record.overQuota,

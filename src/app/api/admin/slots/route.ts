@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import { expireStaleRegistrations, getSlotConfig, listSchedules } from '@/lib/slot-service'
 import { notifyExpiredSlots } from '@/lib/bot-slots'
 import { requireAdmin } from './_shared'
+import { ensureDatabaseSchema } from '@/lib/schema-bootstrap'
 
 export const dynamic = 'force-dynamic'
 
@@ -14,6 +15,8 @@ export async function GET() {
   const denied = await requireAdmin()
   if (denied) return denied
   try {
+    const schema = await ensureDatabaseSchema()
+    if (!schema.ok) return NextResponse.json({ error: 'Skema pendaftaran belum siap.' }, { status: 503 })
     // Hitung kedaluwarsa dulu supaya angka "sisa slot" selalu mutakhir
     try {
       await notifyExpiredSlots(await expireStaleRegistrations())

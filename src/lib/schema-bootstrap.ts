@@ -233,6 +233,8 @@ CREATE TABLE IF NOT EXISTS "SlotSchedule" (
 CREATE INDEX IF NOT EXISTS "SlotSchedule_tournamentId_idx" ON "SlotSchedule"("tournamentId");
 CREATE INDEX IF NOT EXISTS "SlotSchedule_status_idx" ON "SlotSchedule"("status");
 CREATE INDEX IF NOT EXISTS "SlotSchedule_slotDate_slotTime_idx" ON "SlotSchedule"("slotDate", "slotTime");
+ALTER TABLE "SlotSchedule" ADD COLUMN IF NOT EXISTS "gameMode" TEXT NOT NULL DEFAULT 'BR';
+CREATE INDEX IF NOT EXISTS "SlotSchedule_gameMode_status_idx" ON "SlotSchedule"("gameMode", "status");
 CREATE TABLE IF NOT EXISTS "SlotRegistration" (
   "id" TEXT NOT NULL,
   "scheduleId" TEXT NOT NULL,
@@ -243,6 +245,7 @@ CREATE TABLE IF NOT EXISTS "SlotRegistration" (
   "userHandle" TEXT,
   "teamName" TEXT NOT NULL,
   "representative" TEXT NOT NULL,
+  "whatsappNumber" TEXT,
   "status" TEXT NOT NULL DEFAULT 'MENUNGGU_BUKTI',
   "code" TEXT NOT NULL,
   "heldUntil" TIMESTAMP(3),
@@ -259,6 +262,7 @@ CREATE TABLE IF NOT EXISTS "SlotRegistration" (
   "updatedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
   CONSTRAINT "SlotRegistration_pkey" PRIMARY KEY ("id")
 );
+ALTER TABLE "SlotRegistration" ADD COLUMN IF NOT EXISTS "whatsappNumber" TEXT;
 CREATE UNIQUE INDEX IF NOT EXISTS "SlotRegistration_code_key" ON "SlotRegistration"("code");
 CREATE INDEX IF NOT EXISTS "SlotRegistration_scheduleId_status_idx"
   ON "SlotRegistration"("scheduleId", "status");
@@ -328,7 +332,7 @@ EXCEPTION
 END$$;
 `
 
-type GlobalWithBootstrap = { __schemaReady?: boolean }
+type GlobalWithBootstrap = { __schemaReady?: boolean; __schemaPromise?: Promise<SchemaSyncResult> }
 const globalStore = globalThis as unknown as GlobalWithBootstrap
 
 export { SCHEMA_SQL }
@@ -344,29 +348,35 @@ export interface SchemaSyncResult {
  */
 export async function ensureDatabaseSchema(): Promise<SchemaSyncResult> {
   if (globalStore.__schemaReady) return { ok: true }
+  if (globalStore.__schemaPromise) return globalStore.__schemaPromise
 
   const connectionString = process.env.DATABASE_URL || process.env.DATABASE_URL_UNPOOLED
   if (!connectionString) {
     return { ok: false, error: 'DATABASE_URL belum diisi di environment.' }
   }
 
-  const pool = new Pool({
-    connectionString,
-    max: 1,
-    connectionTimeoutMillis: 15_000,
-    idleTimeoutMillis: 5_000,
-  })
-
-  try {
-    await pool.query(SCHEMA_SQL)
-    globalStore.__schemaReady = true
-    console.log('[schema] skema database sudah sinkron')
-    return { ok: true }
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error)
-    console.error('[schema] gagal sinkronisasi skema database:', message)
-    return { ok: false, error: message }
-  } finally {
-    await pool.end().catch(() => {})
-  }
+  const pending = (async (): Promise<SchemaSyncResult> => {
+    const pool = new Pool({
+      connectionString,
+      max: 1,
+      connectionTimeoutMillis: 15_000,
+      idleTimeoutMillis: 5_000,
+    })
+    try {
+      await pool.query(SCHEMA_SQL)
+      globalStore.__schemaReady = true
+      console.log('[schema] skema database sudah sinkron')
+      return { ok: true }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      console.error('[schema] gagal sinkronisasi skema database:', message)
+      return { ok: false, error: message }
+    } finally {
+      await pool.end().catch(() => {})
+    }
+  })()
+  globalStore.__schemaPromise = pending
+  const result = await pending
+  if (!result.ok) globalStore.__schemaPromise = undefined
+  return result
 }

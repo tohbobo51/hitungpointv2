@@ -286,6 +286,7 @@ model SlotSchedule {
   slotDate     String // YYYY-MM-DD
   slotTime     String // HH:mm (WIB)
   code         String // label jadwal, mis. "20:00 C1"
+  gameMode     String   @default("BR") // BR (12 tim, hitung poin) atau CS (4 tim, tanpa hitung poin)
   maxSlots     Int      @default(12)
   fee          Int      @default(0) // rupiah
   status       String   @default("TUTUP")
@@ -310,6 +311,7 @@ model SlotRegistration {
   userHandle   String? // @username Telegram (bila ada)
   teamName     String
   representative String // nick perwakilan
+  whatsappNumber String? // nomor WhatsApp perwakilan dalam format internasional
   status       String    @default("MENUNGGU_BUKTI")
   code         String // kode daftar pendek, unik
   heldUntil    DateTime? // batas tahan slot (null setelah bukti diterima)

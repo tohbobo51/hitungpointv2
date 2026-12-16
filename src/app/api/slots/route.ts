@@ -3,6 +3,7 @@ import {
   expireStaleRegistrations,
   getSlotConfig,
   listSchedules,
+  normalizeWhatsappNumber,
   parseTeamInput,
   registerSlot,
   SlotError,
@@ -10,6 +11,7 @@ import {
 import { notifyExpiredSlots } from '@/lib/bot-slots'
 import { getActivePaymentGateway } from '@/lib/payment-gateway'
 import { publicRegistrationView, readVisitorId, webOwner } from './_shared'
+import { ensureDatabaseSchema } from '@/lib/schema-bootstrap'
 
 export const dynamic = 'force-dynamic'
 
@@ -21,6 +23,8 @@ export const dynamic = 'force-dynamic'
  */
 export async function GET() {
   try {
+    const schema = await ensureDatabaseSchema()
+    if (!schema.ok) return NextResponse.json({ error: 'Layanan pendaftaran sedang disiapkan. Coba lagi sebentar.' }, { status: 503 })
     try {
       await notifyExpiredSlots(await expireStaleRegistrations())
     } catch (notifyError) {
@@ -50,6 +54,8 @@ export async function GET() {
  * kecepatan, dan kuota slot diperiksa berurutan di dalamnya).
  */
 export async function POST(request: NextRequest) {
+  const schema = await ensureDatabaseSchema()
+  if (!schema.ok) return NextResponse.json({ error: 'Layanan pendaftaran sedang disiapkan. Coba lagi sebentar.' }, { status: 503 })
   const visitorId = readVisitorId(request)
   if (!visitorId) {
     return NextResponse.json(
@@ -62,8 +68,10 @@ export async function POST(request: NextRequest) {
     const scheduleId = String(body?.scheduleId ?? '').trim()
     const combined = `${String(body?.teamName ?? '').trim()}=${String(body?.representative ?? '').trim()}`
     const parsed = parseTeamInput(combined)
+    const whatsappNumber = normalizeWhatsappNumber(body?.whatsappNumber)
     if (!scheduleId) return NextResponse.json({ error: 'Jadwal belum dipilih.' }, { status: 400 })
     if (!parsed.ok) return NextResponse.json({ error: parsed.error.replace(/\n/g, ' ') }, { status: 400 })
+    if (!whatsappNumber) return NextResponse.json({ error: 'Masukkan nomor WhatsApp aktif perwakilan, contoh 081234567890.' }, { status: 400 })
 
     const owner = webOwner(visitorId)
     const { record, holdMinutes } = await registerSlot({
@@ -74,6 +82,7 @@ export async function POST(request: NextRequest) {
       scheduleId,
       teamName: parsed.value.teamName,
       representative: parsed.value.representative,
+      whatsappNumber,
     })
     const config = await getSlotConfig()
     return NextResponse.json({
