@@ -1,6 +1,7 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { Suspense, useEffect, useState } from 'react'
+import { useSearchParams } from 'next/navigation'
 
 export default function AkunPage() {
   const [mode, setMode] = useState<'login' | 'register' | 'verify'>('login')
@@ -66,6 +67,7 @@ export default function AkunPage() {
           {mode === 'register' ? 'Buat akun' : mode === 'verify' ? 'Verifikasi email' : 'Masuk akun'}
         </h1>
         <p className="mt-2 text-sm text-zinc-400">Akun anggota terpisah dari akun admin.</p>
+        <Suspense fallback={null}><GoogleOAuthMessage /></Suspense>
         {error && <p role="alert" className="mt-4 text-red-300">{error}</p>}
         {message && <p className="mt-4 text-green-300">{message}</p>}
 
@@ -129,6 +131,23 @@ export default function AkunPage() {
       </section>
     </main>
   )
+}
+
+function GoogleOAuthMessage() {
+  const code = useSearchParams().get('error')
+  if (!code) return null
+  const messages: Record<string, string> = {
+    google_state: 'Sesi login Google tidak valid atau sudah kedaluwarsa. Mulai lagi dari halaman ini.',
+    google_config: 'Konfigurasi login Google di server belum lengkap.',
+    google_exchange: 'Google menolak penyelesaian login. Coba lagi; jika berulang, kirim pesan ini kepada admin.',
+    google_profile: 'Google tidak memberikan profil dengan email terverifikasi.',
+    google_account: 'Akun Google bertentangan dengan akun anggota yang sudah ada. Hubungi admin.',
+    google_cancelled: 'Login Google dibatalkan.',
+    google_provider: 'Google tidak menyelesaikan otorisasi. Coba lagi.',
+    google_server: 'WarungFT menerima callback Google, tetapi gagal membuat sesi. Coba lagi.',
+    google: 'Login Google gagal setelah pemilihan akun. Coba lagi.',
+  }
+  return <p role="alert" className="mt-4 text-red-300">{messages[code] ?? `Login Google gagal (${code}). Coba lagi.`}</p>
 }
 
 function Captcha() {
