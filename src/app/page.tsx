@@ -56,6 +56,7 @@ import {
   Swords,
   Ticket,
   Trophy,
+  UserRound,
   Users,
 } from 'lucide-react'
 import type { RushState } from '@/lib/champion-rush'
@@ -411,6 +412,10 @@ export default function Home() {
             <div className="flex flex-col items-end gap-3">
               <div className="flex items-center gap-2">
                 <ThemeToggle />
+                <Link href="/akun" className="inline-flex h-10 items-center gap-2 rounded-full border border-amber-300/40 bg-black/50 px-3 text-xs font-bold text-amber-100 transition-colors hover:bg-amber-300/10 sm:px-4 sm:text-sm">
+                  <UserRound className="h-4 w-4" />
+                  <span>Masuk / Daftar</span>
+                </Link>
                 <Button
                   variant="outline"
                   size="icon"
@@ -476,6 +481,9 @@ export default function Home() {
             />
             <Link href="/riwayat" className="flex items-center gap-3 rounded-xl px-3 py-3 text-sm font-bold text-zinc-300 transition-colors hover:bg-white/10 hover:text-amber-200">
               <History className="h-4 w-4" /> Riwayat Sesi
+            </Link>
+            <Link href="/akun" onClick={() => setMenuOpen(false)} className="flex items-center gap-3 rounded-xl px-3 py-3 text-sm font-bold text-amber-100 transition-colors hover:bg-amber-300/10 hover:text-amber-200">
+              <UserRound className="h-4 w-4" /> Masuk / Daftar Akun
             </Link>
             <MenuItem
               icon={<Ticket className="h-4 w-4" />}

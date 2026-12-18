@@ -1,4 +1,4 @@
-import { ArrowLeft } from 'lucide-react'
+import { ArrowLeft, UserRound } from 'lucide-react'
 import Link from 'next/link'
 import type { Metadata } from 'next'
 import { SlotCatalog } from '@/components/tournament/slot-catalog'
@@ -23,6 +23,9 @@ export default function DaftarPage() {
             <ArrowLeft className="h-4 w-4" /> Beranda
           </Link>
           <p className="text-gold font-display text-lg font-black uppercase tracking-wider">Booyah Royale</p>
+          <Link href="/akun" className="ml-auto inline-flex items-center gap-2 rounded-full border border-amber-300/40 px-3 py-2 text-xs font-bold text-amber-100 transition-colors hover:bg-amber-300/10 sm:px-4 sm:text-sm">
+            <UserRound className="h-4 w-4" /> Masuk / Daftar
+          </Link>
         </div>
       </header>
       <main className="relative z-10 mx-auto w-full max-w-6xl flex-1 px-4 py-8 sm:px-6">
