@@ -9,6 +9,11 @@ const pool = new Pool({ connectionString: process.env.DATABASE_URL, max: 2 })
 function callbackFailureCategory(error: unknown) {
   const message = error instanceof Error ? error.message : ''
   if (message === 'invalid_oauth_state') return 'google_state'
+  if (message === 'google_missing_code') return 'google_missing_code'
+  if (message === 'google_missing_state') return 'google_missing_state'
+  if (message === 'google_state_cookie_missing') return 'google_state_cookie'
+  if (message === 'google_verifier_cookie_missing') return 'google_verifier_cookie'
+  if (message === 'google_state_mismatch') return 'google_state_mismatch'
   if (message === 'google_not_configured') return 'google_config'
   if (message === 'google_token_failed' || message === 'google_token_missing') return 'google_exchange'
   if (message === 'google_profile_invalid') return 'google_profile'
@@ -29,7 +34,7 @@ export async function GET(req: NextRequest) {
     for (const name of ['ff_google_state', 'ff_google_verifier']) {
       response.cookies.set(name, '', {
         httpOnly: true,
-        sameSite: 'lax',
+        sameSite: process.env.NODE_ENV === 'production' ? 'none' : 'lax',
         secure: process.env.NODE_ENV === 'production',
         path: '/',
         maxAge: 0,
@@ -48,12 +53,15 @@ export async function GET(req: NextRequest) {
     const state = req.nextUrl.searchParams.get('state')
     const storedState = req.cookies.get('ff_google_state')?.value ?? ''
     const verifier = req.cookies.get('ff_google_verifier')?.value ?? ''
-    if (!code || !state || !storedState || !verifier) throw new Error('invalid_oauth_state')
+    if (!code) throw new Error('google_missing_code')
+    if (!state) throw new Error('google_missing_state')
+    if (!storedState) throw new Error('google_state_cookie_missing')
+    if (!verifier) throw new Error('google_verifier_cookie_missing')
 
     const expected = Buffer.from(storedState)
     const actual = Buffer.from(state)
     if (expected.length !== actual.length || !timingSafeEqual(expected, actual)) {
-      throw new Error('invalid_oauth_state')
+      throw new Error('google_state_mismatch')
     }
 
     const clientId = process.env.GOOGLE_CLIENT_ID
@@ -137,7 +145,7 @@ export async function GET(req: NextRequest) {
       )
       await db.query('COMMIT')
 
-      const response = NextResponse.redirect(target)
+      const response = NextResponse.redirect(new URL('/', req.url))
       response.cookies.set(MEMBER_COOKIE, sessionToken, {
         httpOnly: true,
         sameSite: 'lax',

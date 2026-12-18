@@ -138,6 +138,11 @@ function GoogleOAuthMessage() {
   if (!code) return null
   const messages: Record<string, string> = {
     google_state: 'Sesi login Google tidak valid atau sudah kedaluwarsa. Mulai lagi dari halaman ini.',
+    google_missing_code: 'Google tidak mengirim kode login kembali. Mulai lagi dari browser yang sama.',
+    google_missing_state: 'Google tidak mengirim data state login kembali. Mulai lagi dari browser yang sama.',
+    google_state_cookie: 'Browser tidak mengirim cookie sesi OAuth kembali dari Google. Coba lagi di browser yang sama, bukan jendela berbeda.',
+    google_verifier_cookie: 'Cookie PKCE tidak kembali dari browser. Mulai lagi dari halaman akun di browser yang sama.',
+    google_state_mismatch: 'Sesi OAuth berubah atau tertimpa percobaan lain. Tutup tab WarungFT lain, lalu coba sekali lagi.',
     google_config: 'Konfigurasi login Google di server belum lengkap.',
     google_exchange: 'Google menolak penyelesaian login. Coba lagi; jika berulang, kirim pesan ini kepada admin.',
     google_profile: 'Google tidak memberikan profil dengan email terverifikasi.',
