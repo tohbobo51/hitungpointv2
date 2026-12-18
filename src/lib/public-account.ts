@@ -137,6 +137,11 @@ export async function memberSession() {
   const store = await cookies()
   const token = store.get(MEMBER_COOKIE)?.value
   if (!token) return null
+  return memberSessionForToken(token)
+}
+export async function memberSessionForToken(token: string) {
+  if (!token) return null
+  await ensurePublicAccountSchema()
   const res = await pool.query('SELECT u.id,u.username,u.email,u.role,s.expires_at AS "expiresAt" FROM public_member.sessions s JOIN public_member.users u ON u.id=s.user_id WHERE s.token_hash=$1 AND s.expires_at>now() AND s.created_at>now()-interval \'1 hour\' AND s.revoked_at IS NULL LIMIT 1', [hash(token)])
   return res.rows[0] ?? null
 }
