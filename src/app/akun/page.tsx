@@ -3,6 +3,8 @@
 import { Suspense, useEffect, useState } from 'react'
 import { useSearchParams } from 'next/navigation'
 
+type MemberUser = { id: string; username: string; email: string; role?: string; expiresAt: string }
+
 export default function AkunPage() {
   const [mode, setMode] = useState<'login' | 'register' | 'verify'>('login')
   const [error, setError] = useState('')
@@ -10,6 +12,18 @@ export default function AkunPage() {
   const [email, setEmail] = useState('')
   const [username, setUsername] = useState('')
   const [busy, setBusy] = useState(false)
+  const [sessionUser, setSessionUser] = useState<MemberUser | null>(null)
+  const [sessionChecked, setSessionChecked] = useState(false)
+
+  useEffect(() => {
+    let active = true
+    fetch('/api/member/me', { cache: 'no-store' })
+      .then(response => response.json())
+      .then(data => { if (active) setSessionUser(data.user ?? null) })
+      .catch(() => { if (active) setSessionUser(null) })
+      .finally(() => { if (active) setSessionChecked(true) })
+    return () => { active = false }
+  }, [])
 
   async function submit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault()
@@ -28,7 +42,7 @@ export default function AkunPage() {
         ? { username, email, password: f.get('password'), confirm: f.get('confirm'), captchaToken: f.get('captchaToken') }
         : mode === 'verify'
           ? { email, code: f.get('code') }
-          : { identifier: f.get('identifier'), password: f.get('password') }
+          : { identifier: f.get('identifier'), password: f.get('password'), captchaToken: f.get('captchaToken') }
 
       if (mode === 'register' && body.password !== body.confirm) {
         throw new Error('Konfirmasi password tidak cocok.')
@@ -59,6 +73,11 @@ export default function AkunPage() {
     }
   }
 
+  if (!sessionChecked) {
+    return <main className="mx-auto min-h-screen max-w-md px-5 py-16 text-zinc-100"><p className="text-zinc-300">Memeriksa sesi akun…</p></main>
+  }
+  if (sessionUser) return <MemberProfile user={sessionUser} />
+
   return (
     <main className="mx-auto min-h-screen max-w-md px-5 py-16 text-zinc-100">
       <a href="/" className="text-amber-300">← Beranda</a>
@@ -88,6 +107,7 @@ export default function AkunPage() {
             required name="identifier" autoCapitalize="none" autoComplete="username"
             placeholder="Email atau username" className="w-full rounded-lg bg-black p-3"
           />}
+          {mode === 'login' && <Captcha />}
           {mode === 'verify' && <>
             <input
               required type="email" value={email} onChange={e => setEmail(e.target.value)}
@@ -153,6 +173,78 @@ function GoogleOAuthMessage() {
     google: 'Login Google gagal setelah pemilihan akun. Coba lagi.',
   }
   return <p role="alert" className="mt-4 text-red-300">{messages[code] ?? `Login Google gagal (${code}). Coba lagi.`}</p>
+}
+
+function MemberProfile({ user }: { user: MemberUser }) {
+  const [username, setUsername] = useState(user.username)
+  const [saving, setSaving] = useState(false)
+  const [loggingOut, setLoggingOut] = useState(false)
+  const [error, setError] = useState('')
+  const [message, setMessage] = useState('')
+
+  useEffect(() => {
+    const remaining = new Date(user.expiresAt).getTime() - Date.now()
+    const timer = window.setTimeout(() => window.location.replace('/akun?expired=1'), Math.max(remaining, 0))
+    return () => window.clearTimeout(timer)
+  }, [user.expiresAt])
+
+  async function saveProfile(e: React.FormEvent<HTMLFormElement>) {
+    e.preventDefault()
+    setSaving(true)
+    setError('')
+    setMessage('')
+    try {
+      const response = await fetch('/api/member/me', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ username: username.toLowerCase() }),
+      })
+      const data = await response.json()
+      if (!response.ok) throw new Error(data.error || 'Profil tidak dapat diperbarui.')
+      setUsername(data.user.username)
+      setMessage('Profil berhasil diperbarui.')
+    } catch (e) {
+      setError((e as Error).message)
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  async function logout() {
+    setLoggingOut(true)
+    try { await fetch('/api/member/logout', { method: 'POST' }) }
+    finally { window.location.replace('/akun?logout=1') }
+  }
+
+  return (
+    <main className="mx-auto min-h-screen max-w-md px-5 py-16 text-zinc-100">
+      <a href="/" className="text-amber-300">← Beranda</a>
+      <section className="mt-8 rounded-2xl border border-white/10 bg-zinc-900 p-7">
+        <h1 className="text-2xl font-bold">Profil Anggota</h1>
+        <p className="mt-2 text-sm text-zinc-400">Sesi berakhir dalam maksimal 1 jam setelah login.</p>
+        <p className="mt-5 text-sm text-zinc-300">Email: <strong>{user.email}</strong></p>
+        <form onSubmit={saveProfile} className="mt-5 space-y-3">
+          <label htmlFor="profile-username" className="block text-sm text-zinc-300">Username</label>
+          <input
+            id="profile-username" required minLength={3} maxLength={24} pattern="[a-z0-9_]+"
+            autoCapitalize="none" value={username} onChange={e => setUsername(e.target.value.toLowerCase())}
+            className="w-full rounded-lg bg-black p-3"
+          />
+          {error && <p role="alert" className="text-sm text-red-300">{error}</p>}
+          {message && <p className="text-sm text-green-300">{message}</p>}
+          <button disabled={saving} className="w-full rounded-lg bg-amber-400 p-3 font-bold text-black">
+            {saving ? 'Menyimpan…' : 'Simpan profil'}
+          </button>
+        </form>
+        <button
+          onClick={logout} disabled={loggingOut}
+          className="mt-4 w-full rounded-lg border border-white/20 p-3 font-semibold text-zinc-200"
+        >
+          {loggingOut ? 'Keluar…' : 'Logout'}
+        </button>
+      </section>
+    </main>
+  )
 }
 
 function Captcha() {

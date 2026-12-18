@@ -6,7 +6,7 @@ import { cookies } from 'next/headers'
 const scrypt = promisify(scryptCb)
 const pool = new Pool({ connectionString: process.env.DATABASE_URL })
 export const MEMBER_COOKIE = 'ff_member_session'
-const SESSION_SECONDS = 60 * 60 * 24 * 14
+const SESSION_SECONDS = 60 * 60
 const hash = (v: string) => createHash('sha256').update(v).digest('hex')
 export const cleanUsername = (v: string) => v.trim().toLowerCase()
 let schemaReady: Promise<void> | undefined
@@ -129,7 +129,7 @@ export async function login(identifier: string, password: string) {
   const user = result.rows[0]
   if (!user.email_verified) throw new Error('email_unverified')
   const token = randomBytes(32).toString('base64url')
-  await pool.query("INSERT INTO public_member.sessions(user_id,token_hash,expires_at) VALUES($1,$2,now()+interval '14 days')", [user.id,hash(token)])
+  await pool.query("INSERT INTO public_member.sessions(user_id,token_hash,expires_at) VALUES($1,$2,now()+interval '1 hour')", [user.id,hash(token)])
   return { token, user: { id: user.id, username: user.username, email: user.email } }
 }
 export async function memberSession() {
@@ -137,8 +137,24 @@ export async function memberSession() {
   const store = await cookies()
   const token = store.get(MEMBER_COOKIE)?.value
   if (!token) return null
-  const res = await pool.query('SELECT u.id,u.username,u.email FROM public_member.sessions s JOIN public_member.users u ON u.id=s.user_id WHERE s.token_hash=$1 AND s.expires_at>now() AND s.revoked_at IS NULL LIMIT 1', [hash(token)])
+  const res = await pool.query('SELECT u.id,u.username,u.email,u.role,s.expires_at AS "expiresAt" FROM public_member.sessions s JOIN public_member.users u ON u.id=s.user_id WHERE s.token_hash=$1 AND s.expires_at>now() AND s.created_at>now()-interval \'1 hour\' AND s.revoked_at IS NULL LIMIT 1', [hash(token)])
   return res.rows[0] ?? null
+}
+export async function updateMemberUsername(userId: string, input: string) {
+  await ensurePublicAccountSchema()
+  const username = cleanUsername(input)
+  if (!/^[a-z0-9_]{3,24}$/.test(username)) throw new Error('invalid_username')
+  try {
+    const result = await pool.query(
+      'UPDATE public_member.users SET username=$1 WHERE id=$2 RETURNING id,username,email,role',
+      [username, userId],
+    )
+    if (!result.rowCount) throw new Error('account_not_found')
+    return result.rows[0]
+  } catch (error) {
+    if ((error as { code?: string }).code === '23505') throw new Error('username_taken')
+    throw error
+  }
 }
 export async function revokeMember(token: string | undefined) {
   await ensurePublicAccountSchema()

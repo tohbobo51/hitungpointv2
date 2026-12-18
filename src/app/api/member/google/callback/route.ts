@@ -140,7 +140,7 @@ export async function GET(req: NextRequest) {
 
       const sessionToken = randomBytes(32).toString('base64url')
       await db.query(
-        "INSERT INTO public_member.sessions(user_id,token_hash,expires_at) VALUES($1,$2,now()+interval '14 days')",
+        "INSERT INTO public_member.sessions(user_id,token_hash,expires_at) VALUES($1,$2,now()+interval '1 hour')",
         [userId, createHash('sha256').update(sessionToken).digest('hex')],
       )
       await db.query('COMMIT')

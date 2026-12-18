@@ -113,6 +113,8 @@ export default function Home() {
   const [loginEmail, setLoginEmail] = useState('')
   const [loginPassword, setLoginPassword] = useState('')
   const [loggingIn, setLoggingIn] = useState(false)
+  const [memberUser, setMemberUser] = useState<{ username: string; expiresAt: string } | null>(null)
+  const [memberChecked, setMemberChecked] = useState(false)
 
   const posterRef = useRef<HTMLDivElement>(null)
   const poster2Ref = useRef<HTMLDivElement>(null)
@@ -132,6 +134,18 @@ export default function Home() {
       setIsAdmin(false)
     } finally {
       setAuthChecked(true)
+    }
+  }, [])
+
+  const refreshMember = useCallback(async () => {
+    try {
+      const res = await fetch('/api/member/me', { cache: 'no-store' })
+      const data = await res.json()
+      setMemberUser(data.user ?? null)
+    } catch {
+      setMemberUser(null)
+    } finally {
+      setMemberChecked(true)
     }
   }, [])
 
@@ -240,9 +254,20 @@ export default function Home() {
 
   // Load awal: auth + daftar sesi (belum ada yang dipilih)
   useEffect(() => {
-    refreshAuth()
-    fetchTournaments()
-  }, [refreshAuth, fetchTournaments])
+    const timer = window.setTimeout(() => {
+      refreshAuth()
+      void fetchTournaments()
+      void refreshMember()
+    }, 0)
+    return () => window.clearTimeout(timer)
+  }, [refreshAuth, fetchTournaments, refreshMember])
+
+  useEffect(() => {
+    if (!memberUser?.expiresAt) return
+    const remaining = new Date(memberUser.expiresAt).getTime() - Date.now()
+    const timer = window.setTimeout(() => window.location.replace('/akun?expired=1'), Math.max(remaining, 0))
+    return () => window.clearTimeout(timer)
+  }, [memberUser?.expiresAt])
 
   useEffect(() => {
     if (!tournamentsLoaded) return
@@ -260,7 +285,7 @@ export default function Home() {
   // Real-time via SSE: server memberi tahu saat data berubah, klien refetch.
   // Fallback polling 15 detik bila SSE tidak tersambung (mis. proxy lama).
   useEffect(() => {
-    fetchData(selectedId)
+    const initialFetch = window.setTimeout(() => fetchData(selectedId), 0)
     let es: EventSource | null = null
     if (selectedId && typeof window !== 'undefined' && typeof window.EventSource === 'function') {
       es = new EventSource(`/api/stream?tournamentId=${encodeURIComponent(selectedId)}`)
@@ -287,6 +312,7 @@ export default function Home() {
     }, 15000)
     const ticker = setInterval(() => setTick((t) => t + 1), 30000)
     return () => {
+      window.clearTimeout(initialFetch)
       es?.close()
       clearInterval(fallback)
       clearInterval(ticker)
@@ -414,7 +440,7 @@ export default function Home() {
                 <ThemeToggle />
                 <Link href="/akun" className="inline-flex h-10 items-center gap-2 rounded-full border border-amber-300/40 bg-black/50 px-3 text-xs font-bold text-amber-100 transition-colors hover:bg-amber-300/10 sm:px-4 sm:text-sm">
                   <UserRound className="h-4 w-4" />
-                  <span>Masuk / Daftar</span>
+                  <span>{!memberChecked ? 'Memeriksa sesi…' : memberUser ? `Profil @${memberUser.username}` : 'Masuk / Daftar'}</span>
                 </Link>
                 <Button
                   variant="outline"
@@ -483,7 +509,7 @@ export default function Home() {
               <History className="h-4 w-4" /> Riwayat Sesi
             </Link>
             <Link href="/akun" onClick={() => setMenuOpen(false)} className="flex items-center gap-3 rounded-xl px-3 py-3 text-sm font-bold text-amber-100 transition-colors hover:bg-amber-300/10 hover:text-amber-200">
-              <UserRound className="h-4 w-4" /> Masuk / Daftar Akun
+              <UserRound className="h-4 w-4" /> {memberUser ? `Profil @${memberUser.username}` : 'Masuk / Daftar Akun'}
             </Link>
             <MenuItem
               icon={<Ticket className="h-4 w-4" />}

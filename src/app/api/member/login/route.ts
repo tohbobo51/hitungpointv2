@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { allowMemberAttempt, login, MEMBER_COOKIE, SESSION_SECONDS } from '@/lib/public-account'
+import { allowMemberAttempt, captchaOkay, login, MEMBER_COOKIE, SESSION_SECONDS } from '@/lib/public-account'
 
 export async function POST(req: NextRequest) {
   try {
@@ -13,7 +13,11 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Terlalu banyak percobaan. Coba lagi nanti.' }, { status: 429 })
     }
 
-    // Temporary diagnostic: bypass Turnstile on password login while preserving rate limits.
+    const captchaToken = typeof b.captchaToken === 'string' ? b.captchaToken : undefined
+    if (!(await captchaOkay(captchaToken, ip))) {
+      return NextResponse.json({ error: 'Verifikasi CAPTCHA gagal.' }, { status: 400 })
+    }
+
     const result = await login(b.identifier, b.password)
     const res = NextResponse.json({ ok: true, user: result.user })
     res.cookies.set(MEMBER_COOKIE, result.token, {
