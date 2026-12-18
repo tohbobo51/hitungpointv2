@@ -369,6 +369,22 @@ model MidtransPayment {
   @@index([registrationId, createdAt])
 }
 
+// Invoice iPaymu; setiap percobaan checkout dipertahankan.
+model IpaymuPayment {
+  id             String   @id
+  registrationId String
+  referenceId    String   @unique
+  sessionId      String?
+  email          String
+  amount         Int
+  paymentUrl     String?
+  status         String   @default("CREATING")
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  @@index([registrationId, createdAt])
+}
+
 // Keadaan percakapan daftar slot per chat (langkah berikutnya yang ditunggu).
 // step: TIM (menunggu "NamaTeam=Nick") | ALASAN (admin menulis alasan tolak)
 model SlotFlow {

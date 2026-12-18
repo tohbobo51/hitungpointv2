@@ -1,0 +1,7 @@
+CREATE SCHEMA IF NOT EXISTS public_member;
+CREATE TABLE IF NOT EXISTS public_member.users (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), username varchar(24) NOT NULL UNIQUE, email varchar(320) NOT NULL UNIQUE, password_hash text, google_sub text UNIQUE, email_verified boolean NOT NULL DEFAULT false, role text NOT NULL DEFAULT 'USER' CHECK (role='USER'), created_at timestamptz NOT NULL DEFAULT now(), CHECK(username=lower(username)));
+CREATE TABLE IF NOT EXISTS public_member.verification_codes (id bigserial PRIMARY KEY, user_id uuid NOT NULL REFERENCES public_member.users(id) ON DELETE CASCADE, email varchar(320) NOT NULL, code_hash char(64) NOT NULL, attempts integer NOT NULL DEFAULT 0 CHECK (attempts BETWEEN 0 AND 5), created_at timestamptz NOT NULL DEFAULT now(), expires_at timestamptz NOT NULL, consumed_at timestamptz);
+CREATE INDEX IF NOT EXISTS verification_email_created ON public_member.verification_codes(email,created_at DESC);
+CREATE TABLE IF NOT EXISTS public_member.sessions (id bigserial PRIMARY KEY, user_id uuid NOT NULL REFERENCES public_member.users(id) ON DELETE CASCADE, token_hash char(64) NOT NULL UNIQUE, created_at timestamptz NOT NULL DEFAULT now(), expires_at timestamptz NOT NULL, revoked_at timestamptz);
+CREATE INDEX IF NOT EXISTS member_sessions_token ON public_member.sessions(token_hash,expires_at) WHERE revoked_at IS NULL;
+CREATE TABLE IF NOT EXISTS public_member.rate_limits (bucket text NOT NULL, subject_hash char(64) NOT NULL, window_started_at timestamptz NOT NULL, hits integer NOT NULL, PRIMARY KEY(bucket, subject_hash));

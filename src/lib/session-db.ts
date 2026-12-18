@@ -154,6 +154,11 @@ export const midtransPayments = pgTable('MidtransPayment', {
   createdAt: timestamp('createdAt').notNull().defaultNow(),
   updatedAt: timestamp('updatedAt').notNull().defaultNow(),
 })
+/** Invoice iPaymu; histori percobaan dipertahankan terpisah dari gateway lain. */
+export const ipaymuPayments = pgTable('IpaymuPayment', {
+  id: text('id').primaryKey(), registrationId: text('registrationId').notNull(), referenceId: text('referenceId').notNull(),
+  sessionId: text('sessionId'), email: text('email').notNull(), amount: integer('amount').notNull(), paymentUrl: text('paymentUrl'), status: text('status').notNull().default('CREATING'), createdAt: timestamp('createdAt').notNull().defaultNow(), updatedAt: timestamp('updatedAt').notNull().defaultNow(),
+})
 export const slotFlows = pgTable('SlotFlow', {
   provider: text('provider').primaryKey(),
   chatId: text('chatId').primaryKey(),

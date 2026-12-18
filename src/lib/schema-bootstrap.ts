@@ -309,6 +309,14 @@ CREATE UNIQUE INDEX IF NOT EXISTS "MidtransPayment_orderId_key"
   ON "MidtransPayment"("orderId");
 CREATE INDEX IF NOT EXISTS "MidtransPayment_registrationId_createdAt_idx"
   ON "MidtransPayment"("registrationId", "createdAt");
+CREATE TABLE IF NOT EXISTS "IpaymuPayment" (
+  "id" TEXT NOT NULL, "registrationId" TEXT NOT NULL, "referenceId" TEXT NOT NULL, "sessionId" TEXT, "email" TEXT NOT NULL,
+  "amount" INTEGER NOT NULL, "paymentUrl" TEXT, "status" TEXT NOT NULL DEFAULT 'CREATING',
+  "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP, "updatedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT "IpaymuPayment_pkey" PRIMARY KEY ("id")
+);
+CREATE UNIQUE INDEX IF NOT EXISTS "IpaymuPayment_referenceId_key" ON "IpaymuPayment"("referenceId");
+CREATE INDEX IF NOT EXISTS "IpaymuPayment_registrationId_createdAt_idx" ON "IpaymuPayment"("registrationId", "createdAt");
 CREATE TABLE IF NOT EXISTS "SlotFlow" (
   "provider" TEXT NOT NULL,
   "chatId" TEXT NOT NULL,

@@ -96,7 +96,7 @@ interface SlotConfigLite {
   hasQris: boolean
   holdMinutes: number
   maxPerUser: number
-  paymentGateway: 'midtrans' | 'duitku'
+  paymentGateway: 'midtrans' | 'duitku' | 'ipaymu'
 }
 
 async function api<T>(path: string, init?: RequestInit): Promise<T> {
@@ -210,7 +210,7 @@ export function SlotCatalog() {
   const [paymentEmail, setPaymentEmail] = useState('')
   const [creatingPayment, setCreatingPayment] = useState(false)
   const [checkingPaymentCode, setCheckingPaymentCode] = useState<string | null>(null)
-  const paymentGatewayName = config?.paymentGateway === 'duitku' ? 'Duitku' : 'Midtrans'
+  const paymentGatewayName = config?.paymentGateway === 'duitku' ? 'Duitku' : config?.paymentGateway === 'ipaymu' ? 'iPaymu' : 'Midtrans'
   const automaticGatewayActive = Boolean(config?.paymentGateway)
   /** Kode pendaftaran yang sedang menunggu file bukti dipilih (ref, bukan state, agar tidak race) */
   const uploadTargetRef = useRef<string | null>(null)
@@ -283,7 +283,7 @@ export function SlotCatalog() {
         fee: number
         merchantName: string
         qrisImage: string | null
-        paymentGateway: 'midtrans' | 'duitku'
+        paymentGateway: 'midtrans' | 'duitku' | 'ipaymu'
       }>('/api/slots', {
         method: 'POST',
         body: JSON.stringify({
@@ -343,9 +343,9 @@ export function SlotCatalog() {
 
   async function payWithGateway() {
     const gateway = config?.paymentGateway ?? 'midtrans'
-    const gatewayName = gateway === 'duitku' ? 'Duitku' : 'Midtrans'
+    const gatewayName = gateway === 'duitku' ? 'Duitku' : gateway === 'ipaymu' ? 'iPaymu' : 'Midtrans'
     if (!payment) return
-    if (gateway === 'duitku' && !paymentEmail.trim()) {
+    if (gateway !== 'midtrans' && !paymentEmail.trim()) {
       toast({ title: 'Email diperlukan', description: `Masukkan email untuk membuat invoice ${gatewayName}.` })
       return
     }
@@ -832,9 +832,9 @@ export function SlotCatalog() {
               </div>
               {payment.fee > 0 && (
                 <div className="space-y-2 rounded-xl border border-amber-200/20 bg-amber-200/[0.04] p-3">
-                  {config?.paymentGateway === 'duitku' && (
+                  {config?.paymentGateway !== 'midtrans' && (
                     <>
-                      <Label htmlFor="payment-email" className="text-xs text-zinc-300">Email untuk invoice Duitku</Label>
+                      <Label htmlFor="payment-email" className="text-xs text-zinc-300">Email untuk invoice {paymentGatewayName}</Label>
                       <Input
                         id="payment-email"
                         type="email"
@@ -849,7 +849,7 @@ export function SlotCatalog() {
                   )}
                   <Button
                     onClick={payWithGateway}
-                    disabled={creatingPayment || (config?.paymentGateway === 'duitku' && !paymentEmail.trim())}
+                    disabled={creatingPayment || (config?.paymentGateway !== 'midtrans' && !paymentEmail.trim())}
                     className="btn-gold w-full rounded-full border-0 font-black"
                   >
                     <CreditCard className="mr-1.5 h-4 w-4" />
@@ -857,7 +857,7 @@ export function SlotCatalog() {
                   </Button>
                   <p className="text-center text-[11px] text-zinc-500">
                     Checkout {paymentGatewayName} menampilkan metode pembayaran yang diaktifkan merchant, seperti QRIS, bank, atau e-wallet.
-                    {config?.paymentGateway === 'midtrans' ? ' Email tidak diperlukan untuk membuat checkout Midtrans.' : ''}
+                    {config?.paymentGateway === 'midtrans' ? ' Email tidak diperlukan untuk membuat checkout Midtrans.' : ' Email digunakan untuk detail pembayaran dan notifikasi transaksi.'}
                   </p>
                 </div>
               )}

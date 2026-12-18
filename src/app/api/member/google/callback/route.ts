@@ -1,0 +1,91 @@
+import { NextRequest, NextResponse } from 'next/server'
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
+import { Pool } from 'pg'
+import { ensurePublicAccountSchema, MEMBER_COOKIE, SESSION_SECONDS } from '@/lib/public-account'
+
+export const dynamic = 'force-dynamic'
+const pool = new Pool({ connectionString: process.env.DATABASE_URL, max: 2 })
+
+export async function GET(req: NextRequest) {
+  const target = new URL('/akun', req.url)
+  const clearOAuthCookies = (response: NextResponse) => {
+    for (const name of ['ff_google_state', 'ff_google_verifier']) response.cookies.set(name, '', { httpOnly: true, sameSite: 'lax', secure: process.env.NODE_ENV === 'production', path: '/', maxAge: 0 })
+    return response
+  }
+  try {
+    const code = req.nextUrl.searchParams.get('code')
+    const state = req.nextUrl.searchParams.get('state')
+    const storedState = req.cookies.get('ff_google_state')?.value ?? ''
+    const verifier = req.cookies.get('ff_google_verifier')?.value ?? ''
+    if (!code || !state || !storedState || !verifier) throw new Error('invalid_oauth_state')
+    const expected = Buffer.from(storedState)
+    const actual = Buffer.from(state)
+    if (expected.length !== actual.length || !timingSafeEqual(expected, actual)) throw new Error('invalid_oauth_state')
+
+    const clientId = process.env.GOOGLE_CLIENT_ID
+    const clientSecret = process.env.GOOGLE_CLIENT_SECRET
+    const redirectUri = process.env.GOOGLE_REDIRECT_URI
+    if (!clientId || !clientSecret || !redirectUri) throw new Error('google_not_configured')
+    const tokenResponse = await fetch('https://oauth2.googleapis.com/token', {
+      method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ code, client_id: clientId, client_secret: clientSecret, redirect_uri: redirectUri, grant_type: 'authorization_code', code_verifier: verifier }),
+      signal: AbortSignal.timeout(8000), cache: 'no-store',
+    })
+    if (!tokenResponse.ok) throw new Error('google_token_failed')
+    const tokenPayload = await tokenResponse.json() as { access_token?: string }
+    if (!tokenPayload.access_token) throw new Error('google_token_missing')
+    const profileResponse = await fetch('https://openidconnect.googleapis.com/v1/userinfo', {
+      headers: { Authorization: `Bearer ${tokenPayload.access_token}` }, signal: AbortSignal.timeout(8000), cache: 'no-store',
+    })
+    const profile = await profileResponse.json() as { email?: string; email_verified?: boolean; sub?: string }
+    if (!profileResponse.ok || profile.email_verified !== true || !profile.email || !profile.sub) throw new Error('google_profile_invalid')
+    const email = profile.email.trim().toLowerCase()
+    const googleSub = profile.sub
+    await ensurePublicAccountSchema()
+
+    const db = await pool.connect()
+    let userId: string
+    try {
+      await db.query('BEGIN')
+      const byGoogle = await db.query('SELECT id,email FROM public_member.users WHERE google_sub=$1 FOR UPDATE', [googleSub])
+      if (byGoogle.rowCount) {
+        if (byGoogle.rows[0].email !== email) throw new Error('google_identity_conflict')
+        userId = byGoogle.rows[0].id
+      } else {
+        const byEmail = await db.query('SELECT id,google_sub FROM public_member.users WHERE email=$1 FOR UPDATE', [email])
+        if (byEmail.rowCount) {
+          if (byEmail.rows[0].google_sub && byEmail.rows[0].google_sub !== googleSub) throw new Error('google_identity_conflict')
+          userId = byEmail.rows[0].id
+          await db.query('UPDATE public_member.users SET google_sub=$1,email_verified=true WHERE id=$2', [googleSub, userId])
+        } else {
+          const base = (email.split('@')[0].toLowerCase().replace(/[^a-z0-9_]/g, '_').slice(0, 18) || 'member')
+          let created
+          for (let attempt = 0; attempt < 3; attempt++) {
+            const username = `${base}_${randomBytes(3).toString('hex')}`
+            try {
+              created = await db.query("INSERT INTO public_member.users(username,email,google_sub,email_verified,role) VALUES($1,$2,$3,true,'USER') RETURNING id", [username, email, googleSub])
+              break
+            } catch (error) {
+              if ((error as { code?: string }).code !== '23505' || attempt === 2) throw error
+              // Retry a collision on generated username; other unique conflicts are caught by the next transaction attempt.
+            }
+          }
+          if (!created?.rowCount) throw new Error('google_account_create_failed')
+          userId = created.rows[0].id
+        }
+      }
+      const sessionToken = randomBytes(32).toString('base64url')
+      await db.query("INSERT INTO public_member.sessions(user_id,token_hash,expires_at) VALUES($1,$2,now()+interval '14 days')", [userId, createHash('sha256').update(sessionToken).digest('hex')])
+      await db.query('COMMIT')
+      const response = NextResponse.redirect(target)
+      response.cookies.set(MEMBER_COOKIE, sessionToken, { httpOnly: true, sameSite: 'lax', secure: process.env.NODE_ENV === 'production', path: '/', maxAge: SESSION_SECONDS })
+      return clearOAuthCookies(response)
+    } catch (error) {
+      await db.query('ROLLBACK').catch(() => {})
+      throw error
+    } finally { db.release() }
+  } catch {
+    target.searchParams.set('error', 'google')
+    return clearOAuthCookies(NextResponse.redirect(target))
+  }
+}
