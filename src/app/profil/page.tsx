@@ -39,13 +39,6 @@ export default function ProfilPage() {
     return () => { active = false }
   }, [retryKey])
 
-  useEffect(() => {
-    if (!user?.expiresAt) return
-    const remaining = new Date(user.expiresAt).getTime() - Date.now()
-    const t = window.setTimeout(() => window.location.replace('/akun?expired=1'), Math.max(remaining, 0))
-    return () => window.clearTimeout(t)
-  }, [user?.expiresAt])
-
   return (
     <div className="relative min-h-screen text-zinc-100">
       <NeonBackdrop />

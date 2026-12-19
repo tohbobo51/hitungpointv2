@@ -44,6 +44,11 @@ export default function AkunPage() {
   // Sudah login → langsung ke halaman profil / tujuan awal
   useEffect(() => {
     const params = new URLSearchParams(window.location.search)
+    if (params.get('expired') === '1') {
+      setMessage('Sesi kamu telah berakhir. Silakan masuk kembali.')
+      setChecking(false)
+      return
+    }
     const challengeId = params.get('reset') ?? ''
     const token = params.get('token') ?? ''
     if (challengeId && token) {
