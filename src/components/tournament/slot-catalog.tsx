@@ -196,6 +196,24 @@ export function SlotCatalog() {
   const [representative, setRepresentative] = useState('')
   const [whatsappNumber, setWhatsappNumber] = useState('')
   const [submitting, setSubmitting] = useState(false)
+  // Data profil anggota untuk tombol "Isi dari profil"
+  const [profile, setProfile] = useState<{ teamName: string | null; representative: string | null; whatsapp: string | null } | null>(null)
+
+  useEffect(() => {
+    let active = true
+    fetch('/api/member/me', { cache: 'no-store' })
+      .then((r) => r.json())
+      .then((d) => { if (active) setProfile(d.user ?? null) })
+      .catch(() => { if (active) setProfile(null) })
+    return () => { active = false }
+  }, [])
+  const profileHasData = Boolean(profile?.teamName || profile?.representative || profile?.whatsapp)
+  function fillFromProfile() {
+    if (!profile) return
+    if (profile.teamName) setTeamName(profile.teamName)
+    if (profile.representative) setRepresentative(profile.representative)
+    if (profile.whatsapp) setWhatsappNumber(profile.whatsapp)
+  }
 
   // Dialog pembayaran setelah berhasil daftar
   const [payment, setPayment] = useState<{
@@ -734,6 +752,21 @@ export function SlotCatalog() {
                 </b>{' '}
                 · sisa slot <b className="text-emerald-300">{picked.remaining}</b>
               </div>
+              {profile && (
+                profileHasData ? (
+                  <button
+                    type="button"
+                    onClick={fillFromProfile}
+                    className="flex w-full items-center justify-center gap-2 rounded-xl border border-cyan-300/40 bg-cyan-400/10 px-4 py-2.5 text-sm font-bold text-cyan-100 transition-colors hover:bg-cyan-400/20"
+                  >
+                    ⚡ Isi otomatis dari profil
+                  </button>
+                ) : (
+                  <p className="rounded-xl border border-white/10 px-4 py-2.5 text-center text-xs text-zinc-400">
+                    Lengkapi tim, perwakilan, dan nomor WhatsApp di <a href="/profil" className="font-bold text-cyan-200 underline">profil</a> agar form ini bisa terisi otomatis.
+                  </p>
+                )
+              )}
               <div className="space-y-1.5">
                 <Label htmlFor="slot-team" className="text-zinc-300">Nama Tim</Label>
                 <Input

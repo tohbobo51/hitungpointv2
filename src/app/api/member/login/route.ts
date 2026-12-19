@@ -31,8 +31,8 @@ export async function POST(req: NextRequest) {
   } catch (e) {
     const m = (e as Error).message
     return NextResponse.json(
-      { error: m === 'email_unverified' ? 'Verifikasi email terlebih dahulu.' : 'Username/email atau password salah.' },
-      { status: m === 'email_unverified' ? 403 : 401 },
+      { error: m === 'email_unverified' ? 'Verifikasi email terlebih dahulu.' : m === 'account_banned' ? 'Akun ini diblokir. Hubungi owner.' : 'Username/email atau password salah.' },
+      { status: m === 'email_unverified' || m === 'account_banned' ? 403 : 401 },
     )
   }
 }

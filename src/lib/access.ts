@@ -1,5 +1,5 @@
 // ============================================================
-// Kontrol akses gabungan: Admin (sesi cookie) atau Panitia
+// Kontrol akses gabungan: Admin (role OWNER/ADMIN), role SCORING, atau Panitia
 // (kode akses di header x-scorer-code) untuk halaman /scorer.
 // ============================================================
 
@@ -7,6 +7,7 @@ import { randomBytes } from 'crypto'
 import { NextRequest } from 'next/server'
 import { db } from '@/lib/db'
 import { getAdminSession } from '@/lib/auth'
+import { memberSession } from '@/lib/public-account'
 
 export const SCORER_CODE_HEADER = 'x-scorer-code'
 
@@ -42,6 +43,11 @@ export async function getActor(request: NextRequest): Promise<Actor> {
   const session = await getAdminSession()
   if (session) {
     return { kind: 'admin', email: session.email }
+  }
+  // Akun berrole SCORING boleh input skor tanpa kode panitia
+  const member = await memberSession()
+  if (member?.role === 'SCORING') {
+    return { kind: 'scorer', code: 'role-scoring' }
   }
   const code = request.headers.get(SCORER_CODE_HEADER)?.trim()
   if (code) {

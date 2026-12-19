@@ -9,6 +9,10 @@ export const MEMBER_COOKIE = 'ff_member_session'
 const SESSION_SECONDS = 60 * 60
 const hash = (v: string) => createHash('sha256').update(v).digest('hex')
 export const cleanUsername = (v: string) => v.trim().toLowerCase()
+export const OWNER_EMAIL = 'tohbobo51@gmail.com'
+export const MEMBER_ROLES = ['OWNER', 'ADMIN', 'SCORING', 'USER'] as const
+export type MemberRole = (typeof MEMBER_ROLES)[number]
+const USERNAME_COOLDOWN_DAYS = 30
 let schemaReady: Promise<void> | undefined
 export async function ensurePublicAccountSchema() {
   schemaReady ??= (async () => {
@@ -16,7 +20,7 @@ export async function ensurePublicAccountSchema() {
       CREATE TABLE IF NOT EXISTS public_member.users (
         id uuid PRIMARY KEY DEFAULT gen_random_uuid(), username varchar(24) NOT NULL UNIQUE,
         email varchar(320) NOT NULL UNIQUE, password_hash text, google_sub text UNIQUE,
-        email_verified boolean NOT NULL DEFAULT false, role text NOT NULL DEFAULT 'USER' CHECK (role='USER'),
+        email_verified boolean NOT NULL DEFAULT false, role text NOT NULL DEFAULT 'USER',
         created_at timestamptz NOT NULL DEFAULT now(), CHECK (username=lower(username))
       );
       CREATE TABLE IF NOT EXISTS public_member.verification_codes (
@@ -35,7 +39,25 @@ export async function ensurePublicAccountSchema() {
       CREATE TABLE IF NOT EXISTS public_member.rate_limits (
         bucket text NOT NULL, subject_hash char(64) NOT NULL, window_started_at timestamptz NOT NULL,
         hits integer NOT NULL, PRIMARY KEY(bucket, subject_hash)
-      );`)
+      );
+      ALTER TABLE public_member.users
+        ADD COLUMN IF NOT EXISTS display_name varchar(40),
+        ADD COLUMN IF NOT EXISTS team_name varchar(30),
+        ADD COLUMN IF NOT EXISTS representative varchar(20),
+        ADD COLUMN IF NOT EXISTS whatsapp varchar(24),
+        ADD COLUMN IF NOT EXISTS bio varchar(200),
+        ADD COLUMN IF NOT EXISTS username_changed_at timestamptz,
+        ADD COLUMN IF NOT EXISTS banned_at timestamptz,
+        ADD COLUMN IF NOT EXISTS ban_reason varchar(200);
+      DO $$ BEGIN
+        IF EXISTS (SELECT 1 FROM pg_constraint WHERE conname='users_role_check' AND conrelid='public_member.users'::regclass) THEN
+          ALTER TABLE public_member.users DROP CONSTRAINT users_role_check;
+        END IF;
+        IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname='users_role_valid' AND conrelid='public_member.users'::regclass) THEN
+          ALTER TABLE public_member.users ADD CONSTRAINT users_role_valid CHECK (role IN ('OWNER','ADMIN','SCORING','USER'));
+        END IF;
+      END $$;`)
+    await pool.query("UPDATE public_member.users SET role='OWNER' WHERE email=$1 AND role<>'OWNER'", [OWNER_EMAIL])
   })().catch((error) => { schemaReady = undefined; throw error })
   return schemaReady
 }
@@ -124,10 +146,11 @@ export async function verifyEmail(emailInput: string, code: string) {
 export async function login(identifier: string, password: string) {
   await ensurePublicAccountSchema()
   const key = identifier.trim().toLowerCase()
-  const result = await pool.query('SELECT id,username,email,password_hash,email_verified FROM public_member.users WHERE (username=$1 OR email=$1) AND password_hash IS NOT NULL LIMIT 1', [key])
+  const result = await pool.query('SELECT id,username,email,password_hash,email_verified,banned_at FROM public_member.users WHERE (username=$1 OR email=$1) AND password_hash IS NOT NULL LIMIT 1', [key])
   if (!result.rowCount || !(await checkPassword(password, result.rows[0].password_hash))) throw new Error('invalid_credentials')
   const user = result.rows[0]
   if (!user.email_verified) throw new Error('email_unverified')
+  if (user.banned_at) throw new Error('account_banned')
   const token = randomBytes(32).toString('base64url')
   await pool.query("INSERT INTO public_member.sessions(user_id,token_hash,expires_at) VALUES($1,$2,now()+interval '1 hour')", [user.id,hash(token)])
   return { token, user: { id: user.id, username: user.username, email: user.email } }
@@ -139,23 +162,116 @@ export async function memberSession() {
   if (!token) return null
   return memberSessionForToken(token)
 }
+const SESSION_COLUMNS = `u.id,u.username,u.email,
+  CASE WHEN u.email=$2 AND u.email_verified THEN 'OWNER' ELSE u.role END AS role,
+  u.display_name AS "displayName",u.team_name AS "teamName",u.representative,u.whatsapp,u.bio,
+  u.username_changed_at AS "usernameChangedAt",u.created_at AS "createdAt",s.expires_at AS "expiresAt"`
+
 export async function memberSessionForToken(token: string) {
   if (!token) return null
   await ensurePublicAccountSchema()
-  const res = await pool.query('SELECT u.id,u.username,u.email,u.role,s.expires_at AS "expiresAt" FROM public_member.sessions s JOIN public_member.users u ON u.id=s.user_id WHERE s.token_hash=$1 AND s.expires_at>now() AND s.created_at>now()-interval \'1 hour\' AND s.revoked_at IS NULL LIMIT 1', [hash(token)])
+  const res = await pool.query(`SELECT ${SESSION_COLUMNS} FROM public_member.sessions s JOIN public_member.users u ON u.id=s.user_id WHERE s.token_hash=$1 AND s.expires_at>now() AND s.created_at>now()-interval '1 hour' AND s.revoked_at IS NULL AND u.banned_at IS NULL LIMIT 1`, [hash(token), OWNER_EMAIL])
   return res.rows[0] ?? null
 }
-export async function updateMemberUsername(userId: string, input: string) {
+export const isStaffRole = (role: string | undefined) => role === 'OWNER' || role === 'ADMIN'
+export function usernameNextChange(changedAt: string | Date | null | undefined) {
+  if (!changedAt) return null
+  const next = new Date(new Date(changedAt).getTime() + USERNAME_COOLDOWN_DAYS * 86_400_000)
+  return next.getTime() > Date.now() ? next : null
+}
+
+export type ProfileInput = {
+  username?: string; displayName?: string; teamName?: string
+  representative?: string; whatsapp?: string; bio?: string
+}
+const clip = (v: unknown, max: number) => (typeof v === 'string' ? v.trim().replace(/\s+/g, ' ').slice(0, max) : '')
+
+/** Simpan profil; username hanya boleh diganti 1x per 30 hari. */
+export async function updateMemberProfile(userId: string, input: ProfileInput) {
   await ensurePublicAccountSchema()
-  const username = cleanUsername(input)
-  if (!/^[a-z0-9_]{3,24}$/.test(username)) throw new Error('invalid_username')
+  const displayName = clip(input.displayName, 40)
+  const teamName = clip(input.teamName, 30)
+  const representative = clip(input.representative, 20)
+  const whatsapp = clip(input.whatsapp, 24)
+  const bio = typeof input.bio === 'string' ? input.bio.trim().slice(0, 200) : ''
+  if (whatsapp && !/^[+0-9() .-]{8,24}$/.test(whatsapp)) throw new Error('invalid_whatsapp')
+  if (teamName && teamName.length < 3) throw new Error('invalid_team')
+  if (representative && representative.length < 2) throw new Error('invalid_representative')
+
+  const client = await pool.connect()
   try {
-    const result = await pool.query(
-      'UPDATE public_member.users SET username=$1 WHERE id=$2 RETURNING id,username,email,role',
-      [username, userId],
+    await client.query('BEGIN')
+    const current = await client.query('SELECT username,username_changed_at FROM public_member.users WHERE id=$1 FOR UPDATE', [userId])
+    if (!current.rowCount) throw new Error('account_not_found')
+    let username: string = current.rows[0].username
+    let changedAt: Date | string | null = current.rows[0].username_changed_at
+    if (typeof input.username === 'string') {
+      const wanted = cleanUsername(input.username)
+      if (!/^[a-z0-9_]{3,24}$/.test(wanted)) throw new Error('invalid_username')
+      if (wanted !== username) {
+        const next = usernameNextChange(changedAt)
+        if (next) throw Object.assign(new Error('username_cooldown'), { nextChangeAt: next })
+        username = wanted
+        changedAt = new Date()
+      }
+    }
+    await client.query(
+      `UPDATE public_member.users SET username=$1,username_changed_at=$2,display_name=$3,team_name=$4,representative=$5,whatsapp=$6,bio=$7 WHERE id=$8`,
+      [username, changedAt, displayName || null, teamName || null, representative || null, whatsapp || null, bio || null, userId],
     )
-    if (!result.rowCount) throw new Error('account_not_found')
-    return result.rows[0]
+    await client.query('COMMIT')
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => {})
+    if ((error as { code?: string }).code === '23505') throw new Error('username_taken')
+    throw error
+  } finally {
+    client.release()
+  }
+}
+
+// ---------------- Panel Owner ----------------
+export async function listMembers(query: string, limit = 50) {
+  await ensurePublicAccountSchema()
+  const q = `%${query.trim().toLowerCase().replace(/[%_\\]/g, '')}%`
+  const res = await pool.query(
+    `SELECT id,username,email,role,email_verified AS "emailVerified",banned_at AS "bannedAt",ban_reason AS "banReason",
+       display_name AS "displayName",team_name AS "teamName",whatsapp,created_at AS "createdAt"
+     FROM public_member.users WHERE ($1='%%' OR username LIKE $1 OR email LIKE $1 OR lower(coalesce(display_name,'')) LIKE $1)
+     ORDER BY (CASE role WHEN 'OWNER' THEN 0 WHEN 'ADMIN' THEN 1 WHEN 'SCORING' THEN 2 ELSE 3 END), created_at DESC LIMIT $2`,
+    [q, Math.min(Math.max(limit, 1), 100)],
+  )
+  return res.rows.map((r) => (r.email === OWNER_EMAIL && r.emailVerified ? { ...r, role: 'OWNER' } : r))
+}
+
+export type OwnerAction =
+  | { action: 'ban'; reason?: string }
+  | { action: 'unban' }
+  | { action: 'set_username'; username: string }
+  | { action: 'set_role'; role: string }
+
+export async function ownerUpdateMember(actorId: string, targetId: string, input: OwnerAction) {
+  await ensurePublicAccountSchema()
+  const target = await pool.query('SELECT id,email,role FROM public_member.users WHERE id=$1', [targetId])
+  if (!target.rowCount) throw new Error('account_not_found')
+  const row = target.rows[0]
+  const targetIsOwner = row.role === 'OWNER' || row.email === OWNER_EMAIL
+  if (targetIsOwner && input.action !== 'set_username') throw new Error('owner_protected')
+  if (actorId === targetId && (input.action === 'ban' || input.action === 'set_role')) throw new Error('self_action')
+
+  try {
+    if (input.action === 'ban') {
+      await pool.query('UPDATE public_member.users SET banned_at=now(),ban_reason=$2 WHERE id=$1', [targetId, clip(input.reason, 200) || null])
+      await pool.query('UPDATE public_member.sessions SET revoked_at=now() WHERE user_id=$1 AND revoked_at IS NULL', [targetId])
+    } else if (input.action === 'unban') {
+      await pool.query('UPDATE public_member.users SET banned_at=NULL,ban_reason=NULL WHERE id=$1', [targetId])
+    } else if (input.action === 'set_username') {
+      const username = cleanUsername(input.username)
+      if (!/^[a-z0-9_]{3,24}$/.test(username)) throw new Error('invalid_username')
+      await pool.query('UPDATE public_member.users SET username=$1 WHERE id=$2', [username, targetId])
+    } else if (input.action === 'set_role') {
+      if (input.role !== 'ADMIN' && input.role !== 'SCORING' && input.role !== 'USER') throw new Error('invalid_role')
+      await pool.query('UPDATE public_member.users SET role=$1 WHERE id=$2', [input.role, targetId])
+    }
   } catch (error) {
     if ((error as { code?: string }).code === '23505') throw new Error('username_taken')
     throw error

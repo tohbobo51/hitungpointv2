@@ -394,3 +394,108 @@
   background: rgba(217, 164, 48, 0.4);
   color: #241703;
 }
+
+/* ===== Latar NEON (halaman akun, profil, owner) ===== */
+.neon-bg {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  overflow: hidden;
+  pointer-events: none;
+  background:
+    radial-gradient(60% 50% at 15% 10%, rgba(168, 85, 247, 0.28), transparent 70%),
+    radial-gradient(55% 45% at 90% 20%, rgba(34, 211, 238, 0.22), transparent 70%),
+    radial-gradient(60% 55% at 50% 105%, rgba(244, 63, 94, 0.22), transparent 70%),
+    #05030d;
+}
+.neon-grid {
+  position: absolute;
+  inset: -50% -50% 0 -50%;
+  top: 38%;
+  background-image:
+    linear-gradient(rgba(34, 211, 238, 0.35) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(168, 85, 247, 0.35) 1px, transparent 1px);
+  background-size: 56px 56px;
+  transform: perspective(520px) rotateX(62deg);
+  transform-origin: top center;
+  animation: neon-grid-move 7s linear infinite;
+  mask-image: linear-gradient(to bottom, transparent, #000 35%, #000 70%, transparent);
+  -webkit-mask-image: linear-gradient(to bottom, transparent, #000 35%, #000 70%, transparent);
+  opacity: 0.55;
+}
+@keyframes neon-grid-move {
+  from { background-position: 0 0, 0 0; }
+  to { background-position: 0 56px, 56px 0; }
+}
+.neon-orb {
+  position: absolute;
+  border-radius: 9999px;
+  filter: blur(70px);
+  opacity: 0.5;
+  animation: neon-float 12s ease-in-out infinite;
+}
+@keyframes neon-float {
+  0%, 100% { transform: translate3d(0, 0, 0) scale(1); }
+  50% { transform: translate3d(30px, -40px, 0) scale(1.15); }
+}
+.neon-scan {
+  position: absolute;
+  inset: 0;
+  background: repeating-linear-gradient(to bottom, rgba(255, 255, 255, 0.025) 0, rgba(255, 255, 255, 0.025) 1px, transparent 1px, transparent 3px);
+}
+.neon-card {
+  position: relative;
+  border-radius: 1.25rem;
+  background: rgba(10, 6, 24, 0.72);
+  border: 1px solid rgba(168, 85, 247, 0.45);
+  box-shadow: 0 0 0 1px rgba(34, 211, 238, 0.12), 0 0 32px rgba(168, 85, 247, 0.28), 0 0 90px rgba(34, 211, 238, 0.1), inset 0 0 28px rgba(168, 85, 247, 0.07);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+}
+.neon-text {
+  background: linear-gradient(90deg, #67e8f9, #c084fc 50%, #fb7185);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  filter: drop-shadow(0 0 14px rgba(192, 132, 252, 0.55));
+}
+.neon-input {
+  width: 100%;
+  border-radius: 0.75rem;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(4, 2, 12, 0.7);
+  padding: 0.75rem 0.9rem;
+  color: #f4f4f5;
+  outline: none;
+  transition: border-color 0.2s, box-shadow 0.2s;
+}
+.neon-input::placeholder { color: #71717a; }
+.neon-input:focus {
+  border-color: #22d3ee;
+  box-shadow: 0 0 0 3px rgba(34, 211, 238, 0.18), 0 0 18px rgba(34, 211, 238, 0.35);
+}
+.neon-input:disabled { opacity: 0.6; cursor: not-allowed; }
+.neon-btn {
+  width: 100%;
+  border-radius: 0.75rem;
+  padding: 0.8rem 1rem;
+  font-weight: 800;
+  color: #07030f;
+  background: linear-gradient(90deg, #22d3ee, #a855f7 55%, #f43f5e);
+  box-shadow: 0 0 22px rgba(168, 85, 247, 0.55), 0 0 44px rgba(34, 211, 238, 0.25);
+  transition: filter 0.2s, transform 0.15s;
+}
+.neon-btn:hover:not(:disabled) { filter: brightness(1.12); transform: translateY(-1px); }
+.neon-btn:disabled { opacity: 0.6; cursor: wait; }
+.neon-btn-ghost {
+  border-radius: 0.75rem;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  padding: 0.7rem 1rem;
+  font-weight: 700;
+  color: #e4e4e7;
+  transition: background 0.2s, border-color 0.2s;
+}
+.neon-btn-ghost:hover { background: rgba(255, 255, 255, 0.07); border-color: rgba(34, 211, 238, 0.6); }
+@media (prefers-reduced-motion: reduce) {
+  .neon-grid, .neon-orb { animation: none; }
+}

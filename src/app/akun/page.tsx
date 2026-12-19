@@ -1,27 +1,55 @@
 'use client'
 
-import { Suspense, useEffect, useState } from 'react'
+import { Suspense, useEffect, useRef, useState } from 'react'
 import { useSearchParams } from 'next/navigation'
+import { NeonBackdrop } from '@/components/neon-backdrop'
 
-type MemberUser = { id: string; username: string; email: string; role?: string; expiresAt: string }
+type Mode = 'login' | 'register' | 'verify'
+
+const GOOGLE_MESSAGES: Record<string, string> = {
+  google_state: 'Sesi login Google tidak valid atau sudah kedaluwarsa. Mulai lagi dari halaman ini.',
+  google_missing_code: 'Google tidak mengirim kode login kembali. Mulai lagi dari browser yang sama.',
+  google_missing_state: 'Google tidak mengirim data state login kembali. Mulai lagi dari browser yang sama.',
+  google_state_cookie: 'Browser tidak mengirim cookie sesi OAuth kembali dari Google. Coba lagi di browser yang sama, bukan jendela berbeda.',
+  google_verifier_cookie: 'Cookie PKCE tidak kembali dari browser. Mulai lagi dari halaman akun di browser yang sama.',
+  google_state_mismatch: 'Sesi OAuth berubah atau tertimpa percobaan lain. Tutup tab WarungFT lain, lalu coba sekali lagi.',
+  google_config: 'Konfigurasi login Google di server belum lengkap.',
+  google_exchange: 'Google menolak penyelesaian login. Coba lagi; jika berulang, kirim pesan ini kepada admin.',
+  google_profile: 'Google tidak memberikan profil dengan email terverifikasi.',
+  google_account: 'Akun Google bertentangan dengan akun anggota yang sudah ada. Hubungi admin.',
+  google_banned: 'Akun ini diblokir. Hubungi owner.',
+  google_cancelled: 'Login Google dibatalkan.',
+  google_provider: 'Google tidak menyelesaikan otorisasi. Coba lagi.',
+  google_server: 'WarungFT menerima callback Google, tetapi gagal membuat sesi. Coba lagi.',
+  google: 'Login Google gagal setelah pemilihan akun. Coba lagi.',
+}
+
+function safeNext() {
+  const next = new URLSearchParams(window.location.search).get('next') ?? ''
+  return next.startsWith('/') && !next.startsWith('//') && !next.startsWith('/akun') ? next : '/'
+}
 
 export default function AkunPage() {
-  const [mode, setMode] = useState<'login' | 'register' | 'verify'>('login')
+  const [mode, setMode] = useState<Mode>('login')
   const [error, setError] = useState('')
   const [message, setMessage] = useState('')
   const [email, setEmail] = useState('')
   const [username, setUsername] = useState('')
   const [busy, setBusy] = useState(false)
-  const [sessionUser, setSessionUser] = useState<MemberUser | null>(null)
-  const [sessionChecked, setSessionChecked] = useState(false)
+  const [captchaReset, setCaptchaReset] = useState(0)
+  const [checking, setChecking] = useState(true)
 
+  // Sudah login → langsung ke halaman profil / tujuan awal
   useEffect(() => {
     let active = true
     fetch('/api/member/me', { cache: 'no-store' })
-      .then(response => response.json())
-      .then(data => { if (active) setSessionUser(data.user ?? null) })
-      .catch(() => { if (active) setSessionUser(null) })
-      .finally(() => { if (active) setSessionChecked(true) })
+      .then(r => r.json())
+      .then(d => {
+        if (!active) return
+        if (d.user) window.location.replace(safeNext() === '/' ? '/profil' : safeNext())
+        else setChecking(false)
+      })
+      .catch(() => { if (active) setChecking(false) })
     return () => { active = false }
   }, [])
 
@@ -33,26 +61,18 @@ export default function AkunPage() {
     const f = new FormData(e.currentTarget)
 
     try {
-      const route = mode === 'register'
-        ? '/api/member/signup'
-        : mode === 'verify'
-          ? '/api/member/verify'
-          : '/api/member/login'
+      const route = mode === 'register' ? '/api/member/signup' : mode === 'verify' ? '/api/member/verify' : '/api/member/login'
       const body = mode === 'register'
         ? { username, email, password: f.get('password'), confirm: f.get('confirm'), captchaToken: f.get('captchaToken') }
         : mode === 'verify'
           ? { email, code: f.get('code') }
           : { identifier: f.get('identifier'), password: f.get('password'), captchaToken: f.get('captchaToken') }
 
-      if (mode === 'register' && body.password !== body.confirm) {
+      if (mode === 'register' && body.password !== (body as { confirm?: unknown }).confirm) {
         throw new Error('Konfirmasi password tidak cocok.')
       }
 
-      const r = await fetch(route, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(body),
-      })
+      const r = await fetch(route, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
       const d = await r.json()
       if (!r.ok) throw new Error(d.error || 'Terjadi kesalahan.')
 
@@ -60,219 +80,154 @@ export default function AkunPage() {
         setMode('verify')
         setMessage(d.message)
       } else if (mode === 'login') {
-        setMessage('Login berhasil.')
-        location.reload()
+        setMessage('Login berhasil, mengalihkan…')
+        window.location.replace(safeNext())
+        return
       } else {
         setMode('login')
         setMessage('Email berhasil diverifikasi, silakan masuk.')
       }
-    } catch (e) {
-      setError((e as Error).message)
+    } catch (err) {
+      setError((err as Error).message)
+      setCaptchaReset(n => n + 1)
     } finally {
       setBusy(false)
     }
   }
 
-  if (!sessionChecked) {
-    return <main className="mx-auto min-h-screen max-w-md px-5 py-16 text-zinc-100"><p className="text-zinc-300">Memeriksa sesi akun…</p></main>
-  }
-  if (sessionUser) return <MemberProfile user={sessionUser} />
+  const title = mode === 'register' ? 'Buat Akun' : mode === 'verify' ? 'Verifikasi Email' : 'Masuk'
 
   return (
-    <main className="mx-auto min-h-screen max-w-md px-5 py-16 text-zinc-100">
-      <a href="/" className="text-amber-300">← Beranda</a>
-      <section className="mt-8 rounded-2xl border border-white/10 bg-zinc-900 p-7">
-        <h1 className="text-2xl font-bold">
-          {mode === 'register' ? 'Buat akun' : mode === 'verify' ? 'Verifikasi email' : 'Masuk akun'}
-        </h1>
-        <p className="mt-2 text-sm text-zinc-400">Akun anggota terpisah dari akun admin.</p>
-        <Suspense fallback={null}><GoogleOAuthMessage /></Suspense>
-        {error && <p role="alert" className="mt-4 text-red-300">{error}</p>}
-        {message && <p className="mt-4 text-green-300">{message}</p>}
+    <div className="relative min-h-screen text-zinc-100">
+      <NeonBackdrop />
+      <main className="relative z-10 mx-auto flex min-h-screen w-full max-w-md flex-col justify-center px-5 py-10">
+        <div className="mb-6 text-center">
+          <p className="neon-text font-display text-3xl font-black uppercase tracking-[0.12em]">Booyah Royale</p>
+          <p className="mt-1 text-xs uppercase tracking-[0.35em] text-cyan-200/70">Warung FT · Free Fire</p>
+        </div>
 
-        <form onSubmit={submit} className="mt-6 space-y-4">
-          {mode === 'register' && <>
-            <input
-              required minLength={3} maxLength={24} pattern="[a-zA-Z0-9_]+" name="username"
-              autoCapitalize="none" autoComplete="username" placeholder="Username (huruf kecil otomatis)"
-              value={username} onChange={e => setUsername(e.target.value.toLowerCase())}
-              className="w-full rounded-lg bg-black p-3"
-            />
-            <input
-              required type="email" name="email" autoComplete="email" placeholder="Email"
-              value={email} onChange={e => setEmail(e.target.value)} className="w-full rounded-lg bg-black p-3"
-            />
-          </>}
-          {mode === 'login' && <input
-            required name="identifier" autoCapitalize="none" autoComplete="username"
-            placeholder="Email atau username" className="w-full rounded-lg bg-black p-3"
-          />}
-          {mode === 'login' && <Captcha />}
-          {mode === 'verify' && <>
-            <input
-              required type="email" value={email} onChange={e => setEmail(e.target.value)}
-              placeholder="Email" className="w-full rounded-lg bg-black p-3"
-            />
-            <input
-              required inputMode="numeric" pattern="[0-9]{6}" name="code"
-              placeholder="Kode 6 digit" className="w-full rounded-lg bg-black p-3"
-            />
-          </>}
-          {mode !== 'verify' && <>
-            <input
-              required type="password" name="password" minLength={mode === 'register' ? 10 : 1}
-              autoComplete={mode === 'register' ? 'new-password' : 'current-password'}
-              placeholder="Password" className="w-full rounded-lg bg-black p-3"
-            />
-            {mode === 'register' && <>
-              <input
-                required type="password" name="confirm" minLength={10} autoComplete="new-password"
-                placeholder="Konfirmasi password" className="w-full rounded-lg bg-black p-3"
-              />
-              <Captcha />
-            </>}
-          </>}
-          <button disabled={busy} className="w-full rounded-lg bg-amber-400 p-3 font-bold text-black">
-            {busy ? 'Memproses…' : mode === 'register' ? 'Daftar' : mode === 'verify' ? 'Verifikasi' : 'Masuk'}
-          </button>
-        </form>
+        <section className="neon-card p-7">
+          <h1 className="text-2xl font-extrabold text-white">{title}</h1>
+          <p className="mt-1 text-sm text-zinc-400">
+            {mode === 'login' ? 'Masuk untuk daftar slot, atur profil, dan akses fitur sesuai role kamu.'
+              : mode === 'register' ? 'Daftar gratis. Verifikasi lewat kode yang dikirim ke email.'
+                : 'Masukkan kode 6 digit yang dikirim ke emailmu.'}
+          </p>
 
-        {mode !== 'verify' && <>
-          <a href="/api/member/google/start" className="mt-4 block rounded-lg border border-white/20 p-3 text-center">
-            Lanjutkan dengan Google
-          </a>
-          <button
-            onClick={() => setMode(mode === 'login' ? 'register' : 'login')}
-            className="mt-5 w-full text-sm text-amber-300"
-          >
-            {mode === 'login' ? 'Belum punya akun? Daftar' : 'Sudah punya akun? Masuk'}
-          </button>
-        </>}
-      </section>
-    </main>
+          <Suspense fallback={null}><GoogleOAuthMessage /></Suspense>
+          {error && <p role="alert" className="mt-4 rounded-lg border border-rose-400/30 bg-rose-500/10 px-3 py-2 text-sm text-rose-200">{error}</p>}
+          {message && <p className="mt-4 rounded-lg border border-emerald-400/30 bg-emerald-500/10 px-3 py-2 text-sm text-emerald-200">{message}</p>}
+
+          {checking ? (
+            <p className="mt-6 text-sm text-zinc-400">Memeriksa sesi…</p>
+          ) : (
+            <form onSubmit={submit} className="mt-6 space-y-3.5">
+              {mode === 'register' && <>
+                <input
+                  required minLength={3} maxLength={24} pattern="[a-zA-Z0-9_]+" name="username"
+                  autoCapitalize="none" autoComplete="username" placeholder="Username (huruf kecil, angka, _)"
+                  value={username} onChange={e => setUsername(e.target.value.toLowerCase())} className="neon-input"
+                />
+                <input required type="email" name="email" autoComplete="email" placeholder="Email" value={email} onChange={e => setEmail(e.target.value)} className="neon-input" />
+              </>}
+
+              {mode === 'login' && (
+                <input required name="identifier" autoCapitalize="none" autoComplete="username" placeholder="Email atau username" className="neon-input" />
+              )}
+
+              {mode === 'verify' && <>
+                <input required type="email" value={email} onChange={e => setEmail(e.target.value)} placeholder="Email" className="neon-input" />
+                <input required inputMode="numeric" pattern="[0-9]{6}" name="code" placeholder="Kode 6 digit" className="neon-input tracking-[0.4em]" />
+              </>}
+
+              {mode !== 'verify' && <>
+                <input
+                  required type="password" name="password" minLength={mode === 'register' ? 10 : 1}
+                  autoComplete={mode === 'register' ? 'new-password' : 'current-password'}
+                  placeholder="Password" className="neon-input"
+                />
+                {mode === 'register' && (
+                  <input required type="password" name="confirm" minLength={10} autoComplete="new-password" placeholder="Konfirmasi password" className="neon-input" />
+                )}
+                {/* CAPTCHA selalu di bawah password */}
+                <Captcha resetKey={captchaReset} />
+              </>}
+
+              <button disabled={busy} className="neon-btn">
+                {busy ? 'Memproses…' : mode === 'register' ? 'Daftar' : mode === 'verify' ? 'Verifikasi' : 'Masuk'}
+              </button>
+            </form>
+          )}
+
+          {!checking && mode !== 'verify' && <>
+            <div className="my-5 flex items-center gap-3 text-[11px] uppercase tracking-widest text-zinc-500">
+              <span className="h-px flex-1 bg-white/10" />atau<span className="h-px flex-1 bg-white/10" />
+            </div>
+            <a href="/api/member/google/start" className="neon-btn-ghost block text-center">Lanjutkan dengan Google</a>
+            <button
+              onClick={() => { setMode(mode === 'login' ? 'register' : 'login'); setError(''); setMessage('') }}
+              className="mt-5 w-full text-sm font-semibold text-cyan-300 hover:text-cyan-200"
+            >
+              {mode === 'login' ? 'Belum punya akun? Daftar' : 'Sudah punya akun? Masuk'}
+            </button>
+          </>}
+        </section>
+        <a href="/" className="mt-6 text-center text-sm text-zinc-400 hover:text-cyan-200">← Beranda</a>
+      </main>
+    </div>
   )
 }
 
 function GoogleOAuthMessage() {
   const code = useSearchParams().get('error')
   if (!code) return null
-  const messages: Record<string, string> = {
-    google_state: 'Sesi login Google tidak valid atau sudah kedaluwarsa. Mulai lagi dari halaman ini.',
-    google_missing_code: 'Google tidak mengirim kode login kembali. Mulai lagi dari browser yang sama.',
-    google_missing_state: 'Google tidak mengirim data state login kembali. Mulai lagi dari browser yang sama.',
-    google_state_cookie: 'Browser tidak mengirim cookie sesi OAuth kembali dari Google. Coba lagi di browser yang sama, bukan jendela berbeda.',
-    google_verifier_cookie: 'Cookie PKCE tidak kembali dari browser. Mulai lagi dari halaman akun di browser yang sama.',
-    google_state_mismatch: 'Sesi OAuth berubah atau tertimpa percobaan lain. Tutup tab WarungFT lain, lalu coba sekali lagi.',
-    google_config: 'Konfigurasi login Google di server belum lengkap.',
-    google_exchange: 'Google menolak penyelesaian login. Coba lagi; jika berulang, kirim pesan ini kepada admin.',
-    google_profile: 'Google tidak memberikan profil dengan email terverifikasi.',
-    google_account: 'Akun Google bertentangan dengan akun anggota yang sudah ada. Hubungi admin.',
-    google_cancelled: 'Login Google dibatalkan.',
-    google_provider: 'Google tidak menyelesaikan otorisasi. Coba lagi.',
-    google_server: 'WarungFT menerima callback Google, tetapi gagal membuat sesi. Coba lagi.',
-    google: 'Login Google gagal setelah pemilihan akun. Coba lagi.',
-  }
-  return <p role="alert" className="mt-4 text-red-300">{messages[code] ?? `Login Google gagal (${code}). Coba lagi.`}</p>
+  return <p role="alert" className="mt-4 rounded-lg border border-rose-400/30 bg-rose-500/10 px-3 py-2 text-sm text-rose-200">{GOOGLE_MESSAGES[code] ?? `Login Google gagal (${code}). Coba lagi.`}</p>
 }
 
-function MemberProfile({ user }: { user: MemberUser }) {
-  const [username, setUsername] = useState(user.username)
-  const [saving, setSaving] = useState(false)
-  const [loggingOut, setLoggingOut] = useState(false)
-  const [error, setError] = useState('')
-  const [message, setMessage] = useState('')
+type TurnstileApi = { render: (el: HTMLElement, o: Record<string, unknown>) => string; reset: (id?: string) => void }
 
-  useEffect(() => {
-    const remaining = new Date(user.expiresAt).getTime() - Date.now()
-    const timer = window.setTimeout(() => window.location.replace('/akun?expired=1'), Math.max(remaining, 0))
-    return () => window.clearTimeout(timer)
-  }, [user.expiresAt])
-
-  async function saveProfile(e: React.FormEvent<HTMLFormElement>) {
-    e.preventDefault()
-    setSaving(true)
-    setError('')
-    setMessage('')
-    try {
-      const response = await fetch('/api/member/me', {
-        method: 'PUT',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ username: username.toLowerCase() }),
-      })
-      const data = await response.json()
-      if (!response.ok) throw new Error(data.error || 'Profil tidak dapat diperbarui.')
-      setUsername(data.user.username)
-      setMessage('Profil berhasil diperbarui.')
-    } catch (e) {
-      setError((e as Error).message)
-    } finally {
-      setSaving(false)
-    }
-  }
-
-  async function logout() {
-    setLoggingOut(true)
-    try { await fetch('/api/member/logout', { method: 'POST' }) }
-    finally { window.location.replace('/akun?logout=1') }
-  }
-
-  return (
-    <main className="mx-auto min-h-screen max-w-md px-5 py-16 text-zinc-100">
-      <a href="/" className="text-amber-300">← Beranda</a>
-      <section className="mt-8 rounded-2xl border border-white/10 bg-zinc-900 p-7">
-        <h1 className="text-2xl font-bold">Profil Anggota</h1>
-        <p className="mt-2 text-sm text-zinc-400">Sesi berakhir dalam maksimal 1 jam setelah login.</p>
-        <p className="mt-5 text-sm text-zinc-300">Email: <strong>{user.email}</strong></p>
-        <form onSubmit={saveProfile} className="mt-5 space-y-3">
-          <label htmlFor="profile-username" className="block text-sm text-zinc-300">Username</label>
-          <input
-            id="profile-username" required minLength={3} maxLength={24} pattern="[a-z0-9_]+"
-            autoCapitalize="none" value={username} onChange={e => setUsername(e.target.value.toLowerCase())}
-            className="w-full rounded-lg bg-black p-3"
-          />
-          {error && <p role="alert" className="text-sm text-red-300">{error}</p>}
-          {message && <p className="text-sm text-green-300">{message}</p>}
-          <button disabled={saving} className="w-full rounded-lg bg-amber-400 p-3 font-bold text-black">
-            {saving ? 'Menyimpan…' : 'Simpan profil'}
-          </button>
-        </form>
-        <button
-          onClick={logout} disabled={loggingOut}
-          className="mt-4 w-full rounded-lg border border-white/20 p-3 font-semibold text-zinc-200"
-        >
-          {loggingOut ? 'Keluar…' : 'Logout'}
-        </button>
-      </section>
-    </main>
-  )
-}
-
-function Captcha() {
+function Captcha({ resetKey }: { resetKey: number }) {
   const key = process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY
   const [token, setToken] = useState('')
+  const holder = useRef<HTMLDivElement>(null)
+  const widgetId = useRef<string>('')
 
   useEffect(() => {
     if (!key) return
-    const script = document.createElement('script')
-    script.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit'
-    script.async = true
-    script.defer = true
-    script.onload = () => {
-      const w = window as any
-      if (w.turnstile && document.getElementById('turnstile-widget')) {
-        w.turnstile.render('#turnstile-widget', {
-          sitekey: key,
-          callback: (t: string) => setToken(t),
-          'expired-callback': () => setToken(''),
-        })
-      }
+    let cancelled = false
+    const mount = () => {
+      const api = (window as unknown as { turnstile?: TurnstileApi }).turnstile
+      if (cancelled || !api || !holder.current || widgetId.current) return
+      widgetId.current = api.render(holder.current, {
+        sitekey: key, theme: 'dark',
+        callback: (t: string) => setToken(t),
+        'expired-callback': () => setToken(''),
+      })
     }
-    document.head.appendChild(script)
-    return () => { script.remove() }
+    if ((window as unknown as { turnstile?: unknown }).turnstile) mount()
+    else {
+      let script = document.getElementById('cf-turnstile-script') as HTMLScriptElement | null
+      if (!script) {
+        script = document.createElement('script')
+        script.id = 'cf-turnstile-script'
+        script.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit'
+        script.async = true
+        document.head.appendChild(script)
+      }
+      script.addEventListener('load', mount)
+    }
+    return () => { cancelled = true; widgetId.current = '' }
   }, [key])
 
+  useEffect(() => {
+    const api = (window as unknown as { turnstile?: TurnstileApi }).turnstile
+    if (resetKey > 0 && api && widgetId.current) { api.reset(widgetId.current); setToken('') }
+  }, [resetKey])
+
   return <>
-    {key ? <div id="turnstile-widget" /> : <p className="text-xs text-zinc-400">CAPTCHA dinonaktifkan pada konfigurasi ini.</p>}
-    <input type="hidden" name="captchaToken" value={token} />
+    {key
+      ? <div ref={holder} className="flex min-h-[65px] justify-center" />
+      : <p className="text-xs text-zinc-500">CAPTCHA dinonaktifkan pada konfigurasi ini.</p>}
+    <input type="hidden" name="captchaToken" value={token} readOnly />
   </>
 }

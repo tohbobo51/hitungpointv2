@@ -3,8 +3,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import Link from 'next/link'
 import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
 import {
   Dialog,
   DialogContent,
@@ -13,7 +11,6 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { Skeleton } from '@/components/ui/skeleton'
-import { LocalScorer } from '@/components/tournament/hitung-saya'
 import {
   Sheet,
   SheetContent,
@@ -37,7 +34,6 @@ import { exportPosterToPng } from '@/lib/poster-export'
 import { computeTrend, type MatchWithResults, type StandingRow } from '@/lib/tournament'
 import {
   ArrowLeft,
-  Calculator,
   ChevronDown,
   ChevronRight,
   Crown,
@@ -47,7 +43,6 @@ import {
   ImageDown,
   LayoutList,
   LineChart,
-  LogOut,
   Medal,
   Menu,
   MessageCircle,
@@ -98,7 +93,7 @@ export default function Home() {
   const sseLiveRef = useRef(false)
 
   // ---- Navigasi ----
-  const [view, setView] = useState<'slot' | 'klasemen' | 'grafik' | 'statistik' | 'hitung' | 'admin'>('slot')
+  const [view, setView] = useState<'slot' | 'klasemen' | 'grafik' | 'statistik' | 'admin'>('slot')
   const [menuOpen, setMenuOpen] = useState(false)
   const [tournamentsLoaded, setTournamentsLoaded] = useState(false)
   // Sesi yang sedang dipilih, untuk membuang balasan fetch dari sesi sebelumnya
@@ -110,10 +105,7 @@ export default function Home() {
   const [authChecked, setAuthChecked] = useState(false)
   const [isAdmin, setIsAdmin] = useState(false)
   const [adminEmail, setAdminEmail] = useState('')
-  const [loginEmail, setLoginEmail] = useState('')
-  const [loginPassword, setLoginPassword] = useState('')
-  const [loggingIn, setLoggingIn] = useState(false)
-  const [memberUser, setMemberUser] = useState<{ username: string; expiresAt: string } | null>(null)
+  const [memberUser, setMemberUser] = useState<{ username: string; role?: string; expiresAt: string } | null>(null)
   const [memberChecked, setMemberChecked] = useState(false)
 
   const posterRef = useRef<HTMLDivElement>(null)
@@ -148,42 +140,6 @@ export default function Home() {
       setMemberChecked(true)
     }
   }, [])
-
-  const login = async () => {
-    if (!loginEmail.trim() || !loginPassword) return
-    setLoggingIn(true)
-    try {
-      const res = await fetch('/api/auth', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: loginEmail, password: loginPassword }),
-      })
-      const data = await res.json()
-      if (!res.ok) throw new Error(data?.error || 'Login gagal.')
-      setIsAdmin(true)
-      setAdminEmail(data.email ?? loginEmail.toLowerCase())
-      setLoginPassword('')
-      toast({ title: 'Login berhasil', description: 'Selamat datang, Admin!' })
-    } catch (e) {
-      toast({
-        title: 'Login gagal',
-        description: e instanceof Error ? e.message : 'Terjadi kesalahan.',
-        variant: 'destructive',
-      })
-    } finally {
-      setLoggingIn(false)
-    }
-  }
-
-  const logout = async () => {
-    try {
-      await fetch('/api/auth', { method: 'DELETE' })
-    } finally {
-      setIsAdmin(false)
-      setAdminEmail('')
-      toast({ title: 'Telah keluar', description: 'Sesi admin diakhiri.' })
-    }
-  }
 
   // ---------------- Data ----------------
   const fetchTournaments = useCallback(async (): Promise<TournamentInfo[]> => {
@@ -341,12 +297,6 @@ export default function Home() {
     selectTournament(id)
   }
 
-  const openHitung = () => {
-    setMenuOpen(false)
-    setView('hitung')
-    selectTournament('')
-  }
-
   const openAdmin = () => {
     setMenuOpen(false)
     setView('admin')
@@ -438,7 +388,7 @@ export default function Home() {
             <div className="flex flex-col items-end gap-3">
               <div className="flex items-center gap-2">
                 <ThemeToggle />
-                <Link href="/akun" className="inline-flex h-10 items-center gap-2 rounded-full border border-amber-300/40 bg-black/50 px-3 text-xs font-bold text-amber-100 transition-colors hover:bg-amber-300/10 sm:px-4 sm:text-sm">
+                <Link href={memberUser ? "/profil" : "/akun"} className="inline-flex h-10 items-center gap-2 rounded-full border border-amber-300/40 bg-black/50 px-3 text-xs font-bold text-amber-100 transition-colors hover:bg-amber-300/10 sm:px-4 sm:text-sm">
                   <UserRound className="h-4 w-4" />
                   <span>{!memberChecked ? 'Memeriksa sesi…' : memberUser ? `Profil @${memberUser.username}` : 'Masuk / Daftar'}</span>
                 </Link>
@@ -495,7 +445,7 @@ export default function Home() {
               Menu
             </SheetTitle>
             <SheetDescription className="text-zinc-400">
-              Pilih sesi, hitung sendiri, atau masuk sebagai admin.
+              Pilih sesi atau kelola turnamen lewat akun berrole Admin.
             </SheetDescription>
           </SheetHeader>
           <nav aria-label="Navigasi utama" className="flex min-h-0 flex-1 flex-col gap-1 p-3">
@@ -508,7 +458,7 @@ export default function Home() {
             <Link href="/riwayat" className="flex items-center gap-3 rounded-xl px-3 py-3 text-sm font-bold text-zinc-300 transition-colors hover:bg-white/10 hover:text-amber-200">
               <History className="h-4 w-4" /> Riwayat Sesi
             </Link>
-            <Link href="/akun" onClick={() => setMenuOpen(false)} className="flex items-center gap-3 rounded-xl px-3 py-3 text-sm font-bold text-amber-100 transition-colors hover:bg-amber-300/10 hover:text-amber-200">
+            <Link href={memberUser ? "/profil" : "/akun"} onClick={() => setMenuOpen(false)} className="flex items-center gap-3 rounded-xl px-3 py-3 text-sm font-bold text-amber-100 transition-colors hover:bg-amber-300/10 hover:text-amber-200">
               <UserRound className="h-4 w-4" /> {memberUser ? `Profil @${memberUser.username}` : 'Masuk / Daftar Akun'}
             </Link>
             <MenuItem
@@ -519,12 +469,6 @@ export default function Home() {
                 setMenuOpen(false)
                 setView('slot')
               }}
-            />
-            <MenuItem
-              icon={<Calculator className="h-4 w-4" />}
-              label="Hitung Point Saya"
-              active={view === 'hitung'}
-              onClick={openHitung}
             />
             {selected && (
               <>
@@ -554,6 +498,11 @@ export default function Home() {
               active={view === 'admin'}
               onClick={openAdmin}
             />
+            {memberUser?.role === 'OWNER' && (
+              <Link href="/owner" onClick={() => setMenuOpen(false)} className="flex items-center gap-3 rounded-xl px-3 py-3 text-sm font-bold text-fuchsia-200 transition-colors hover:bg-fuchsia-400/10 hover:text-fuchsia-100">
+                <Shield className="h-4 w-4" /> Panel Owner
+              </Link>
+            )}
             {tournaments.length > 0 && (
               <>
                 <p className="mt-3 border-t border-white/10 px-3 pb-1 pt-4 text-[10px] font-black uppercase tracking-[0.25em] text-zinc-500">
@@ -800,9 +749,6 @@ export default function Home() {
         {/* ---------- DAFTAR SLOT (tampilan default saat website dibuka) ---------- */}
         {view === 'slot' && <SlotCatalog />}
 
-        {/* ---------- HITUNG POINT PRIBADI (lokal) ---------- */}
-        {view === 'hitung' && <LocalScorer />}
-
         {/* ---------- ADMIN ---------- */}
         {view === 'admin' && (
           <div>
@@ -818,18 +764,9 @@ export default function Home() {
                 <div className="glass-deep flex flex-wrap items-center justify-between gap-3 rounded-2xl px-5 py-3">
                   <p className="flex items-center gap-2 text-xs font-bold tracking-wide text-amber-200">
                     <Shield className="h-4 w-4" />
-                    Mode Admin Aktif
+                    Mode {memberUser?.role === 'OWNER' ? 'Owner' : 'Admin'} Aktif
                     <span className="text-zinc-400">· {adminEmail}</span>
                   </p>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    onClick={logout}
-                    className="rounded-full border-white/15 bg-white/[0.03] text-zinc-300 hover:bg-red-950/60 hover:text-red-300"
-                  >
-                    <LogOut className="mr-1.5 h-4 w-4" />
-                    Keluar
-                  </Button>
                 </div>
 
                 {/* Banner rekap otomatis: muncul begitu match ke-3 terbit */}
@@ -874,14 +811,7 @@ export default function Home() {
                 />
               </div>
             ) : (
-              <LoginForm
-                email={loginEmail}
-                password={loginPassword}
-                loggingIn={loggingIn}
-                onEmailChange={setLoginEmail}
-                onPasswordChange={setLoginPassword}
-                onSubmit={login}
-              />
+              <AdminAccessDenied loggedIn={Boolean(memberUser)} />
             )}
           </div>
         )}
@@ -1039,78 +969,23 @@ function HeroStat({
   )
 }
 
-function LoginForm({
-  email,
-  password,
-  loggingIn,
-  onEmailChange,
-  onPasswordChange,
-  onSubmit,
-}: {
-  email: string
-  password: string
-  loggingIn: boolean
-  onEmailChange: (v: string) => void
-  onPasswordChange: (v: string) => void
-  onSubmit: () => void
-}) {
+function AdminAccessDenied({ loggedIn }: { loggedIn: boolean }) {
   return (
-    <form
-      onSubmit={(e) => {
-        e.preventDefault()
-        onSubmit()
-      }}
-      className="glass mx-auto max-w-md rounded-2xl p-8"
-    >
-      <div className="mb-6 text-center">
-        <span className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-gradient-to-b from-amber-200 via-amber-400 to-amber-600 text-[#241703] shadow-[0_0_30px_rgba(240,199,94,0.4)]">
-          <Shield className="h-7 w-7" />
-        </span>
-        <h2 className="text-gold mt-4 font-display text-xl font-black uppercase tracking-wider">
-          Login Admin
-        </h2>
-        <p className="mt-1 text-xs text-zinc-400">
-          Masukkan email & sandi untuk mengelola turnamen.
-        </p>
-      </div>
-
-      <div className="space-y-4">
-        <div className="space-y-1.5">
-          <Label htmlFor="admin-email" className="text-zinc-300">
-            Email
-          </Label>
-          <Input
-            id="admin-email"
-            type="email"
-            autoComplete="username"
-            value={email}
-            onChange={(e) => onEmailChange(e.target.value)}
-            placeholder="admin@email.com"
-            className="border-white/10 bg-black/40 text-zinc-100 placeholder:text-zinc-600 focus-visible:ring-amber-300/40"
-          />
-        </div>
-        <div className="space-y-1.5">
-          <Label htmlFor="admin-password" className="text-zinc-300">
-            Sandi
-          </Label>
-          <Input
-            id="admin-password"
-            type="password"
-            autoComplete="current-password"
-            value={password}
-            onChange={(e) => onPasswordChange(e.target.value)}
-            placeholder="••••••••"
-            className="border-white/10 bg-black/40 text-zinc-100 placeholder:text-zinc-600 focus-visible:ring-amber-300/40"
-          />
-        </div>
-        <Button
-          type="submit"
-          disabled={loggingIn || !email.trim() || !password}
-          className="btn-gold w-full rounded-full border-0 font-black"
-        >
-          {loggingIn ? 'Memeriksa...' : 'Masuk'}
-        </Button>
-      </div>
-    </form>
+    <div className="glass mx-auto max-w-md rounded-2xl p-8 text-center">
+      <span className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-gradient-to-b from-amber-200 via-amber-400 to-amber-600 text-[#241703] shadow-[0_0_30px_rgba(240,199,94,0.4)]">
+        <Shield className="h-7 w-7" />
+      </span>
+      <h2 className="text-gold mt-4 font-display text-xl font-black uppercase tracking-wider">Akses Admin</h2>
+      <p className="mt-2 text-sm text-zinc-400">
+        {loggedIn
+          ? 'Akunmu belum punya role Admin. Minta owner untuk mengatur role akunmu.'
+          : 'Masuk dengan akun yang berrole Admin atau Owner untuk membuka panel ini.'}
+      </p>
+      {!loggedIn && (
+        <Link href="/akun?next=/" className="btn-gold mt-5 inline-flex rounded-full px-6 py-2.5 text-sm font-black">
+          Masuk
+        </Link>
+      )}
+    </div>
   )
 }

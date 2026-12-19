@@ -1,66 +1,19 @@
-import { NextRequest, NextResponse } from 'next/server'
-import {
-  SESSION_COOKIE,
-  SESSION_MAX_AGE,
-  checkCredentials,
-  createToken,
-  getAdminSession,
-} from '@/lib/auth'
+import { NextResponse } from 'next/server'
+import { getAdminSession } from '@/lib/auth'
+import { memberSession } from '@/lib/public-account'
 
 export const dynamic = 'force-dynamic'
 
-// GET /api/auth — cek status sesi
+// GET /api/auth — status akses admin berdasarkan role akun yang sedang login
 export async function GET() {
-  const session = await getAdminSession()
-  if (!session) {
-    return NextResponse.json({ authenticated: false })
-  }
-  return NextResponse.json({ authenticated: true, email: session.email })
-}
-
-// POST /api/auth — login { email, password }
-export async function POST(request: NextRequest) {
-  try {
-    const body = await request.json()
-    const email = String(body?.email ?? '')
-    const password = String(body?.password ?? '')
-
-    if (!email || !password) {
-      return NextResponse.json(
-        { error: 'Email dan sandi wajib diisi.' },
-        { status: 400 }
-      )
-    }
-
-    if (!checkCredentials(email, password)) {
-      // Delay kecil untuk memperlambat brute force
-      await new Promise((r) => setTimeout(r, 600))
-      return NextResponse.json(
-        { error: 'Email atau sandi salah.' },
-        { status: 401 }
-      )
-    }
-
-    const res = NextResponse.json({
-      authenticated: true,
-      email: email.trim().toLowerCase(),
-    })
-    res.cookies.set(SESSION_COOKIE, createToken(email.trim().toLowerCase()), {
-      httpOnly: true,
-      sameSite: 'lax',
-      secure: process.env.NODE_ENV === 'production',
-      path: '/',
-      maxAge: SESSION_MAX_AGE,
-    })
-    return res
-  } catch {
-    return NextResponse.json({ error: 'Permintaan tidak valid.' }, { status: 400 })
-  }
-}
-
-// DELETE /api/auth — logout
-export async function DELETE() {
-  const res = NextResponse.json({ authenticated: false })
-  res.cookies.set(SESSION_COOKIE, '', { httpOnly: true, path: '/', maxAge: 0 })
-  return res
+  const [admin, member] = await Promise.all([getAdminSession(), memberSession()])
+  return NextResponse.json(
+    {
+      authenticated: Boolean(admin),
+      email: admin?.email ?? null,
+      role: member?.role ?? null,
+      loggedIn: Boolean(member),
+    },
+    { headers: { 'Cache-Control': 'no-store' } },
+  )
 }

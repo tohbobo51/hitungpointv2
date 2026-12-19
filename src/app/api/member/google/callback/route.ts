@@ -18,6 +18,7 @@ function callbackFailureCategory(error: unknown) {
   if (message === 'google_token_failed' || message === 'google_token_missing') return 'google_exchange'
   if (message === 'google_profile_invalid') return 'google_profile'
   if (message === 'google_identity_conflict' || message === 'google_account_create_failed') return 'google_account'
+  if (message === 'google_banned') return 'google_banned'
   if (message === 'google_cancelled') return 'google_cancelled'
   if (message === 'google_provider_error') return 'google_provider'
   return 'google_server'
@@ -106,16 +107,18 @@ export async function GET(req: NextRequest) {
     let userId: string
     try {
       await db.query('BEGIN')
-      const byGoogle = await db.query('SELECT id,email FROM public_member.users WHERE google_sub=$1 FOR UPDATE', [googleSub])
+      const byGoogle = await db.query('SELECT id,email,banned_at FROM public_member.users WHERE google_sub=$1 FOR UPDATE', [googleSub])
       if (byGoogle.rowCount) {
         if (byGoogle.rows[0].email !== email) throw new Error('google_identity_conflict')
+        if (byGoogle.rows[0].banned_at) throw new Error('google_banned')
         userId = byGoogle.rows[0].id
       } else {
-        const byEmail = await db.query('SELECT id,google_sub FROM public_member.users WHERE email=$1 FOR UPDATE', [email])
+        const byEmail = await db.query('SELECT id,google_sub,banned_at FROM public_member.users WHERE email=$1 FOR UPDATE', [email])
         if (byEmail.rowCount) {
           if (byEmail.rows[0].google_sub && byEmail.rows[0].google_sub !== googleSub) {
             throw new Error('google_identity_conflict')
           }
+          if (byEmail.rows[0].banned_at) throw new Error('google_banned')
           userId = byEmail.rows[0].id
           await db.query('UPDATE public_member.users SET google_sub=$1,email_verified=true WHERE id=$2', [googleSub, userId])
         } else {
