@@ -2,6 +2,7 @@ import { Pool } from 'pg'
 import { randomBytes, randomInt, createHash, scrypt as scryptCb, timingSafeEqual } from 'node:crypto'
 import { promisify } from 'node:util'
 import { cookies } from 'next/headers'
+import { botRelayConfigured, botRelayOnline, RelayError, sendOtpViaBot } from '@/lib/bot-relay'
 
 const scrypt = promisify(scryptCb)
 const pool = new Pool({ connectionString: process.env.DATABASE_URL })
@@ -195,27 +196,13 @@ export function normalizeMemberWhatsapp(value: string) {
   return /^62[0-9]{8,13}$/.test(digits) ? digits : null
 }
 
-async function sendWhatsappOtp(phone: string, code: string) {
-  const token = process.env.WHATSAPP_TOKEN
-  const phoneId = process.env.WHATSAPP_PHONE_NUMBER_ID
-  const version = process.env.WHATSAPP_API_VERSION?.trim()
-  if (!token || !phoneId || !version || !/^v\d+\.\d+$/.test(version)) throw new Error('whatsapp_not_configured')
-  const response = await fetch(`https://graph.facebook.com/${version}/${phoneId}/messages`, {
-    method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ messaging_product: 'whatsapp', to: phone, type: 'template', template: {
-      name: process.env.WHATSAPP_OTP_TEMPLATE || 'warungft_verifikasi_wa',
-      language: { code: process.env.WHATSAPP_OTP_LANGUAGE || 'id' },
-      components: [{ type: 'body', parameters: [{ type: 'text', text: code }] }],
-    } }),
-    signal: AbortSignal.timeout(8000),
-  })
-  if (!response.ok) throw new Error('whatsapp_send_failed')
-}
-
 export async function requestWhatsappVerification(userId: string, inputPhone: string) {
   await ensurePublicAccountSchema()
   const phone = normalizeMemberWhatsapp(inputPhone)
   if (!phone) throw new Error('invalid_whatsapp')
+  // Pastikan relay terkonfigurasi dan bot WhatsApp online SEBELUM kode dibuat / kuota dipakai.
+  if (!botRelayConfigured()) throw new Error('whatsapp_not_configured')
+  if (!(await botRelayOnline())) throw new Error('whatsapp_bot_offline')
   if (!(await allowMemberAttempt('wa-otp-account', userId, 5, 3600)) ||
       !(await allowMemberAttempt('wa-otp-phone', phone, 5, 3600)) ||
       !(await allowMemberAttempt('wa-otp-resend', userId, 1, 60))) throw new Error('rate_limited')
@@ -226,10 +213,10 @@ export async function requestWhatsappVerification(userId: string, inputPhone: st
   const code = String(randomInt(0, 1_000_000)).padStart(6, '0')
   await pool.query("UPDATE public_member.auth_challenges SET consumed_at=now() WHERE user_id=$1 AND kind='WHATSAPP_OTP' AND consumed_at IS NULL", [userId])
   const challenge = await pool.query("INSERT INTO public_member.auth_challenges(user_id,kind,subject,secret_hash,expires_at) VALUES($1,'WHATSAPP_OTP',$2,$3,now()+interval '10 minutes') RETURNING id", [userId,phone,hash(code)])
-  try { await sendWhatsappOtp(phone, code) }
+  try { await sendOtpViaBot(phone, code, 10) }
   catch (error) {
     await pool.query('UPDATE public_member.auth_challenges SET consumed_at=now() WHERE id=$1', [challenge.rows[0].id])
-    throw error
+    throw error instanceof RelayError ? new Error(error.code) : error
   }
   return { challengeId: challenge.rows[0].id }
 }
