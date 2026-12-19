@@ -1,7 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { MEMBER_COOKIE, memberSessionForToken } from '@/lib/public-account'
 
-const PUBLIC_PAGES = new Set(['/akun'])
+// /profil memvalidasi sesi melalui /api/member/me di client. Membiarkannya
+// melewati proxy mencegah redirect loop bila pemeriksaan DB sementara gagal.
+const PUBLIC_PAGES = new Set(['/akun', '/profil'])
 
 export async function proxy(request: NextRequest) {
   const { pathname, search } = request.nextUrl

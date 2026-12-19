@@ -17,17 +17,27 @@ const dateFmt = new Intl.DateTimeFormat('id-ID', { dateStyle: 'long', timeZone: 
 export default function ProfilPage() {
   const [user, setUser] = useState<MemberUser | null>(null)
   const [loaded, setLoaded] = useState(false)
+  const [loadError, setLoadError] = useState('')
+  const [retryKey, setRetryKey] = useState(0)
 
   useEffect(() => {
+    let active = true
+    setLoaded(false)
+    setLoadError('')
     fetch('/api/member/me', { cache: 'no-store' })
-      .then(r => r.json())
+      .then(async r => {
+        if (!r.ok) throw new Error(`HTTP ${r.status}`)
+        return r.json()
+      })
       .then(d => {
+        if (!active) return
         if (!d.user) window.location.replace('/akun?next=/profil')
         else setUser(d.user)
       })
-      .catch(() => window.location.replace('/akun?next=/profil'))
-      .finally(() => setLoaded(true))
-  }, [])
+      .catch(() => { if (active) setLoadError('Profil belum dapat dimuat. Periksa koneksi lalu coba lagi.') })
+      .finally(() => { if (active) setLoaded(true) })
+    return () => { active = false }
+  }, [retryKey])
 
   useEffect(() => {
     if (!user?.expiresAt) return
@@ -44,7 +54,12 @@ export default function ProfilPage() {
           <Link href="/" className="font-semibold text-zinc-300 hover:text-amber-200">← Beranda</Link>
           {user?.role === 'OWNER' && <Link href="/owner" className="neon-btn-ghost !py-1.5 text-xs">Panel Owner</Link>}
         </nav>
-        {!loaded || !user ? <p className="text-zinc-400">Memuat profil…</p> : <ProfileView user={user} onSaved={setUser} />}
+        {!loaded ? <p className="text-zinc-400">Memuat profil…</p> : loadError ? (
+          <section role="alert" className="neon-card space-y-3 p-6">
+            <p className="text-sm text-rose-200">{loadError}</p>
+            <button onClick={() => setRetryKey(key => key + 1)} className="neon-btn-ghost">Coba lagi</button>
+          </section>
+        ) : user ? <ProfileView user={user} onSaved={setUser} /> : null}
       </main>
     </div>
   )
