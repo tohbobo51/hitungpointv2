@@ -8,13 +8,14 @@ import {
 import { ensureDatabaseSchema } from '@/lib/schema-bootstrap'
 import { midtransPayments, sessionDb, slotRegistrations } from '@/lib/session-db'
 import { decideRegistration, getRegistrationRecord } from '@/lib/slot-service'
-import { publicRegistrationView, readVisitorId, webOwner } from '../../_shared'
+import { publicRegistrationView, webOwner } from '../../_shared'
+import { memberSession } from '@/lib/public-account'
 
 export const dynamic = 'force-dynamic'
 
 export async function POST(request: NextRequest) {
-  const visitorId = readVisitorId(request)
-  if (!visitorId) return NextResponse.json({ error: 'Sesi browser tidak terbaca. Muat ulang halaman.' }, { status: 400 })
+  const user = await memberSession()
+  if (!user) return NextResponse.json({ error: 'Silakan masuk ke akun anggota.' }, { status: 401 })
 
   const schema = await ensureDatabaseSchema()
   if (!schema.ok) return NextResponse.json({ error: 'Database belum siap. Coba lagi nanti.' }, { status: 503 })
@@ -23,7 +24,7 @@ export async function POST(request: NextRequest) {
   const code = typeof body?.code === 'string' ? body.code.trim().toUpperCase() : ''
   if (!/^[A-HJ-NP-Z2-9]{6}$/.test(code)) return NextResponse.json({ error: 'Kode pendaftaran tidak valid.' }, { status: 400 })
 
-  const owner = webOwner(visitorId)
+  const owner = webOwner(user.id)
   const [registration] = await sessionDb.select().from(slotRegistrations).where(and(
     eq(slotRegistrations.code, code),
     eq(slotRegistrations.provider, owner.provider),

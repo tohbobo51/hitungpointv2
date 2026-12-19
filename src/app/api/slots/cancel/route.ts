@@ -4,19 +4,15 @@ import { cancelMidtransTransaction, MidtransCancellationError } from '@/lib/midt
 import { cancelRegistration, SlotError } from '@/lib/slot-service'
 import { duitkuPayments, midtransPayments, sessionDb, slotRegistrations } from '@/lib/session-db'
 import { ensureDatabaseSchema } from '@/lib/schema-bootstrap'
-import { publicRegistrationView, readVisitorId, webOwner } from '../_shared'
+import { publicRegistrationView, webOwner } from '../_shared'
+import { memberSession } from '@/lib/public-account'
 
 export const dynamic = 'force-dynamic'
 
 /** POST /api/slots/cancel — batalkan pendaftaran sendiri selama bukti belum dikirim */
 export async function POST(request: NextRequest) {
-  const visitorId = readVisitorId(request)
-  if (!visitorId) {
-    return NextResponse.json(
-      { error: 'Sesi browser tidak terbaca. Muat ulang halaman, lalu coba lagi.' },
-      { status: 400 }
-    )
-  }
+  const user = await memberSession()
+  if (!user) return NextResponse.json({ error: 'Silakan masuk ke akun anggota.' }, { status: 401 })
   try {
     const schema = await ensureDatabaseSchema()
     if (!schema.ok) return NextResponse.json({ error: 'Database belum siap. Coba lagi nanti.' }, { status: 503 })
@@ -25,7 +21,7 @@ export async function POST(request: NextRequest) {
     if (!/^[A-Z0-9]{4,10}$/.test(code)) {
       return NextResponse.json({ error: 'Kode pendaftaran belum benar.' }, { status: 400 })
     }
-    const owner = webOwner(visitorId)
+    const owner = webOwner(user.id)
     // Kepemilikan dicek di sini DAN di dalam cancelRegistration (ganda untuk aman)
     const [row] = await sessionDb
       .select({ id: slotRegistrations.id })

@@ -1,12 +1,13 @@
 import { Pool } from 'pg'
-import { randomBytes, createHash, scrypt as scryptCb, timingSafeEqual } from 'node:crypto'
+import { randomBytes, randomInt, createHash, scrypt as scryptCb, timingSafeEqual } from 'node:crypto'
 import { promisify } from 'node:util'
 import { cookies } from 'next/headers'
 
 const scrypt = promisify(scryptCb)
 const pool = new Pool({ connectionString: process.env.DATABASE_URL })
 export const MEMBER_COOKIE = 'ff_member_session'
-const SESSION_SECONDS = 60 * 60
+export const SESSION_SECONDS = 12 * 60 * 60
+export const REMEMBERED_SESSION_SECONDS = 30 * 24 * 60 * 60
 const hash = (v: string) => createHash('sha256').update(v).digest('hex')
 export const cleanUsername = (v: string) => v.trim().toLowerCase()
 export const OWNER_EMAIL = 'tohbobo51@gmail.com'
@@ -45,6 +46,7 @@ export async function ensurePublicAccountSchema() {
         ADD COLUMN IF NOT EXISTS team_name varchar(30),
         ADD COLUMN IF NOT EXISTS representative varchar(20),
         ADD COLUMN IF NOT EXISTS whatsapp varchar(24),
+        ADD COLUMN IF NOT EXISTS whatsapp_verified_at timestamptz,
         ADD COLUMN IF NOT EXISTS bio varchar(200),
         ADD COLUMN IF NOT EXISTS username_changed_at timestamptz,
         ADD COLUMN IF NOT EXISTS banned_at timestamptz,
@@ -56,7 +58,17 @@ export async function ensurePublicAccountSchema() {
         IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname='users_role_valid' AND conrelid='public_member.users'::regclass) THEN
           ALTER TABLE public_member.users ADD CONSTRAINT users_role_valid CHECK (role IN ('OWNER','ADMIN','SCORING','USER'));
         END IF;
-      END $$;`)
+      END $$;
+      CREATE TABLE IF NOT EXISTS public_member.auth_challenges (
+        id uuid PRIMARY KEY DEFAULT gen_random_uuid(), user_id uuid REFERENCES public_member.users(id) ON DELETE CASCADE,
+        kind text NOT NULL, subject text NOT NULL, secret_hash char(64) NOT NULL,
+        attempts integer NOT NULL DEFAULT 0 CHECK (attempts BETWEEN 0 AND 5),
+        created_at timestamptz NOT NULL DEFAULT now(), expires_at timestamptz NOT NULL, consumed_at timestamptz
+      );
+      CREATE INDEX IF NOT EXISTS member_auth_challenge_lookup ON public_member.auth_challenges(kind,subject,created_at DESC);
+      CREATE INDEX IF NOT EXISTS member_auth_challenge_user ON public_member.auth_challenges(user_id,kind,created_at DESC);
+      CREATE UNIQUE INDEX IF NOT EXISTS member_verified_whatsapp_unique ON public_member.users(whatsapp)
+        WHERE whatsapp_verified_at IS NOT NULL AND whatsapp IS NOT NULL;`)
     await pool.query("UPDATE public_member.users SET role='OWNER' WHERE email=$1 AND role<>'OWNER'", [OWNER_EMAIL])
   })().catch((error) => { schemaReady = undefined; throw error })
   return schemaReady
@@ -66,7 +78,7 @@ export async function allowMemberAttempt(bucket: string, subject: string, maxHit
   await ensurePublicAccountSchema()
   const result = await pool.query(`INSERT INTO public_member.rate_limits(bucket,subject_hash,window_started_at,hits)
     VALUES($1,$2,now(),1) ON CONFLICT(bucket,subject_hash) DO UPDATE SET
-    window_started_at=CASE WHEN public_member.rate_limits.window_started_at <= now()-($4::text||' seconds')::interval THEN now() ELSE public_member.rate_limits.window_started_at END,
+    window_started_at=CASE WHEN public_member.rate_limits.window_started_at <= now()-($3::text||' seconds')::interval THEN now() ELSE public_member.rate_limits.window_started_at END,
     hits=CASE WHEN public_member.rate_limits.window_started_at <= now()-($3::text||' seconds')::interval THEN 1 ELSE public_member.rate_limits.hits+1 END
     RETURNING hits`, [bucket, hash(subject), windowSeconds])
   return Number(result.rows[0]?.hits ?? maxHits + 1) <= maxHits
@@ -143,7 +155,7 @@ export async function verifyEmail(emailInput: string, code: string) {
     return true
   } catch (e) { await client.query('ROLLBACK').catch(()=>{}); throw e } finally { client.release() }
 }
-export async function login(identifier: string, password: string) {
+export async function login(identifier: string, password: string, rememberMe = false) {
   await ensurePublicAccountSchema()
   const key = identifier.trim().toLowerCase()
   const result = await pool.query('SELECT id,username,email,password_hash,email_verified,banned_at FROM public_member.users WHERE (username=$1 OR email=$1) AND password_hash IS NOT NULL LIMIT 1', [key])
@@ -152,8 +164,9 @@ export async function login(identifier: string, password: string) {
   if (!user.email_verified) throw new Error('email_unverified')
   if (user.banned_at) throw new Error('account_banned')
   const token = randomBytes(32).toString('base64url')
-  await pool.query("INSERT INTO public_member.sessions(user_id,token_hash,expires_at) VALUES($1,$2,now()+interval '1 hour')", [user.id,hash(token)])
-  return { token, user: { id: user.id, username: user.username, email: user.email } }
+  const expiresInSeconds = rememberMe ? REMEMBERED_SESSION_SECONDS : SESSION_SECONDS
+  await pool.query("INSERT INTO public_member.sessions(user_id,token_hash,expires_at) VALUES($1,$2,now()+($3::text||' seconds')::interval)", [user.id,hash(token),expiresInSeconds])
+  return { token, expiresInSeconds, user: { id: user.id, username: user.username, email: user.email } }
 }
 export async function memberSession() {
   await ensurePublicAccountSchema()
@@ -164,15 +177,160 @@ export async function memberSession() {
 }
 const SESSION_COLUMNS = `u.id,u.username,u.email,
   CASE WHEN u.email=$2 AND u.email_verified THEN 'OWNER' ELSE u.role END AS role,
-  u.display_name AS "displayName",u.team_name AS "teamName",u.representative,u.whatsapp,u.bio,
+  u.display_name AS "displayName",u.team_name AS "teamName",u.representative,u.whatsapp,
+  u.whatsapp_verified_at AS "whatsappVerifiedAt",u.bio,
   u.username_changed_at AS "usernameChangedAt",u.created_at AS "createdAt",s.expires_at AS "expiresAt"`
 
 export async function memberSessionForToken(token: string) {
   if (!token) return null
   await ensurePublicAccountSchema()
-  const res = await pool.query(`SELECT ${SESSION_COLUMNS} FROM public_member.sessions s JOIN public_member.users u ON u.id=s.user_id WHERE s.token_hash=$1 AND s.expires_at>now() AND s.created_at>now()-interval '1 hour' AND s.revoked_at IS NULL AND u.banned_at IS NULL LIMIT 1`, [hash(token), OWNER_EMAIL])
+  const res = await pool.query(`SELECT ${SESSION_COLUMNS} FROM public_member.sessions s JOIN public_member.users u ON u.id=s.user_id WHERE s.token_hash=$1 AND s.expires_at>now() AND s.revoked_at IS NULL AND u.banned_at IS NULL LIMIT 1`, [hash(token), OWNER_EMAIL])
   return res.rows[0] ?? null
 }
+
+export function normalizeMemberWhatsapp(value: string) {
+  let digits = value.replace(/\D/g, '')
+  if (digits.startsWith('0')) digits = `62${digits.slice(1)}`
+  else if (digits.startsWith('8')) digits = `62${digits}`
+  return /^62[0-9]{8,13}$/.test(digits) ? digits : null
+}
+
+async function sendWhatsappOtp(phone: string, code: string) {
+  const token = process.env.WHATSAPP_TOKEN
+  const phoneId = process.env.WHATSAPP_PHONE_NUMBER_ID
+  const version = process.env.WHATSAPP_API_VERSION?.trim()
+  if (!token || !phoneId || !version || !/^v\d+\.\d+$/.test(version)) throw new Error('whatsapp_not_configured')
+  const response = await fetch(`https://graph.facebook.com/${version}/${phoneId}/messages`, {
+    method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ messaging_product: 'whatsapp', to: phone, type: 'template', template: {
+      name: process.env.WHATSAPP_OTP_TEMPLATE || 'warungft_verifikasi_wa',
+      language: { code: process.env.WHATSAPP_OTP_LANGUAGE || 'id' },
+      components: [{ type: 'body', parameters: [{ type: 'text', text: code }] }],
+    } }),
+    signal: AbortSignal.timeout(8000),
+  })
+  if (!response.ok) throw new Error('whatsapp_send_failed')
+}
+
+export async function requestWhatsappVerification(userId: string, inputPhone: string) {
+  await ensurePublicAccountSchema()
+  const phone = normalizeMemberWhatsapp(inputPhone)
+  if (!phone) throw new Error('invalid_whatsapp')
+  if (!(await allowMemberAttempt('wa-otp-account', userId, 5, 3600)) ||
+      !(await allowMemberAttempt('wa-otp-phone', phone, 5, 3600)) ||
+      !(await allowMemberAttempt('wa-otp-resend', userId, 1, 60))) throw new Error('rate_limited')
+  const already = await pool.query('SELECT id FROM public_member.users WHERE id=$1 AND whatsapp_verified_at IS NOT NULL LIMIT 1', [userId])
+  if (already.rowCount) throw new Error('whatsapp_verified_locked')
+  const duplicate = await pool.query('SELECT id FROM public_member.users WHERE whatsapp=$1 AND whatsapp_verified_at IS NOT NULL AND id<>$2 LIMIT 1', [phone,userId])
+  if (duplicate.rowCount) throw new Error('whatsapp_in_use')
+  const code = String(randomInt(0, 1_000_000)).padStart(6, '0')
+  await pool.query("UPDATE public_member.auth_challenges SET consumed_at=now() WHERE user_id=$1 AND kind='WHATSAPP_OTP' AND consumed_at IS NULL", [userId])
+  const challenge = await pool.query("INSERT INTO public_member.auth_challenges(user_id,kind,subject,secret_hash,expires_at) VALUES($1,'WHATSAPP_OTP',$2,$3,now()+interval '10 minutes') RETURNING id", [userId,phone,hash(code)])
+  try { await sendWhatsappOtp(phone, code) }
+  catch (error) {
+    await pool.query('UPDATE public_member.auth_challenges SET consumed_at=now() WHERE id=$1', [challenge.rows[0].id])
+    throw error
+  }
+  return { challengeId: challenge.rows[0].id }
+}
+
+export async function verifyMemberWhatsapp(userId: string, challengeId: string, codeInput: string) {
+  await ensurePublicAccountSchema()
+  if (!/^[0-9]{6}$/.test(codeInput)) throw new Error('invalid_code')
+  const client = await pool.connect()
+  let result: 'ok' | 'invalid' | 'taken' | 'locked' = 'invalid'
+  try {
+    await client.query('BEGIN')
+    const challenge = await client.query("SELECT id,subject,secret_hash FROM public_member.auth_challenges WHERE id=$1 AND user_id=$2 AND kind='WHATSAPP_OTP' AND consumed_at IS NULL AND expires_at>now() AND attempts<5 FOR UPDATE", [challengeId,userId])
+    if (challenge.rowCount) {
+      const row = challenge.rows[0]
+      const expected = Buffer.from(row.secret_hash)
+      const actual = Buffer.from(hash(codeInput))
+      if (expected.length !== actual.length || !timingSafeEqual(expected, actual)) {
+        await client.query('UPDATE public_member.auth_challenges SET attempts=attempts+1 WHERE id=$1', [challengeId])
+      } else {
+        const phone = row.subject as string
+        const duplicate = await client.query('SELECT id FROM public_member.users WHERE whatsapp=$1 AND whatsapp_verified_at IS NOT NULL AND id<>$2 LIMIT 1', [phone,userId])
+        if (duplicate.rowCount) result = 'taken'
+        else {
+          const user = await client.query('UPDATE public_member.users SET whatsapp=$1,whatsapp_verified_at=now() WHERE id=$2 AND whatsapp_verified_at IS NULL RETURNING id', [phone,userId])
+          if (!user.rowCount) result = 'locked'
+          else {
+            await client.query('UPDATE public_member.auth_challenges SET consumed_at=now() WHERE id=$1', [challengeId])
+            await client.query(`UPDATE "SlotRegistration" SET "chatId"=$1,"userId"=$1
+              WHERE provider='web' AND regexp_replace(coalesce("whatsappNumber",''),'[^0-9]','','g') IN ($2,$3,$4)`, [userId,phone,`0${phone.slice(2)}`,phone.slice(2)])
+            result = 'ok'
+          }
+        }
+      }
+    }
+    await client.query('COMMIT')
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => {})
+    if ((error as { code?: string }).code === '23505') throw new Error('whatsapp_in_use')
+    throw error
+  } finally { client.release() }
+  if (result !== 'ok') throw new Error(result === 'taken' ? 'whatsapp_in_use' : result === 'locked' ? 'whatsapp_verified_locked' : 'invalid_code')
+  return true
+}
+
+async function sendPasswordReset(email: string, token: string, challengeId: string) {
+  const key = process.env.RESEND_API_KEY
+  const from = process.env.AUTH_EMAIL_FROM
+  if (!key || !from) throw new Error('email_not_configured')
+  const base = (process.env.PUBLIC_APP_URL || 'https://warungft.my.id').replace(/\/$/, '')
+  const link = `${base}/akun?reset=${encodeURIComponent(challengeId)}&token=${encodeURIComponent(token)}`
+  const response = await fetch('https://api.resend.com/emails', {
+    method: 'POST', headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ from, to: [email], subject: 'Reset password akun WarungFT', text: `Gunakan tautan berikut untuk mengatur password baru (berlaku 30 menit, sekali pakai): ${link}\nJika Anda tidak meminta reset password, abaikan email ini.` }),
+    signal: AbortSignal.timeout(8000),
+  })
+  if (!response.ok) throw new Error('email_send_failed')
+}
+
+export async function requestPasswordReset(emailInput: string) {
+  await ensurePublicAccountSchema()
+  const email = emailInput.trim().toLowerCase()
+  if (!/^\S+@\S+\.\S+$/.test(email)) return
+  const user = await pool.query('SELECT id,email FROM public_member.users WHERE email=$1 AND password_hash IS NOT NULL AND email_verified=true AND banned_at IS NULL LIMIT 1', [email])
+  if (!user.rowCount) return
+  const token = randomBytes(32).toString('base64url')
+  await pool.query("UPDATE public_member.auth_challenges SET consumed_at=now() WHERE user_id=$1 AND kind='PASSWORD_RESET' AND consumed_at IS NULL", [user.rows[0].id])
+  const challenge = await pool.query("INSERT INTO public_member.auth_challenges(user_id,kind,subject,secret_hash,expires_at) VALUES($1,'PASSWORD_RESET',$2,$3,now()+interval '30 minutes') RETURNING id", [user.rows[0].id,email,hash(token)])
+  try { await sendPasswordReset(email, token, challenge.rows[0].id) }
+  catch (error) {
+    await pool.query('UPDATE public_member.auth_challenges SET consumed_at=now() WHERE id=$1', [challenge.rows[0].id])
+    throw error
+  }
+}
+
+export async function completePasswordReset(challengeId: string, token: string, password: string) {
+  await ensurePublicAccountSchema()
+  if (!/^[0-9a-f-]{36}$/i.test(challengeId) || token.length < 32 || token.length > 128 || password.length < 10 || password.length > 128) throw new Error('invalid_reset')
+  const newHash = await hashPassword(password)
+  const client = await pool.connect()
+  let valid = false
+  try {
+    await client.query('BEGIN')
+    const row = await client.query("SELECT id,user_id,secret_hash FROM public_member.auth_challenges WHERE id=$1 AND kind='PASSWORD_RESET' AND consumed_at IS NULL AND expires_at>now() AND attempts<5 FOR UPDATE", [challengeId])
+    if (row.rowCount) {
+      const expected = Buffer.from(row.rows[0].secret_hash)
+      const actual = Buffer.from(hash(token))
+      if (expected.length === actual.length && timingSafeEqual(expected, actual)) {
+        await client.query('UPDATE public_member.users SET password_hash=$1 WHERE id=$2', [newHash,row.rows[0].user_id])
+        await client.query('UPDATE public_member.sessions SET revoked_at=now() WHERE user_id=$1 AND revoked_at IS NULL', [row.rows[0].user_id])
+        await client.query('UPDATE public_member.auth_challenges SET consumed_at=now() WHERE id=$1', [challengeId])
+        valid = true
+      } else await client.query('UPDATE public_member.auth_challenges SET attempts=attempts+1 WHERE id=$1', [challengeId])
+    }
+    await client.query('COMMIT')
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => {})
+    throw error
+  } finally { client.release() }
+  if (!valid) throw new Error('invalid_reset')
+}
+
 export const isStaffRole = (role: string | undefined) => role === 'OWNER' || role === 'ADMIN'
 export function usernameNextChange(changedAt: string | Date | null | undefined) {
   if (!changedAt) return null
@@ -201,10 +359,11 @@ export async function updateMemberProfile(userId: string, input: ProfileInput) {
   const client = await pool.connect()
   try {
     await client.query('BEGIN')
-    const current = await client.query('SELECT username,username_changed_at FROM public_member.users WHERE id=$1 FOR UPDATE', [userId])
+    const current = await client.query('SELECT username,username_changed_at,whatsapp,whatsapp_verified_at FROM public_member.users WHERE id=$1 FOR UPDATE', [userId])
     if (!current.rowCount) throw new Error('account_not_found')
     let username: string = current.rows[0].username
     let changedAt: Date | string | null = current.rows[0].username_changed_at
+    if (current.rows[0].whatsapp_verified_at && clip(input.whatsapp, 24) !== current.rows[0].whatsapp) throw new Error('whatsapp_verified_locked')
     if (typeof input.username === 'string') {
       const wanted = cleanUsername(input.username)
       if (!/^[a-z0-9_]{3,24}$/.test(wanted)) throw new Error('invalid_username')
@@ -281,4 +440,3 @@ export async function revokeMember(token: string | undefined) {
   await ensurePublicAccountSchema()
   if (token) await pool.query('UPDATE public_member.sessions SET revoked_at=now() WHERE token_hash=$1', [hash(token)])
 }
-export { SESSION_SECONDS }

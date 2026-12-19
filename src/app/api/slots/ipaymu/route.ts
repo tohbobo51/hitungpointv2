@@ -5,12 +5,12 @@ import { createIpaymuPayment } from '@/lib/ipaymu'
 import { getActivePaymentGateway } from '@/lib/payment-gateway'
 import { ensureDatabaseSchema } from '@/lib/schema-bootstrap'
 import { duitkuPayments, ipaymuPayments, midtransPayments, newId, sessionDb, slotRegistrations, slotSchedules } from '@/lib/session-db'
-import { readVisitorId } from '../_shared'
+import { memberSession } from '@/lib/public-account'
 export const dynamic = 'force-dynamic'
 export async function POST(request: NextRequest) {
   if (getActivePaymentGateway() !== 'ipaymu') return NextResponse.json({ error: 'Gateway pembayaran saat ini bukan iPaymu.' }, { status: 409 })
-  const visitorId = readVisitorId(request)
-  if (!visitorId) return NextResponse.json({ error: 'Sesi browser tidak terbaca. Muat ulang halaman.' }, { status: 400 })
+  const user = await memberSession()
+  if (!user) return NextResponse.json({ error: 'Silakan masuk ke akun anggota.' }, { status: 401 })
   const schema = await ensureDatabaseSchema()
   if (!schema.ok) return NextResponse.json({ error: 'Database pembayaran belum siap.' }, { status: 503 })
   const body = await request.json().catch(() => null) as { code?: unknown; email?: unknown } | null
@@ -21,7 +21,7 @@ export async function POST(request: NextRequest) {
   let pending: { id: string; referenceId: string; registrationId: string; amount: number; teamName: string; phone?: string; url?: string | null }
   try {
     pending = await sessionDb.transaction(async tx => {
-      const [reg] = await tx.select().from(slotRegistrations).where(and(eq(slotRegistrations.code, code), eq(slotRegistrations.provider, 'web'), eq(slotRegistrations.chatId, visitorId), eq(slotRegistrations.userId, visitorId))).for('update')
+      const [reg] = await tx.select().from(slotRegistrations).where(and(eq(slotRegistrations.code, code), eq(slotRegistrations.provider, 'web'), eq(slotRegistrations.chatId, user.id), eq(slotRegistrations.userId, user.id))).for('update')
       if (!reg) throw new Error('NOT_FOUND')
       if (reg.status !== 'MENUNGGU_BUKTI' || !reg.heldUntil || reg.heldUntil.getTime() <= Date.now()) throw new Error('NOT_PAYABLE')
       const [schedule] = await tx.select().from(slotSchedules).where(eq(slotSchedules.id, reg.scheduleId))

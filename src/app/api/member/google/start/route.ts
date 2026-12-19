@@ -1,7 +1,7 @@
-import { NextResponse } from 'next/server'
+import { NextRequest, NextResponse } from 'next/server'
 import { createHash, randomBytes } from 'node:crypto'
 
-export async function GET() {
+export async function GET(req: NextRequest) {
   const id = process.env.GOOGLE_CLIENT_ID
   const redirect = process.env.GOOGLE_REDIRECT_URI
   if (!id || !redirect) {
@@ -34,5 +34,6 @@ export async function GET() {
   }
   response.cookies.set('ff_google_state', state, cookieOptions)
   response.cookies.set('ff_google_verifier', verifier, cookieOptions)
+  response.cookies.set('ff_google_remember', req.nextUrl.searchParams.get('remember') === '1' ? '1' : '0', cookieOptions)
   return response
 }

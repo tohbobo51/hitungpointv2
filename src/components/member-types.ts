@@ -7,6 +7,7 @@ export type MemberUser = {
   teamName: string | null
   representative: string | null
   whatsapp: string | null
+  whatsappVerifiedAt: string | null
   bio: string | null
   usernameNextChangeAt: string | null
   createdAt: string

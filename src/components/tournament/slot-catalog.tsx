@@ -1,6 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useRouter } from 'next/navigation'
 import {
   AlertCircle,
   CalendarDays,
@@ -105,28 +106,12 @@ async function api<T>(path: string, init?: RequestInit): Promise<T> {
     ...init,
     headers: {
       'Content-Type': 'application/json',
-      'x-visitor-id': getVisitorId(),
       ...(init?.headers ?? {}),
     },
   })
   const data = (await res.json().catch(() => ({}))) as T & { error?: string }
   if (!res.ok) throw new Error(data.error || `Gagal memuat (HTTP ${res.status}).`)
   return data
-}
-
-/** ID browser untuk mengenali pendaftaran milik pengunjung ini (seperti chatId di bot) */
-function getVisitorId(): string {
-  if (typeof window === 'undefined') return 'pending-visitor'
-  let id = window.localStorage.getItem('slot-visitor-id') ?? ''
-  if (!/^[A-Za-z0-9_-]{8,64}$/.test(id)) {
-    const raw =
-      typeof crypto !== 'undefined' && 'randomUUID' in crypto
-        ? crypto.randomUUID()
-        : `w-${Date.now()}-${Math.random().toString(36).slice(2, 12)}`
-    id = raw.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 64)
-    window.localStorage.setItem('slot-visitor-id', id)
-  }
-  return id
 }
 
 function formatRupiah(value: number): string {
@@ -181,6 +166,7 @@ function Countdown({ until, onDone }: { until: string | null; onDone?: () => voi
 }
 
 export function SlotCatalog() {
+  const router = useRouter()
   const { toast } = useToast()
   const [config, setConfig] = useState<SlotConfigLite | null>(null)
   const [schedules, setSchedules] = useState<SlotScheduleView[] | null>(null)
@@ -197,7 +183,7 @@ export function SlotCatalog() {
   const [whatsappNumber, setWhatsappNumber] = useState('')
   const [submitting, setSubmitting] = useState(false)
   // Data profil anggota untuk tombol "Isi dari profil"
-  const [profile, setProfile] = useState<{ teamName: string | null; representative: string | null; whatsapp: string | null } | null>(null)
+  const [profile, setProfile] = useState<{ teamName: string | null; representative: string | null; whatsapp: string | null; whatsappVerifiedAt: string | null } | null>(null)
 
   useEffect(() => {
     let active = true
@@ -293,6 +279,16 @@ export function SlotCatalog() {
 
   async function submitRegistration() {
     if (!picked) return
+    if (!profile) {
+      toast({ title: 'Masuk terlebih dahulu', description: 'Pendaftaran slot memerlukan akun anggota.' })
+      router.push('/akun?next=/daftar')
+      return
+    }
+    if (!profile.whatsappVerifiedAt) {
+      toast({ title: 'Verifikasi WhatsApp dahulu', description: 'Buka profil, verifikasi nomor WA, lalu kembali untuk mendaftar.' })
+      router.push('/profil')
+      return
+    }
     setSubmitting(true)
     try {
       const res = await api<{

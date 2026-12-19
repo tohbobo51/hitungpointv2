@@ -10,8 +10,9 @@ import {
 } from '@/lib/slot-service'
 import { notifyExpiredSlots } from '@/lib/bot-slots'
 import { getActivePaymentGateway } from '@/lib/payment-gateway'
-import { publicRegistrationView, readVisitorId, webOwner } from './_shared'
+import { publicRegistrationView, webOwner } from './_shared'
 import { ensureDatabaseSchema } from '@/lib/schema-bootstrap'
+import { memberSession } from '@/lib/public-account'
 
 export const dynamic = 'force-dynamic'
 
@@ -56,24 +57,21 @@ export async function GET() {
 export async function POST(request: NextRequest) {
   const schema = await ensureDatabaseSchema()
   if (!schema.ok) return NextResponse.json({ error: 'Layanan pendaftaran sedang disiapkan. Coba lagi sebentar.' }, { status: 503 })
-  const visitorId = readVisitorId(request)
-  if (!visitorId) {
-    return NextResponse.json(
-      { error: 'Sesi browser tidak terbaca. Muat ulang halaman, lalu coba lagi.' },
-      { status: 400 }
-    )
-  }
+  const user = await memberSession()
+  if (!user) return NextResponse.json({ error: 'Silakan masuk untuk mendaftar slot.' }, { status: 401 })
+  if (!user.whatsappVerifiedAt) return NextResponse.json({ error: 'Verifikasi nomor WhatsApp di profil sebelum mendaftar slot.' }, { status: 403 })
   try {
     const body = (await request.json().catch(() => null)) as Record<string, unknown> | null
     const scheduleId = String(body?.scheduleId ?? '').trim()
     const combined = `${String(body?.teamName ?? '').trim()}=${String(body?.representative ?? '').trim()}`
     const parsed = parseTeamInput(combined)
-    const whatsappNumber = normalizeWhatsappNumber(body?.whatsappNumber)
+    const whatsappNumber = normalizeWhatsappNumber(user.whatsapp)
+    const submittedNumber = normalizeWhatsappNumber(body?.whatsappNumber)
     if (!scheduleId) return NextResponse.json({ error: 'Jadwal belum dipilih.' }, { status: 400 })
     if (!parsed.ok) return NextResponse.json({ error: parsed.error.replace(/\n/g, ' ') }, { status: 400 })
-    if (!whatsappNumber) return NextResponse.json({ error: 'Masukkan nomor WhatsApp aktif perwakilan, contoh 081234567890.' }, { status: 400 })
+    if (!whatsappNumber || submittedNumber !== whatsappNumber) return NextResponse.json({ error: 'Gunakan nomor WhatsApp yang sudah terverifikasi di profil.' }, { status: 400 })
 
-    const owner = webOwner(visitorId)
+    const owner = webOwner(user.id)
     const { record, holdMinutes } = await registerSlot({
       provider: owner.provider,
       chatId: owner.chatId,

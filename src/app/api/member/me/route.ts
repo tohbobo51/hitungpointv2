@@ -31,6 +31,7 @@ export async function PUT(req: NextRequest) {
       username_taken: ['Username sudah digunakan.', 409],
       invalid_username: ['Username harus 3–24 karakter: huruf kecil, angka, atau garis bawah.', 400],
       invalid_whatsapp: ['Nomor WhatsApp tidak valid (8–24 karakter angka).', 400],
+      whatsapp_verified_locked: ['Nomor WhatsApp terverifikasi tidak dapat diganti.', 409],
       invalid_team: ['Nama tim minimal 3 karakter.', 400],
       invalid_representative: ['Nick perwakilan minimal 2 karakter.', 400],
     }

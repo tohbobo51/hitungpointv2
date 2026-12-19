@@ -3,7 +3,8 @@ import { eq } from 'drizzle-orm'
 import { attachProof, SlotError } from '@/lib/slot-service'
 import { sessionDb, slotRegistrations } from '@/lib/session-db'
 import { getActivePaymentGateway } from '@/lib/payment-gateway'
-import { publicRegistrationView, readVisitorId, webOwner } from '../_shared'
+import { publicRegistrationView, webOwner } from '../_shared'
+import { memberSession } from '@/lib/public-account'
 
 export const dynamic = 'force-dynamic'
 
@@ -11,13 +12,8 @@ const PROOF_MAX_CHARS = 3_000_000
 
 /** POST /api/slots/proof — kirim foto bukti transfer dari website (data URL) */
 export async function POST(request: NextRequest) {
-  const visitorId = readVisitorId(request)
-  if (!visitorId) {
-    return NextResponse.json(
-      { error: 'Sesi browser tidak terbaca. Muat ulang halaman, lalu coba lagi.' },
-      { status: 400 }
-    )
-  }
+  const user = await memberSession()
+  if (!user) return NextResponse.json({ error: 'Silakan masuk ke akun anggota.' }, { status: 401 })
   try {
     const body = (await request.json().catch(() => null)) as Record<string, unknown> | null
     const code = String(body?.code ?? '').trim().toUpperCase()
@@ -46,7 +42,7 @@ export async function POST(request: NextRequest) {
     if (!row) {
       return NextResponse.json({ error: 'Pendaftaran tidak ditemukan. Cek kembali kodenya.' }, { status: 404 })
     }
-    const owner = webOwner(visitorId)
+    const owner = webOwner(user.id)
     if (row.provider !== owner.provider || row.chatId !== owner.chatId || row.userId !== owner.userId) {
       return NextResponse.json({ error: 'Pendaftaran ini bukan milik browser ini.' }, { status: 403 })
     }

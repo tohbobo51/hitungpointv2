@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { allowMemberAttempt, captchaOkay, login, MEMBER_COOKIE, SESSION_SECONDS } from '@/lib/public-account'
+import { allowMemberAttempt, captchaOkay, login, MEMBER_COOKIE } from '@/lib/public-account'
 
 export async function POST(req: NextRequest) {
   try {
@@ -18,14 +18,14 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Verifikasi CAPTCHA gagal.' }, { status: 400 })
     }
 
-    const result = await login(b.identifier, b.password)
+    const result = await login(b.identifier, b.password, b.rememberMe === true)
     const res = NextResponse.json({ ok: true, user: result.user })
     res.cookies.set(MEMBER_COOKIE, result.token, {
       httpOnly: true,
       sameSite: 'lax',
       secure: process.env.NODE_ENV === 'production',
       path: '/',
-      maxAge: SESSION_SECONDS,
+      maxAge: result.expiresInSeconds,
     })
     return res
   } catch (e) {

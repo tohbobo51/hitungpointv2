@@ -4,7 +4,7 @@ import { Suspense, useEffect, useRef, useState } from 'react'
 import { useSearchParams } from 'next/navigation'
 import { NeonBackdrop } from '@/components/neon-backdrop'
 
-type Mode = 'login' | 'register' | 'verify'
+type Mode = 'login' | 'register' | 'verify' | 'forgot' | 'reset'
 
 const GOOGLE_MESSAGES: Record<string, string> = {
   google_state: 'Sesi login Google tidak valid atau sudah kedaluwarsa. Mulai lagi dari halaman ini.',
@@ -38,9 +38,23 @@ export default function AkunPage() {
   const [busy, setBusy] = useState(false)
   const [captchaReset, setCaptchaReset] = useState(0)
   const [checking, setChecking] = useState(true)
+  const [rememberMe, setRememberMe] = useState(false)
+  const [resetLink, setResetLink] = useState({ challengeId: '', token: '' })
 
   // Sudah login → langsung ke halaman profil / tujuan awal
   useEffect(() => {
+    const params = new URLSearchParams(window.location.search)
+    const challengeId = params.get('reset') ?? ''
+    const token = params.get('token') ?? ''
+    if (challengeId && token) {
+      window.history.replaceState(null, '', window.location.pathname)
+      const timer = window.setTimeout(() => {
+        setResetLink({ challengeId, token })
+        setMode('reset')
+        setChecking(false)
+      }, 0)
+      return () => window.clearTimeout(timer)
+    }
     let active = true
     fetch('/api/member/me', { cache: 'no-store' })
       .then(r => r.json())
@@ -61,12 +75,18 @@ export default function AkunPage() {
     const f = new FormData(e.currentTarget)
 
     try {
-      const route = mode === 'register' ? '/api/member/signup' : mode === 'verify' ? '/api/member/verify' : '/api/member/login'
+      const route = mode === 'register' ? '/api/member/signup' : mode === 'verify' ? '/api/member/verify' : mode === 'login' ? '/api/member/login' : '/api/member/password'
       const body = mode === 'register'
         ? { username, email, password: f.get('password'), confirm: f.get('confirm'), captchaToken: f.get('captchaToken') }
         : mode === 'verify'
           ? { email, code: f.get('code') }
-          : { identifier: f.get('identifier'), password: f.get('password'), captchaToken: f.get('captchaToken') }
+          : mode === 'login'
+            ? { identifier: f.get('identifier'), password: f.get('password'), rememberMe, captchaToken: f.get('captchaToken') }
+            : mode === 'forgot'
+              ? { action: 'forgot', email: f.get('email') }
+              : { action: 'reset', challengeId: resetLink.challengeId, token: resetLink.token, password: f.get('password') }
+
+      if (mode === 'forgot' || mode === 'reset') (body as { action?: string }).action = mode
 
       if (mode === 'register' && body.password !== (body as { confirm?: unknown }).confirm) {
         throw new Error('Konfirmasi password tidak cocok.')
@@ -83,9 +103,15 @@ export default function AkunPage() {
         setMessage('Login berhasil, mengalihkan…')
         window.location.replace(safeNext())
         return
-      } else {
+      } else if (mode === 'verify') {
         setMode('login')
         setMessage('Email berhasil diverifikasi, silakan masuk.')
+      } else if (mode === 'forgot') {
+        setMessage(d.message)
+      } else {
+        setMode('login')
+        setResetLink({ challengeId: '', token: '' })
+        setMessage(d.message)
       }
     } catch (err) {
       setError((err as Error).message)
@@ -95,7 +121,7 @@ export default function AkunPage() {
     }
   }
 
-  const title = mode === 'register' ? 'Buat Akun' : mode === 'verify' ? 'Verifikasi Email' : 'Masuk'
+  const title = mode === 'register' ? 'Buat Akun' : mode === 'verify' ? 'Verifikasi Email' : mode === 'forgot' ? 'Lupa Password' : mode === 'reset' ? 'Buat Password Baru' : 'Masuk'
 
   return (
     <div className="relative min-h-screen text-zinc-100">
@@ -111,7 +137,9 @@ export default function AkunPage() {
           <p className="mt-1 text-sm text-zinc-400">
             {mode === 'login' ? 'Masuk untuk daftar slot, atur profil, dan akses fitur sesuai role kamu.'
               : mode === 'register' ? 'Daftar gratis. Verifikasi lewat kode yang dikirim ke email.'
-                : 'Masukkan kode 6 digit yang dikirim ke emailmu.'}
+                : mode === 'verify' ? 'Masukkan kode 6 digit yang dikirim ke emailmu.'
+                  : mode === 'forgot' ? 'Masukkan email akun. Jika terdaftar, tautan reset akan dikirim.'
+                    : 'Pilih password baru minimal 10 karakter.'}
           </p>
 
           <Suspense fallback={null}><GoogleOAuthMessage /></Suspense>
@@ -134,36 +162,41 @@ export default function AkunPage() {
               {mode === 'login' && (
                 <input required name="identifier" autoCapitalize="none" autoComplete="username" placeholder="Email atau username" className="neon-input" />
               )}
+              {mode === 'forgot' && <input required type="email" name="email" autoComplete="email" placeholder="Email akun" value={email} onChange={e => setEmail(e.target.value)} className="neon-input" />}
 
               {mode === 'verify' && <>
                 <input required type="email" value={email} onChange={e => setEmail(e.target.value)} placeholder="Email" className="neon-input" />
                 <input required inputMode="numeric" pattern="[0-9]{6}" name="code" placeholder="Kode 6 digit" className="neon-input tracking-[0.4em]" />
               </>}
 
-              {mode !== 'verify' && <>
+              {(mode === 'login' || mode === 'register' || mode === 'reset') && <>
                 <input
-                  required type="password" name="password" minLength={mode === 'register' ? 10 : 1}
-                  autoComplete={mode === 'register' ? 'new-password' : 'current-password'}
-                  placeholder="Password" className="neon-input"
+                  required type="password" name="password" minLength={mode === 'login' ? 1 : 10}
+                  autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
+                  placeholder={mode === 'reset' ? 'Password baru' : 'Password'} className="neon-input"
                 />
                 {mode === 'register' && (
                   <input required type="password" name="confirm" minLength={10} autoComplete="new-password" placeholder="Konfirmasi password" className="neon-input" />
                 )}
                 {/* CAPTCHA selalu di bawah password */}
-                <Captcha resetKey={captchaReset} />
+                {(mode === 'login' || mode === 'register') && <Captcha resetKey={captchaReset} />}
               </>}
 
+              {mode === 'login' && <label className="flex items-center gap-2 text-sm text-zinc-300"><input type="checkbox" checked={rememberMe} onChange={e => setRememberMe(e.target.checked)} className="accent-amber-300" />Ingat saya (hingga 30 hari)</label>}
+
               <button disabled={busy} className="neon-btn">
-                {busy ? 'Memproses…' : mode === 'register' ? 'Daftar' : mode === 'verify' ? 'Verifikasi' : 'Masuk'}
+                {busy ? 'Memproses…' : mode === 'register' ? 'Daftar' : mode === 'verify' ? 'Verifikasi' : mode === 'forgot' ? 'Kirim tautan reset' : mode === 'reset' ? 'Simpan password baru' : 'Masuk'}
               </button>
             </form>
           )}
 
-          {!checking && mode !== 'verify' && <>
+          {!checking && mode === 'login' && <button onClick={() => { setMode('forgot'); setError(''); setMessage('') }} className="mt-4 w-full text-sm text-amber-300 hover:text-amber-200">Lupa password?</button>}
+
+          {!checking && (mode === 'login' || mode === 'register') && <>
             <div className="my-5 flex items-center gap-3 text-[11px] uppercase tracking-widest text-zinc-500">
               <span className="h-px flex-1 bg-white/10" />atau<span className="h-px flex-1 bg-white/10" />
             </div>
-            <a href="/api/member/google/start" className="neon-btn-ghost block text-center">Lanjutkan dengan Google</a>
+            <a href={`/api/member/google/start${rememberMe ? '?remember=1' : ''}`} className="neon-btn-ghost block text-center">Lanjutkan dengan Google</a>
             <button
               onClick={() => { setMode(mode === 'login' ? 'register' : 'login'); setError(''); setMessage('') }}
               className="mt-5 w-full text-sm font-semibold text-amber-300 hover:text-amber-200"
@@ -171,6 +204,7 @@ export default function AkunPage() {
               {mode === 'login' ? 'Belum punya akun? Daftar' : 'Sudah punya akun? Masuk'}
             </button>
           </>}
+          {!checking && (mode === 'forgot' || mode === 'reset') && <button onClick={() => { setMode('login'); setError(''); setMessage('') }} className="mt-5 w-full text-sm font-semibold text-amber-300 hover:text-amber-200">Kembali ke login</button>}
         </section>
         <a href="/" className="mt-6 text-center text-sm text-zinc-400 hover:text-amber-200">← Beranda</a>
       </main>

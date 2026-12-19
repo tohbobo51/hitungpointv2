@@ -63,6 +63,9 @@ function ProfileView({ user, onSaved }: { user: MemberUser; onSaved: (u: MemberU
   const [loggingOut, setLoggingOut] = useState(false)
   const [error, setError] = useState('')
   const [message, setMessage] = useState('')
+  const [waCode, setWaCode] = useState('')
+  const [waChallenge, setWaChallenge] = useState('')
+  const [waBusy, setWaBusy] = useState(false)
 
   const locked = useMemo(
     () => (user.usernameNextChangeAt && new Date(user.usernameNextChangeAt).getTime() > Date.now() ? new Date(user.usernameNextChangeAt) : null),
@@ -93,6 +96,25 @@ function ProfileView({ user, onSaved }: { user: MemberUser; onSaved: (u: MemberU
     setLoggingOut(true)
     try { await fetch('/api/member/logout', { method: 'POST' }) }
     finally { window.location.replace('/akun?logout=1') }
+  }
+
+  async function whatsappAction(action: 'send' | 'verify') {
+    setWaBusy(true); setError(''); setMessage('')
+    try {
+      const r = await fetch('/api/member/whatsapp', {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(action === 'send' ? { action, phone: form.whatsapp } : { action, challengeId: waChallenge, code: waCode }),
+      })
+      const d = await r.json()
+      if (!r.ok) throw new Error(d.error || 'Verifikasi WhatsApp gagal.')
+      if (action === 'send') { setWaChallenge(d.challengeId); setMessage(d.message) }
+      else {
+        const fresh = await fetch('/api/member/me', { cache: 'no-store' }).then(x => x.json())
+        if (fresh.user) { onSaved(fresh.user); setForm(f => ({ ...f, whatsapp: fresh.user.whatsapp ?? f.whatsapp })) }
+        setWaChallenge(''); setWaCode(''); setMessage(d.message)
+      }
+    } catch (e) { setError((e as Error).message) }
+    finally { setWaBusy(false) }
   }
 
   return (
@@ -142,9 +164,16 @@ function ProfileView({ user, onSaved }: { user: MemberUser; onSaved: (u: MemberU
             <input value={form.representative} onChange={set('representative')} maxLength={20} placeholder="Contoh: Budi07" className="neon-input" />
           </Field>
         </div>
-        <Field label="Nomor WhatsApp Perwakilan" hint="Dipakai untuk undangan & info sesi.">
-          <input type="tel" inputMode="tel" value={form.whatsapp} onChange={set('whatsapp')} maxLength={24} pattern="[+0-9() .\-]{8,24}" placeholder="081234567890" className="neon-input" />
+        <Field label="Nomor WhatsApp Perwakilan" hint={user.whatsappVerifiedAt ? 'Nomor terverifikasi dan dikunci untuk menjaga undangan sesi tetap tepat.' : 'Dipakai untuk undangan & info sesi. Verifikasi dengan kode WhatsApp sebelum mendaftar slot.'}>
+          <input type="tel" inputMode="tel" value={form.whatsapp} onChange={set('whatsapp')} maxLength={24} pattern="[+0-9() .\-]{8,24}" placeholder="081234567890" disabled={Boolean(user.whatsappVerifiedAt)} className="neon-input disabled:opacity-60" />
         </Field>
+        {!user.whatsappVerifiedAt && <div className="space-y-2 rounded-xl border border-amber-300/20 bg-black/20 p-3">
+          {!waChallenge ? <button type="button" disabled={waBusy || !form.whatsapp.trim()} onClick={() => whatsappAction('send')} className="neon-btn-ghost w-full">{waBusy ? 'Mengirim kode…' : 'Kirim kode verifikasi WhatsApp'}</button> : <>
+            <p className="text-xs text-zinc-400">Masukkan kode 6 digit yang dikirim ke nomor tersebut. Kode berlaku 10 menit.</p>
+            <input value={waCode} onChange={e => setWaCode(e.target.value.replace(/\D/g, '').slice(0, 6))} inputMode="numeric" pattern="[0-9]{6}" placeholder="Kode 6 digit" className="neon-input tracking-[0.4em]" />
+            <button type="button" disabled={waBusy || waCode.length !== 6} onClick={() => whatsappAction('verify')} className="neon-btn-ghost w-full">{waBusy ? 'Memverifikasi…' : 'Verifikasi nomor WhatsApp'}</button>
+          </>}
+        </div>}
         <Field label="Bio" hint={`${form.bio.length}/200`}>
           <textarea value={form.bio} onChange={set('bio')} maxLength={200} rows={3} placeholder="Ceritakan sedikit tentang tim atau dirimu" className="neon-input resize-none" />
         </Field>
@@ -158,7 +187,7 @@ function ProfileView({ user, onSaved }: { user: MemberUser; onSaved: (u: MemberU
         <Link href="/" className="neon-btn-ghost flex-1 text-center">Ke Beranda</Link>
         <button onClick={logout} disabled={loggingOut} className="neon-btn-ghost flex-1 hover:!border-rose-400/70">{loggingOut ? 'Keluar…' : 'Logout'}</button>
       </div>
-      <p className="pb-4 text-center text-xs text-zinc-500">Sesi berakhir maksimal 1 jam setelah login.</p>
+      <p className="pb-4 text-center text-xs text-zinc-500">Sesi biasa berakhir setelah 12 jam; pilih “Ingat saya” saat login untuk sesi hingga 30 hari.</p>
     </div>
   )
 }

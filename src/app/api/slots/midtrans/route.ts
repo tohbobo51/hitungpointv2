@@ -5,7 +5,7 @@ import { createMidtransSnap } from '@/lib/midtrans'
 import { getActivePaymentGateway } from '@/lib/payment-gateway'
 import { ensureDatabaseSchema } from '@/lib/schema-bootstrap'
 import { duitkuPayments, midtransPayments, newId, sessionDb, slotRegistrations, slotSchedules } from '@/lib/session-db'
-import { readVisitorId } from '../_shared'
+import { memberSession } from '@/lib/public-account'
 
 export const dynamic = 'force-dynamic'
 
@@ -17,8 +17,8 @@ export async function POST(request: NextRequest) {
   if (getActivePaymentGateway() !== 'midtrans') {
     return NextResponse.json({ error: 'Gateway pembayaran saat ini bukan Midtrans.' }, { status: 409 })
   }
-  const visitorId = readVisitorId(request)
-  if (!visitorId) return NextResponse.json({ error: 'Sesi browser tidak terbaca. Muat ulang halaman.' }, { status: 400 })
+  const user = await memberSession()
+  if (!user) return NextResponse.json({ error: 'Silakan masuk ke akun anggota.' }, { status: 401 })
 
   const schema = await ensureDatabaseSchema()
   if (!schema.ok) {
@@ -38,8 +38,8 @@ export async function POST(request: NextRequest) {
       const [registration] = await tx.select().from(slotRegistrations).where(and(
         eq(slotRegistrations.code, code),
         eq(slotRegistrations.provider, 'web'),
-        eq(slotRegistrations.chatId, visitorId),
-        eq(slotRegistrations.userId, visitorId)
+        eq(slotRegistrations.chatId, user.id),
+        eq(slotRegistrations.userId, user.id)
       )).for('update')
       if (!registration) throw new Error('NOT_FOUND')
       if (registration.status !== 'MENUNGGU_BUKTI' || !registration.heldUntil || registration.heldUntil.getTime() <= Date.now()) {

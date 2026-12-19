@@ -1,15 +1,8 @@
-import { NextRequest } from 'next/server'
 import type { SlotRegistrationRecord } from '@/lib/slot-service'
 
-/** ID pengunjung web dari localStorage (header x-visitor-id): aman URL, 8-64 karakter */
-export function readVisitorId(request: NextRequest): string | null {
-  const raw = (request.headers.get('x-visitor-id') ?? '').trim()
-  return /^[A-Za-z0-9_-]{8,64}$/.test(raw) ? raw : null
-}
-
-/** Pemilik pendaftaran web: pasangan yang dicek service saat kirim bukti / batal */
-export function webOwner(visitorId: string) {
-  return { provider: 'web', chatId: visitorId, userId: visitorId }
+/** Pemilik pendaftaran web diturunkan dari sesi akun server-side, bukan header browser. */
+export function webOwner(memberId: string) {
+  return { provider: 'web', chatId: memberId, userId: memberId }
 }
 
 /** Ringkasan pendaftaran yang aman ditampilkan ke peserta (tanpa data internal chat) */

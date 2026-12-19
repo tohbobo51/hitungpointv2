@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { Pool } from 'pg'
-import { ensurePublicAccountSchema, MEMBER_COOKIE, SESSION_SECONDS } from '@/lib/public-account'
+import { ensurePublicAccountSchema, MEMBER_COOKIE, REMEMBERED_SESSION_SECONDS, SESSION_SECONDS } from '@/lib/public-account'
 
 export const dynamic = 'force-dynamic'
 const pool = new Pool({ connectionString: process.env.DATABASE_URL, max: 2 })
@@ -32,7 +32,7 @@ function safeDatabaseCode(error: unknown) {
 export async function GET(req: NextRequest) {
   const target = new URL('/akun', req.url)
   const clearOAuthCookies = (response: NextResponse) => {
-    for (const name of ['ff_google_state', 'ff_google_verifier']) {
+    for (const name of ['ff_google_state', 'ff_google_verifier', 'ff_google_remember']) {
       response.cookies.set(name, '', {
         httpOnly: true,
         sameSite: process.env.NODE_ENV === 'production' ? 'none' : 'lax',
@@ -142,9 +142,11 @@ export async function GET(req: NextRequest) {
       }
 
       const sessionToken = randomBytes(32).toString('base64url')
+      const rememberMe = req.cookies.get('ff_google_remember')?.value === '1'
+      const expiresInSeconds = rememberMe ? REMEMBERED_SESSION_SECONDS : SESSION_SECONDS
       await db.query(
-        "INSERT INTO public_member.sessions(user_id,token_hash,expires_at) VALUES($1,$2,now()+interval '1 hour')",
-        [userId, createHash('sha256').update(sessionToken).digest('hex')],
+        "INSERT INTO public_member.sessions(user_id,token_hash,expires_at) VALUES($1,$2,now()+($3::text||' seconds')::interval)",
+        [userId, createHash('sha256').update(sessionToken).digest('hex'), expiresInSeconds],
       )
       await db.query('COMMIT')
 
@@ -154,7 +156,7 @@ export async function GET(req: NextRequest) {
         sameSite: 'lax',
         secure: process.env.NODE_ENV === 'production',
         path: '/',
-        maxAge: SESSION_SECONDS,
+        maxAge: expiresInSeconds,
       })
       return clearOAuthCookies(response)
     } catch (error) {
