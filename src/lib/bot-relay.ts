@@ -10,6 +10,8 @@ import { createHmac, randomBytes } from 'node:crypto'
 export type RelayErrorCode =
   | 'whatsapp_not_configured'
   | 'whatsapp_bot_offline'
+  | 'whatsapp_relay_unreachable'
+  | 'whatsapp_relay_unauthorized'
   | 'whatsapp_not_registered'
   | 'rate_limited'
   | 'whatsapp_send_failed'
@@ -57,20 +59,40 @@ async function relayFetch(method: 'GET' | 'POST', path: string, body: unknown, t
   })
 }
 
+export type RelayStatus = 'online' | 'offline' | 'unreachable' | 'unauthorized'
+
 let lastOnlineAt = 0
-/** Bot online? Hasil positif di-cache 5 detik agar tidak membebani tunnel. */
-export async function botRelayOnline(): Promise<boolean> {
-  if (Date.now() - lastOnlineAt < 5000) return true
+/** Alasan kegagalan hanya dicatat ke log server (tanpa token/kode). */
+function logRelay(message: string) { console.error(`[bot-relay] ${message}`) }
+
+function describeFailure(data: { error?: string; serverTime?: number } | null) {
+  const skew = typeof data?.serverTime === 'number' ? ` selisih_jam_detik=${Math.round(data.serverTime - Date.now() / 1000)}` : ''
+  return `${data?.error ?? 'tanpa_isi'}${skew}`
+}
+
+/** Status relay: online / offline (bot terhubung = false) / unreachable / unauthorized. Online di-cache 5 detik. */
+export async function botRelayStatus(): Promise<RelayStatus> {
+  if (Date.now() - lastOnlineAt < 5000) return 'online'
+  let res: Response
   try {
-    const res = await relayFetch('GET', '/api/web/otp/health', null, 4000)
-    if (!res.ok) return false
-    const data = await res.json().catch(() => null) as { online?: boolean } | null
-    if (data?.online === true) { lastOnlineAt = Date.now(); return true }
-    return false
+    res = await relayFetch('GET', '/api/web/otp/health', null, 4000)
   } catch (error) {
     if (error instanceof RelayError) throw error
-    return false
+    logRelay(`health gagal dihubungi: ${(error as Error).name}`)
+    return 'unreachable'
   }
+  if (res.status === 401 || res.status === 403) {
+    const body = await res.json().catch(() => null) as { error?: string; serverTime?: number } | null
+    logRelay(`health ditolak status=${res.status} alasan=${describeFailure(body)} (cek token, jam server bot, atau Cloudflare WAF/Access)`)
+    return 'unauthorized'
+  }
+  if (!res.ok) {
+    logRelay(`health status=${res.status} (404 = bot belum memakai kode baru; 5xx/530 = tunnel tidak tersambung ke bot)`)
+    return 'unreachable'
+  }
+  const data = await res.json().catch(() => null) as { online?: boolean } | null
+  if (data?.online === true) { lastOnlineAt = Date.now(); return 'online' }
+  return 'offline'
 }
 
 /** Kirim OTP lewat bot. phone = digit internasional tanpa '+' (62…). */
@@ -80,10 +102,15 @@ export async function sendOtpViaBot(phone: string, code: string, ttlMinutes = 10
     res = await relayFetch('POST', '/api/web/otp', { phone, code, ttlMinutes }, 12000)
   } catch (error) {
     if (error instanceof RelayError) throw error
-    throw new RelayError('whatsapp_bot_offline')
+    logRelay(`kirim gagal dihubungi: ${(error as Error).name}`)
+    throw new RelayError('whatsapp_relay_unreachable')
   }
   if (res.ok) return
-  const data = await res.json().catch(() => null) as { error?: string } | null
+  const data = await res.json().catch(() => null) as { error?: string; serverTime?: number } | null
+  if (res.status === 401 || res.status === 403) {
+    logRelay(`kirim ditolak status=${res.status} alasan=${describeFailure(data)}`)
+    throw new RelayError('whatsapp_relay_unauthorized')
+  }
   if (res.status === 503) throw new RelayError('whatsapp_bot_offline')
   if (res.status === 429) throw new RelayError('rate_limited')
   if (res.status === 422 || data?.error === 'not_on_whatsapp') throw new RelayError('whatsapp_not_registered')

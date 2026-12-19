@@ -2,7 +2,7 @@ import { Pool } from 'pg'
 import { randomBytes, randomInt, createHash, scrypt as scryptCb, timingSafeEqual } from 'node:crypto'
 import { promisify } from 'node:util'
 import { cookies } from 'next/headers'
-import { botRelayConfigured, botRelayOnline, RelayError, sendOtpViaBot } from '@/lib/bot-relay'
+import { botRelayConfigured, botRelayStatus, RelayError, sendOtpViaBot } from '@/lib/bot-relay'
 
 const scrypt = promisify(scryptCb)
 const pool = new Pool({ connectionString: process.env.DATABASE_URL })
@@ -202,7 +202,10 @@ export async function requestWhatsappVerification(userId: string, inputPhone: st
   if (!phone) throw new Error('invalid_whatsapp')
   // Pastikan relay terkonfigurasi dan bot WhatsApp online SEBELUM kode dibuat / kuota dipakai.
   if (!botRelayConfigured()) throw new Error('whatsapp_not_configured')
-  if (!(await botRelayOnline())) throw new Error('whatsapp_bot_offline')
+  const relay = await botRelayStatus()
+  if (relay === 'offline') throw new Error('whatsapp_bot_offline')
+  if (relay === 'unreachable') throw new Error('whatsapp_relay_unreachable')
+  if (relay === 'unauthorized') throw new Error('whatsapp_relay_unauthorized')
   if (!(await allowMemberAttempt('wa-otp-account', userId, 5, 3600)) ||
       !(await allowMemberAttempt('wa-otp-phone', phone, 5, 3600)) ||
       !(await allowMemberAttempt('wa-otp-resend', userId, 1, 60))) throw new Error('rate_limited')
