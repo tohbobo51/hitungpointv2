@@ -13,7 +13,7 @@ type Row = {
 const ROLE_BADGE: Record<Row['role'], string> = {
   OWNER: 'border-amber-300/60 text-amber-200',
   ADMIN: 'border-rose-400/60 text-rose-200',
-  SCORING: 'border-cyan-300/60 text-cyan-200',
+  SCORING: 'border-sky-300/60 text-sky-200',
   USER: 'border-white/20 text-zinc-300',
 }
 
@@ -63,8 +63,8 @@ export default function OwnerPage() {
       <NeonBackdrop />
       <main className="relative z-10 mx-auto w-full max-w-5xl px-4 py-8 sm:px-6">
         <nav className="mb-6 flex items-center justify-between text-sm">
-          <Link href="/" className="font-semibold text-zinc-300 hover:text-cyan-200">← Beranda</Link>
-          <Link href="/profil" className="font-semibold text-zinc-300 hover:text-cyan-200">Profil saya</Link>
+          <Link href="/" className="font-semibold text-zinc-300 hover:text-amber-200">← Beranda</Link>
+          <Link href="/profil" className="font-semibold text-zinc-300 hover:text-amber-200">Profil saya</Link>
         </nav>
         <h1 className="neon-text font-display text-3xl font-black uppercase tracking-wider">Panel Owner</h1>
         <p className="mt-1 text-sm text-zinc-400">Kelola anggota: ban/unban, ganti username, dan atur role (Admin, Scoring, atau Anggota biasa).</p>

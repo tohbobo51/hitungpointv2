@@ -8,7 +8,7 @@ import { ROLE_LABEL, type MemberUser } from '@/components/member-types'
 const ROLE_STYLE: Record<MemberUser['role'], string> = {
   OWNER: 'border-amber-300/60 bg-amber-300/10 text-amber-200 shadow-[0_0_14px_rgba(252,211,77,0.45)]',
   ADMIN: 'border-rose-400/60 bg-rose-500/10 text-rose-200 shadow-[0_0_14px_rgba(251,113,133,0.4)]',
-  SCORING: 'border-cyan-300/60 bg-cyan-400/10 text-cyan-200 shadow-[0_0_14px_rgba(34,211,238,0.4)]',
+  SCORING: 'border-sky-300/60 bg-sky-400/10 text-sky-200 shadow-[0_0_14px_rgba(56,189,248,0.4)]',
   USER: 'border-white/20 bg-white/5 text-zinc-300',
 }
 
@@ -41,7 +41,7 @@ export default function ProfilPage() {
       <NeonBackdrop />
       <main className="relative z-10 mx-auto w-full max-w-3xl px-4 py-8 sm:px-6">
         <nav className="mb-6 flex items-center justify-between text-sm">
-          <Link href="/" className="font-semibold text-zinc-300 hover:text-cyan-200">← Beranda</Link>
+          <Link href="/" className="font-semibold text-zinc-300 hover:text-amber-200">← Beranda</Link>
           {user?.role === 'OWNER' && <Link href="/owner" className="neon-btn-ghost !py-1.5 text-xs">Panel Owner</Link>}
         </nav>
         {!loaded || !user ? <p className="text-zinc-400">Memuat profil…</p> : <ProfileView user={user} onSaved={setUser} />}
@@ -99,10 +99,10 @@ function ProfileView({ user, onSaved }: { user: MemberUser; onSaved: (u: MemberU
     <div className="space-y-5">
       {/* Kartu identitas */}
       <section className="neon-card overflow-hidden">
-        <div className="h-24 bg-[linear-gradient(110deg,rgba(34,211,238,0.35),rgba(168,85,247,0.4),rgba(244,63,94,0.35))]" />
+        <div className="h-24 bg-[linear-gradient(110deg,rgba(240,199,94,0.38),rgba(249,115,22,0.3),rgba(225,29,72,0.28))]" />
         <div className="px-6 pb-6">
           <div className="-mt-10 flex flex-wrap items-end gap-4">
-            <div className="flex h-20 w-20 items-center justify-center rounded-2xl border-2 border-cyan-300/70 bg-[#07030f] text-3xl font-black text-cyan-200 shadow-[0_0_26px_rgba(34,211,238,0.55)]">
+            <div className="flex h-20 w-20 items-center justify-center rounded-2xl border-2 border-amber-300/70 bg-[#06070b] text-3xl font-black text-amber-200 shadow-[0_0_26px_rgba(240,199,94,0.5)]">
               {initial}
             </div>
             <div className="min-w-0 flex-1 pb-1">

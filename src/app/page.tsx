@@ -370,8 +370,8 @@ export default function Home() {
         <div className="hero-ov-b absolute inset-0" />
 
         <div className="relative mx-auto w-full max-w-6xl px-4 pb-12 pt-10 sm:px-6 sm:pb-14 sm:pt-14">
-          <div className="flex flex-wrap items-start justify-between gap-4">
-            <div className="min-w-0 flex-1">
+          <div className="flex flex-col-reverse gap-6 sm:flex-row sm:items-start sm:justify-between sm:gap-4">
+            <div className="min-w-0 sm:flex-1">
               <span className="inline-flex items-center gap-2 whitespace-nowrap rounded-full border border-amber-300/30 bg-black/40 px-3.5 py-1.5 text-[10px] font-black uppercase tracking-[0.28em] text-amber-200 backdrop-blur-md">
                 <Shield className="h-3 w-3" />
                 Sistem Skoring Resmi
@@ -385,12 +385,12 @@ export default function Home() {
               </p>
             </div>
 
-            <div className="flex flex-col items-end gap-3">
-              <div className="flex items-center gap-2">
+            <div className="flex w-full flex-col items-end gap-3 sm:w-auto">
+              <div className="flex max-w-full items-center justify-end gap-2">
                 <ThemeToggle />
-                <Link href={memberUser ? "/profil" : "/akun"} className="inline-flex h-10 items-center gap-2 rounded-full border border-amber-300/40 bg-black/50 px-3 text-xs font-bold text-amber-100 transition-colors hover:bg-amber-300/10 sm:px-4 sm:text-sm">
+                <Link href={memberUser ? "/profil" : "/akun"} className="inline-flex h-10 min-w-0 items-center gap-2 rounded-full border border-amber-300/40 bg-black/50 px-3 text-xs font-bold text-amber-100 transition-colors hover:bg-amber-300/10 sm:px-4 sm:text-sm">
                   <UserRound className="h-4 w-4" />
-                  <span>{!memberChecked ? 'Memeriksa sesi…' : memberUser ? `Profil @${memberUser.username}` : 'Masuk / Daftar'}</span>
+                  <span className="max-w-[8.5rem] truncate sm:max-w-[14rem]">{!memberChecked ? 'Memeriksa sesi…' : memberUser ? `Profil @${memberUser.username}` : 'Masuk / Daftar'}</span>
                 </Link>
                 <Button
                   variant="outline"
@@ -499,7 +499,7 @@ export default function Home() {
               onClick={openAdmin}
             />
             {memberUser?.role === 'OWNER' && (
-              <Link href="/owner" onClick={() => setMenuOpen(false)} className="flex items-center gap-3 rounded-xl px-3 py-3 text-sm font-bold text-fuchsia-200 transition-colors hover:bg-fuchsia-400/10 hover:text-fuchsia-100">
+              <Link href="/owner" onClick={() => setMenuOpen(false)} className="flex items-center gap-3 rounded-xl px-3 py-3 text-sm font-bold text-amber-200 transition-colors hover:bg-amber-300/10 hover:text-amber-100">
                 <Shield className="h-4 w-4" /> Panel Owner
               </Link>
             )}

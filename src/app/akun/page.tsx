@@ -103,7 +103,7 @@ export default function AkunPage() {
       <main className="relative z-10 mx-auto flex min-h-screen w-full max-w-md flex-col justify-center px-5 py-10">
         <div className="mb-6 text-center">
           <p className="neon-text font-display text-3xl font-black uppercase tracking-[0.12em]">Booyah Royale</p>
-          <p className="mt-1 text-xs uppercase tracking-[0.35em] text-cyan-200/70">Warung FT · Free Fire</p>
+          <p className="mt-1 text-xs uppercase tracking-[0.35em] text-amber-200/70">Warung FT · Free Fire</p>
         </div>
 
         <section className="neon-card p-7">
@@ -166,13 +166,13 @@ export default function AkunPage() {
             <a href="/api/member/google/start" className="neon-btn-ghost block text-center">Lanjutkan dengan Google</a>
             <button
               onClick={() => { setMode(mode === 'login' ? 'register' : 'login'); setError(''); setMessage('') }}
-              className="mt-5 w-full text-sm font-semibold text-cyan-300 hover:text-cyan-200"
+              className="mt-5 w-full text-sm font-semibold text-amber-300 hover:text-amber-200"
             >
               {mode === 'login' ? 'Belum punya akun? Daftar' : 'Sudah punya akun? Masuk'}
             </button>
           </>}
         </section>
-        <a href="/" className="mt-6 text-center text-sm text-zinc-400 hover:text-cyan-200">← Beranda</a>
+        <a href="/" className="mt-6 text-center text-sm text-zinc-400 hover:text-amber-200">← Beranda</a>
       </main>
     </div>
   )

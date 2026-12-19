@@ -757,13 +757,13 @@ export function SlotCatalog() {
                   <button
                     type="button"
                     onClick={fillFromProfile}
-                    className="flex w-full items-center justify-center gap-2 rounded-xl border border-cyan-300/40 bg-cyan-400/10 px-4 py-2.5 text-sm font-bold text-cyan-100 transition-colors hover:bg-cyan-400/20"
+                    className="flex w-full items-center justify-center gap-2 rounded-xl border border-amber-300/40 bg-amber-400/10 px-4 py-2.5 text-sm font-bold text-amber-100 transition-colors hover:bg-amber-400/20"
                   >
                     ⚡ Isi otomatis dari profil
                   </button>
                 ) : (
                   <p className="rounded-xl border border-white/10 px-4 py-2.5 text-center text-xs text-zinc-400">
-                    Lengkapi tim, perwakilan, dan nomor WhatsApp di <a href="/profil" className="font-bold text-cyan-200 underline">profil</a> agar form ini bisa terisi otomatis.
+                    Lengkapi tim, perwakilan, dan nomor WhatsApp di <a href="/profil" className="font-bold text-amber-200 underline">profil</a> agar form ini bisa terisi otomatis.
                   </p>
                 )
               )}
