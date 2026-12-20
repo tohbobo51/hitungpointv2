@@ -129,6 +129,7 @@ export const slotRegistrations = pgTable('SlotRegistration', {
   teamName: text('teamName').notNull(),
   representative: text('representative').notNull(),
   whatsappNumber: text('whatsappNumber'),
+  groupWhatsappNumber: text('groupWhatsappNumber'),
   status: text('status').notNull().default('MENUNGGU_BUKTI'),
   code: text('code').notNull(),
   heldUntil: timestamp('heldUntil'),

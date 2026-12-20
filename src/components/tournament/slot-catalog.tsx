@@ -30,6 +30,7 @@ import {
 } from '@/components/ui/alert-dialog'
 import {
   Dialog,
+  DialogClose,
   DialogContent,
   DialogDescription,
   DialogHeader,
@@ -38,6 +39,7 @@ import {
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Skeleton } from '@/components/ui/skeleton'
+import { Switch } from '@/components/ui/switch'
 import { useToast } from '@/hooks/use-toast'
 import { compressToDataUrl } from '@/lib/compress-image'
 import type { SlotScheduleView } from '@/lib/slot-service'
@@ -181,6 +183,8 @@ export function SlotCatalog() {
   const [teamName, setTeamName] = useState('')
   const [representative, setRepresentative] = useState('')
   const [whatsappNumber, setWhatsappNumber] = useState('')
+  const [useGroupNumber, setUseGroupNumber] = useState(false)
+  const [groupNumber, setGroupNumber] = useState('')
   const [submitting, setSubmitting] = useState(false)
   // Data profil anggota untuk tombol "Isi dari profil"
   const [profile, setProfile] = useState<{ teamName: string | null; representative: string | null; whatsapp: string | null; whatsappVerifiedAt: string | null } | null>(null)
@@ -193,6 +197,13 @@ export function SlotCatalog() {
       .catch(() => { if (active) setProfile(null) })
     return () => { active = false }
   }, [])
+  // Saat dialog daftar dibuka, isi otomatis dari profil. Nomor WhatsApp selalu mengikuti profil dan tidak bisa diubah.
+  useEffect(() => {
+    if (!picked || !profile) return
+    setTeamName((v) => v || profile.teamName || '')
+    setRepresentative((v) => v || profile.representative || '')
+    setWhatsappNumber(profile.whatsapp ?? '')
+  }, [picked, profile])
   const profileHasData = Boolean(profile?.teamName || profile?.representative || profile?.whatsapp)
   function fillFromProfile() {
     if (!profile) return
@@ -288,6 +299,10 @@ export function SlotCatalog() {
       router.push('/profil')
       return
     }
+    if (useGroupNumber && !groupNumber.trim()) {
+      toast({ title: 'Isi nomor WhatsApp grup', description: 'Matikan tombol bila nomor profil saja yang dimasukkan ke grup.' })
+      return
+    }
     setSubmitting(true)
     try {
       const res = await api<{
@@ -304,12 +319,15 @@ export function SlotCatalog() {
           teamName,
           representative,
           whatsappNumber,
+          groupWhatsappNumber: useGroupNumber ? groupNumber.trim() : undefined,
         }),
       })
       setPicked(null)
       setTeamName('')
       setRepresentative('')
       setWhatsappNumber('')
+      setUseGroupNumber(false)
+      setGroupNumber('')
       setPayment({
         registration: res.registration,
         holdMinutes: res.holdMinutes,
@@ -718,10 +736,13 @@ export function SlotCatalog() {
       )}
 
       {/* Dialog: form pendaftaran */}
-      <Dialog open={picked !== null} onOpenChange={(open) => !open && setPicked(null)}>
-        <DialogContent className="max-h-[90vh] overflow-y-auto border-white/10 bg-[#0b0d13]/95 backdrop-blur-xl sm:max-w-md">
+      <Dialog open={picked !== null} onOpenChange={(open) => { if (!open) { setPicked(null); setUseGroupNumber(false); setGroupNumber('') } }}>
+        <DialogContent showCloseButton={false} className="max-h-[90vh] overflow-y-auto border-white/10 bg-[#0b0d13]/95 backdrop-blur-xl sm:max-w-md">
+          <DialogClose aria-label="Tutup" className="absolute right-3 top-3 z-10 flex h-9 w-9 items-center justify-center rounded-full border border-white/15 bg-white/10 text-zinc-100 transition-colors hover:bg-white/20 focus:outline-none focus:ring-2 focus:ring-amber-300/50">
+            <X className="h-5 w-5" />
+          </DialogClose>
           <DialogHeader>
-            <DialogTitle className="text-gold font-display uppercase tracking-wide">
+            <DialogTitle className="text-gold font-display uppercase tracking-wide pr-10">
               Daftar — {picked?.code}
             </DialogTitle>
             <DialogDescription className="text-zinc-400">
@@ -778,18 +799,44 @@ export function SlotCatalog() {
                 <Input
                   id="slot-wa"
                   type="tel"
-                  autoComplete="tel"
-                  inputMode="tel"
                   value={whatsappNumber}
-                  onChange={(e) => setWhatsappNumber(e.target.value)}
-                  placeholder="081234567890"
-                  minLength={8}
-                  maxLength={24}
-                  required
-                  pattern="[+0-9() .-]{8,24}"
-                  className="border-white/10 bg-black/40 text-zinc-100 placeholder:text-zinc-600 focus-visible:ring-amber-300/40"
+                  readOnly
+                  disabled
+                  placeholder="Belum diisi di profil"
+                  className="border-white/10 bg-black/60 text-zinc-300 placeholder:text-zinc-600 disabled:opacity-80"
                 />
-                <p className="text-[11px] text-zinc-500">Nomor aktif yang bisa menerima undangan dan informasi sesi melalui WhatsApp.</p>
+                {profile && !profile.whatsappVerifiedAt ? (
+                  <p className="text-[11px] text-amber-200">
+                    Nomor ini belum terverifikasi. <a href="/profil" className="font-bold underline">Verifikasi di profil</a> dulu sebelum mendaftar.
+                  </p>
+                ) : (
+                  <p className="text-[11px] text-zinc-500">Nomor mengikuti profil dan tidak bisa diubah di sini.</p>
+                )}
+              </div>
+              <div className="space-y-2 rounded-xl border border-white/10 bg-white/[0.03] p-3">
+                <p className="text-[11px] leading-relaxed text-zinc-400">
+                  Kalau mau perwakilan lain yang masuk grup, hidupkan tombol ini lalu isi nomornya. Contoh: 0811111111.
+                  Nomor ini tidak perlu verifikasi dan tidak disimpan di profil. Nomor profil tidak akan dimasukkan ke grup.
+                </p>
+                <div className="flex items-center justify-between gap-3">
+                  <Label htmlFor="slot-group-toggle" className="text-sm font-bold text-zinc-200">Pakai nomor lain untuk grup</Label>
+                  <Switch id="slot-group-toggle" checked={useGroupNumber} onCheckedChange={(v) => { setUseGroupNumber(v); if (!v) setGroupNumber('') }} />
+                </div>
+                {useGroupNumber && (
+                  <Input
+                    id="slot-group-wa"
+                    type="tel"
+                    inputMode="tel"
+                    value={groupNumber}
+                    onChange={(e) => setGroupNumber(e.target.value)}
+                    placeholder="0811111111"
+                    minLength={8}
+                    maxLength={24}
+                    required
+                    pattern="[+0-9() .-]{8,24}"
+                    className="border-white/10 bg-black/40 text-zinc-100 placeholder:text-zinc-600 focus-visible:ring-amber-300/40"
+                  />
+                )}
               </div>
               <div className="space-y-1.5">
                 <Label htmlFor="slot-rep" className="text-zinc-300">Nick Perwakilan</Label>

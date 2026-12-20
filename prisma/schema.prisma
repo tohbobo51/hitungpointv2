@@ -328,6 +328,7 @@ model SlotRegistration {
   teamName     String
   representative String // nick perwakilan
   whatsappNumber String? // nomor WhatsApp perwakilan dalam format internasional
+  groupWhatsappNumber String? // nomor lain yang dimasukkan ke grup (menggantikan nomor profil); tidak disimpan di profil
   status       String    @default("MENUNGGU_BUKTI")
   code         String // kode daftar pendek, unik
   heldUntil    DateTime? // batas tahan slot (null setelah bukti diterima)
