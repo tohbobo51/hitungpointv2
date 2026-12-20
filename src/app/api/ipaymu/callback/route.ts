@@ -20,8 +20,10 @@ export async function POST(request: NextRequest) {
   const referenceId = typeof referenceValue === 'string' ? referenceValue.trim() : ''
   const status=typeof payload.status==='string'?payload.status.trim().toLowerCase():''
   const statusCode=String(payload.status_code ?? payload.statusCode ?? payload.transaction_status_code ?? '')
-  const amountRaw=payload.amount ?? payload.total
-  const amount=typeof amountRaw==='number'?amountRaw:typeof amountRaw==='string'&&/^\d+(?:\.0+)?$/.test(amountRaw)?Number(amountRaw):NaN
+  const toAmount=(v:unknown)=>typeof v==='number'?v:typeof v==='string'&&/^\d+(?:\.0+)?$/.test(v)?Number(v):NaN
+  // iPaymu can add a buyer fee to amount/total; sub_total is the invoice price we created (the body is signed).
+  const subTotal=toAmount(payload.sub_total)
+  const amount=Number.isSafeInteger(subTotal)?subTotal:toAmount(payload.amount ?? payload.total)
   if(!referenceId || !Number.isSafeInteger(amount)) return NextResponse.json({error:'Parameter transaksi tidak valid.'},{status:400})
   const paid=status==='berhasil' && statusCode==='1'
   try {
