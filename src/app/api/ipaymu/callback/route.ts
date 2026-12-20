@@ -2,8 +2,8 @@ import { and, eq, ne } from 'drizzle-orm'
 import { NextRequest, NextResponse } from 'next/server'
 import { getIpaymuConfig, parseIpaymuCallbackBody, verifyIpaymuCallback } from '@/lib/ipaymu'
 import { ensureDatabaseSchema } from '@/lib/schema-bootstrap'
-import { ipaymuPayments, sessionDb, slotRegistrations } from '@/lib/session-db'
-import { decideRegistration } from '@/lib/slot-service'
+import { ipaymuPayments, sessionDb } from '@/lib/session-db'
+import { confirmPaidRegistrationTx, decideRegistration } from '@/lib/slot-service'
 export const dynamic = 'force-dynamic'
 export async function POST(request: NextRequest) {
   const schema = await ensureDatabaseSchema()
@@ -33,20 +33,9 @@ export async function POST(request: NextRequest) {
         await tx.update(ipaymuPayments).set({status:status==='expired'?'EXPIRED':'FAILED',updatedAt:new Date()}).where(and(eq(ipaymuPayments.id,payment.id),ne(ipaymuPayments.status,'PAID')))
         return {ok:true as const}
       }
-      const [reg]=await tx.select().from(slotRegistrations).where(eq(slotRegistrations.id,payment.registrationId)).for('update')
-      if(payment.status==='PAID') {
-        if(reg?.status==='MENUNGGU_VERIFIKASI'&&!reg.overQuota) return {ok:true as const,autoApprove:true,registrationId:reg.id}
-        return {ok:true as const}
-      }
-      await tx.update(ipaymuPayments).set({status:'PAID',updatedAt:new Date()}).where(eq(ipaymuPayments.id,payment.id))
-      if(!reg || reg.status==='DITERIMA') return {ok:true as const}
-      if(reg.status==='MENUNGGU_BUKTI'||reg.status==='KEDALUWARSA'){
-        const now=new Date(), slotStillHeld=reg.status==='MENUNGGU_BUKTI'&&reg.heldUntil!==null&&reg.heldUntil.getTime()>now.getTime()
-        await tx.update(slotRegistrations).set({status:'MENUNGGU_VERIFIKASI',heldUntil:null,overQuota:!slotStillHeld,proofSentAt:now,updatedAt:now}).where(eq(slotRegistrations.id,reg.id))
-        return {ok:true as const,autoApprove:slotStillHeld,registrationId:reg.id}
-      }
-      if(reg.status==='MENUNGGU_VERIFIKASI') return {ok:true as const,autoApprove:true,registrationId:reg.id}
-      return {ok:true as const}
+      if(payment.status!=='PAID') await tx.update(ipaymuPayments).set({status:'PAID',updatedAt:new Date()}).where(eq(ipaymuPayments.id,payment.id))
+      const allocation=await confirmPaidRegistrationTx(tx,payment.registrationId)
+      return {ok:true as const,autoApprove:allocation.autoApprove,registrationId:payment.registrationId}
     })
     if('notFound' in outcome) return NextResponse.json({error:'Reference pembayaran tidak ditemukan.'},{status:404})
     if('amountMismatch' in outcome) return NextResponse.json({error:'Nominal transaksi tidak cocok.'},{status:400})

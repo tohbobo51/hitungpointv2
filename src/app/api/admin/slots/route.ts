@@ -30,6 +30,11 @@ export async function GET() {
         hasQris: config.hasQris,
         holdMinutes: config.holdMinutes,
         maxPerUser: config.maxPerUser,
+        dailyEnabled: config.dailyEnabled,
+        dailyTournamentId: config.dailyTournamentId,
+        dailySlotTime: config.dailySlotTime,
+        dailyGameMode: config.dailyGameMode,
+        dailyFee: config.dailyFee,
       },
       schedules,
     })

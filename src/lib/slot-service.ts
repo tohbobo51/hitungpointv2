@@ -17,7 +17,7 @@
 // ============================================================
 
 import { randomInt } from 'crypto'
-import { and, asc, desc, eq, gt, inArray, isNotNull, lte, or, sql, type SQL } from 'drizzle-orm'
+import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lte, or, sql, type SQL } from 'drizzle-orm'
 import { normalizeName, sanitizeTeamLabel } from '@/lib/roster'
 import { upsertRosterTx } from '@/lib/roster-service'
 import {
@@ -248,6 +248,11 @@ export interface SlotConfigView {
   qrisFileId: string | null
   holdMinutes: number
   maxPerUser: number
+  dailyEnabled: boolean
+  dailyTournamentId: string | null
+  dailySlotTime: string
+  dailyGameMode: 'BR' | 'CS'
+  dailyFee: number
 }
 
 function clampInt(value: number, min: number, max: number, fallback: number): number {
@@ -264,6 +269,11 @@ export async function getSlotConfig(): Promise<SlotConfigView> {
     qrisFileId: row?.qrisFileId ?? null,
     holdMinutes: clampInt(Number(row?.holdMinutes), 5, 240, 30),
     maxPerUser: clampInt(Number(row?.maxPerUser), 0, 5, 0),
+    dailyEnabled: Boolean(row?.dailyEnabled),
+    dailyTournamentId: row?.dailyTournamentId ?? null,
+    dailySlotTime: isValidSlotTime(row?.dailySlotTime ?? '') ? row!.dailySlotTime : '20:00',
+    dailyGameMode: row?.dailyGameMode === 'CS' ? 'CS' : 'BR',
+    dailyFee: clampInt(Number(row?.dailyFee), 0, 100_000_000, 0),
   }
 }
 
@@ -273,6 +283,11 @@ export interface SlotConfigInput {
   qrisImage?: string | null
   holdMinutes?: number
   maxPerUser?: number
+  dailyEnabled?: boolean
+  dailyTournamentId?: string | null
+  dailySlotTime?: string
+  dailyGameMode?: 'BR' | 'CS'
+  dailyFee?: number
 }
 
 const QRIS_MAX_CHARS = 3_000_000
@@ -283,6 +298,31 @@ export async function updateSlotConfig(input: SlotConfigInput): Promise<SlotConf
   if (input.merchantName !== undefined) set.merchantName = sanitizeTeamLabel(input.merchantName).slice(0, 40)
   if (input.holdMinutes !== undefined) set.holdMinutes = clampInt(input.holdMinutes, 5, 240, 30)
   if (input.maxPerUser !== undefined) set.maxPerUser = clampInt(input.maxPerUser, 0, 5, 0)
+  if (input.dailyEnabled !== undefined) set.dailyEnabled = input.dailyEnabled
+  if (input.dailyTournamentId !== undefined) set.dailyTournamentId = input.dailyTournamentId?.trim() || null
+  if (input.dailySlotTime !== undefined) {
+    if (!isValidSlotTime(input.dailySlotTime)) throw new SlotError('Jam jadwal harian harus berformat JJ:MM.', 'VALIDASI')
+    set.dailySlotTime = input.dailySlotTime
+  }
+  if (input.dailyGameMode !== undefined) {
+    if (input.dailyGameMode !== 'BR' && input.dailyGameMode !== 'CS') throw new SlotError('Mode harian harus BR atau CS.', 'VALIDASI')
+    set.dailyGameMode = input.dailyGameMode
+  }
+  if (input.dailyFee !== undefined) {
+    if (!Number.isInteger(input.dailyFee) || input.dailyFee < 0 || input.dailyFee > 100_000_000) throw new SlotError('Biaya harian harus 0–100.000.000 rupiah.', 'VALIDASI')
+    set.dailyFee = input.dailyFee
+  }
+  const current = await getSlotConfig()
+  const dailyEnabled = input.dailyEnabled ?? current.dailyEnabled
+  const dailyTournamentId = input.dailyTournamentId !== undefined ? input.dailyTournamentId?.trim() || null : current.dailyTournamentId
+  const dailyFee = input.dailyFee ?? current.dailyFee
+  if (dailyEnabled && (!dailyTournamentId || dailyFee < 1)) {
+    throw new SlotError('Pilih seri dan isi biaya harian sebelum mengaktifkan pendaftaran.', 'VALIDASI')
+  }
+  if (dailyTournamentId) {
+    const [target] = await sessionDb.select({ id: tournaments.id }).from(tournaments).where(eq(tournaments.id, dailyTournamentId)).limit(1)
+    if (!target) throw new SlotError('Seri tujuan jadwal harian tidak ditemukan.', 'TIDAK_ADA')
+  }
   if (input.qrisImage !== undefined) {
     if (input.qrisImage === null || input.qrisImage === '') {
       set.qrisImage = null
@@ -302,6 +342,7 @@ export async function updateSlotConfig(input: SlotConfigInput): Promise<SlotConf
     .insert(slotConfig)
     .values({ id: 'main', ...set })
     .onConflictDoUpdate({ target: slotConfig.id, set })
+  await ensureDailySchedulesForToday()
   return getSlotConfig()
 }
 
@@ -336,6 +377,8 @@ export interface SlotScheduleView {
   slotDate: string
   slotTime: string
   code: string
+  dailyTier: number | null
+  gateMessage: string | null
   maxSlots: number
   fee: number
   gameMode: 'BR' | 'CS'
@@ -368,23 +411,24 @@ async function scheduleViews(rows: ScheduleRow[]): Promise<SlotScheduleView[]> {
       scheduleId: slotRegistrations.scheduleId,
       status: slotRegistrations.status,
       overQuota: slotRegistrations.overQuota,
+      paidAt: slotRegistrations.paidAt,
       n: sql<number>`count(*)::int`,
     })
     .from(slotRegistrations)
     .where(inArray(slotRegistrations.scheduleId, rows.map((r) => r.id)))
-    .groupBy(slotRegistrations.scheduleId, slotRegistrations.status, slotRegistrations.overQuota)
+    .groupBy(slotRegistrations.scheduleId, slotRegistrations.status, slotRegistrations.overQuota, slotRegistrations.paidAt)
+  const [config] = await sessionDb.select({ dailyEnabled: slotConfig.dailyEnabled }).from(slotConfig).where(eq(slotConfig.id, 'main'))
   const stat = new Map<string, ScheduleCount>()
   for (const row of counts) {
     const s = stat.get(row.scheduleId) ?? { ...EMPTY_COUNT }
     const n = Number(row.n ?? 0)
     if (row.status === 'MENUNGGU_BUKTI') {
       s.waitingProof += n
-      s.taken += n
     } else if (row.status === 'MENUNGGU_VERIFIKASI') {
       if (row.overQuota) s.overQuota += n
       else {
         s.verifying += n
-        s.taken += n
+        if (row.paidAt) s.taken += n
       }
     } else if (row.status === 'DITERIMA') {
       s.accepted += n
@@ -407,6 +451,12 @@ async function scheduleViews(rows: ScheduleRow[]): Promise<SlotScheduleView[]> {
       slotDate: r.slotDate,
       slotTime: r.slotTime,
       code: r.code,
+      dailyTier: r.dailyTier,
+      gateMessage: r.dailyTier && !config?.dailyEnabled
+        ? 'Pendaftaran harian sedang OFF.'
+        : r.dailyTier && r.dailyTier > 1 && r.status !== 'BUKA' && s.taken < r.maxSlots
+          ? `C${r.dailyTier} terkunci — C${r.dailyTier - 1} harus penuh terlebih dahulu.`
+          : null,
       gameMode: r.gameMode === 'CS' ? 'CS' : 'BR',
       maxSlots: r.maxSlots,
       fee: r.fee,
@@ -446,11 +496,13 @@ export function validateScheduleInput(raw: Record<string, unknown>): { ok: true;
 }
 
 export async function listSchedules(
-  options: { onlyOpen?: boolean; tournamentId?: string } = {}
+  options: { onlyOpen?: boolean; tournamentId?: string; includeDailyHistory?: boolean } = {}
 ): Promise<SlotScheduleView[]> {
+  await ensureDailySchedulesForToday()
   const conds: SQL[] = []
   if (options.onlyOpen) conds.push(eq(slotSchedules.status, 'BUKA'))
   if (options.tournamentId) conds.push(eq(slotSchedules.tournamentId, options.tournamentId))
+  if (!options.includeDailyHistory) conds.push(or(isNull(slotSchedules.dailyTier), eq(slotSchedules.slotDate, todayWib()))!)
   const rows = await sessionDb
     .select()
     .from(slotSchedules)
@@ -526,6 +578,8 @@ export async function deleteSchedule(id: string): Promise<void> {
 export interface SlotRegistrationRecord {
   id: string
   scheduleId: string
+  originalScheduleId: string | null
+  allocationNotice: string | null
   scheduleCode: string
   slotDate: string
   slotTime: string
@@ -548,6 +602,7 @@ export interface SlotRegistrationRecord {
   status: SlotRegStatus
   code: string
   heldUntil: Date | null
+  paidAt: Date | null
   overQuota: boolean
   hasProof: boolean
   proofFileId: string | null
@@ -573,12 +628,183 @@ async function countActive(tx: SessionTx, scheduleId: string): Promise<number> {
       and(
         eq(slotRegistrations.scheduleId, scheduleId),
         or(
-          inArray(slotRegistrations.status, ['MENUNGGU_BUKTI', 'DITERIMA']),
-          and(eq(slotRegistrations.status, 'MENUNGGU_VERIFIKASI'), eq(slotRegistrations.overQuota, false))
+          eq(slotRegistrations.status, 'DITERIMA'),
+          and(eq(slotRegistrations.status, 'MENUNGGU_VERIFIKASI'), eq(slotRegistrations.overQuota, false), isNotNull(slotRegistrations.paidAt))
         )
       )
     )
   return Number(n ?? 0)
+}
+
+/**
+ * Buat C1 dan satu C-tier berikutnya yang terkunci untuk tanggal WIB saat ini.
+ * Penguncian satu baris SlotConfig membuat pembuatan tier aman saat banyak
+ * request atau callback pembayaran datang bersamaan.
+ */
+async function syncDailyScheduleRowsTx(tx: SessionTx, date: string): Promise<void> {
+  const [settings] = await tx.select().from(slotConfig).where(eq(slotConfig.id, 'main')).for('update')
+  const dailyRows = await tx.select().from(slotSchedules)
+    .where(and(eq(slotSchedules.slotDate, date), isNotNull(slotSchedules.dailyTier)))
+    .orderBy(asc(slotSchedules.dailyTier))
+    .for('update')
+
+  const closeDailyRows = async () => {
+    if (dailyRows.length) {
+      await tx.update(slotSchedules).set({ status: 'TUTUP', updatedAt: new Date() })
+        .where(inArray(slotSchedules.id, dailyRows.map((row) => row.id)))
+    }
+  }
+
+  const tournamentId = settings?.dailyTournamentId?.trim() ?? ''
+  const mode = settings?.dailyGameMode === 'CS' ? 'CS' : 'BR'
+  const slotTime = isValidSlotTime(settings?.dailySlotTime ?? '') ? settings!.dailySlotTime : '20:00'
+  const fee = Number(settings?.dailyFee ?? 0)
+  if (!settings?.dailyEnabled || !tournamentId || fee < 1) {
+    await closeDailyRows()
+    return
+  }
+  const [tournament] = await tx.select({ id: tournaments.id, status: tournaments.status })
+    .from(tournaments).where(eq(tournaments.id, tournamentId)).limit(1)
+  if (!tournament || tournament.status === 'SELESAI') {
+    await closeDailyRows()
+    return
+  }
+
+  const maxSlots = mode === 'CS' ? 4 : 12
+  let tierRows = dailyRows.filter((row) => row.tournamentId === tournamentId && row.gameMode === mode)
+  const rowForTier = (tier: number) => tierRows.find((row) => row.dailyTier === tier)
+  const createTier = async (tier: number) => {
+    const id = newId()
+    await tx.insert(slotSchedules).values({
+      id, tournamentId, slotDate: date, slotTime, code: `${slotTime} C${tier}`,
+      gameMode: mode, dailyTier: tier, maxSlots, fee, status: 'TUTUP',
+    })
+    const [created] = await tx.select().from(slotSchedules).where(eq(slotSchedules.id, id))
+    if (created) tierRows = [...tierRows, created]
+    return created
+  }
+
+  if (!rowForTier(1)) await createTier(1)
+  tierRows.sort((a, b) => Number(a.dailyTier) - Number(b.dailyTier))
+  let openTier = 1
+  while (true) {
+    const current = rowForTier(openTier) ?? await createTier(openTier)
+    if (!current || await countActive(tx, current.id) < current.maxSlots) break
+    openTier += 1
+  }
+  if (!rowForTier(openTier + 1)) await createTier(openTier + 1)
+
+  const keepOpenId = rowForTier(openTier)?.id
+  const updates = dailyRows.filter((row) => row.status !== 'TUTUP')
+  if (updates.length) {
+    await tx.update(slotSchedules).set({ status: 'TUTUP', updatedAt: new Date() })
+      .where(inArray(slotSchedules.id, updates.map((row) => row.id)))
+  }
+  if (keepOpenId) {
+    await tx.update(slotSchedules).set({ status: 'BUKA', updatedAt: new Date() })
+      .where(eq(slotSchedules.id, keepOpenId))
+  }
+}
+
+/** Reset dibuat berbasis tanggal WIB saat request pertama hari itu, tanpa cron/jeda. */
+async function ensureDailySchedulesForToday(): Promise<void> {
+  const today = todayWib()
+  await sessionDb.transaction((tx) => syncDailyScheduleRowsTx(tx, today))
+}
+
+export interface PaidAllocationResult {
+  autoApprove: boolean
+  scheduleId: string
+  allocationNotice: string | null
+  overQuota: boolean
+}
+
+/** Finalisasi pembayaran + alokasi C-tier di dalam transaksi callback gateway. */
+export async function confirmPaidRegistrationTx(
+  tx: SessionTx,
+  registrationId: string,
+  now = new Date()
+): Promise<PaidAllocationResult> {
+  await tx.execute(sql`SELECT pg_advisory_xact_lock(20261220, 1)`)
+  const [reg] = await tx.select().from(slotRegistrations).where(eq(slotRegistrations.id, registrationId)).for('update')
+  if (!reg) throw new SlotError('Pendaftaran tidak ditemukan saat pembayaran dikonfirmasi.', 'TIDAK_ADA')
+  if (reg.status === 'DITERIMA' || (reg.paidAt && reg.status !== 'KEDALUWARSA')) {
+    return {
+      autoApprove: reg.status === 'MENUNGGU_VERIFIKASI' && !reg.overQuota,
+      scheduleId: reg.scheduleId,
+      allocationNotice: reg.allocationNotice,
+      overQuota: reg.overQuota,
+    }
+  }
+  if (!['MENUNGGU_BUKTI', 'KEDALUWARSA', 'MENUNGGU_VERIFIKASI'].includes(reg.status)) {
+    return { autoApprove: false, scheduleId: reg.scheduleId, allocationNotice: reg.allocationNotice, overQuota: true }
+  }
+
+  const [source] = await tx.select().from(slotSchedules).where(eq(slotSchedules.id, reg.scheduleId)).for('update')
+  if (!source) throw new SlotError('Jadwal pendaftaran tidak ditemukan saat pembayaran dikonfirmasi.', 'TIDAK_ADA')
+  let target = source
+  let notice: string | null = null
+  let overQuota = false
+
+  if (source.dailyTier !== null) {
+    const today = todayWib()
+    const rollover = source.slotDate < today
+    await syncDailyScheduleRowsTx(tx, today)
+    const [settings] = await tx.select().from(slotConfig).where(eq(slotConfig.id, 'main'))
+    if (rollover && (!settings?.dailyEnabled || !settings.dailyTournamentId)) {
+      overQuota = true
+      notice = `Pembayaran berhasil setelah reset pukul 00:00 WIB, tetapi pendaftaran harian sedang OFF. Hubungi admin untuk penempatan sesi.`
+    } else {
+      const targetTournamentId = rollover ? settings!.dailyTournamentId! : source.tournamentId
+      const targetMode = rollover ? (settings!.dailyGameMode === 'CS' ? 'CS' : 'BR') : source.gameMode
+      const startTier = rollover ? 1 : source.dailyTier
+      const candidates = await tx.select().from(slotSchedules).where(and(
+        eq(slotSchedules.slotDate, today),
+        eq(slotSchedules.tournamentId, targetTournamentId),
+        eq(slotSchedules.gameMode, targetMode),
+        isNotNull(slotSchedules.dailyTier)
+      )).orderBy(asc(slotSchedules.dailyTier)).for('update')
+      const candidate = candidates.find((row) => Number(row.dailyTier) >= startTier && row.dailyTier !== null)
+      let available = null as ScheduleRow | null
+      for (const row of candidate ? candidates.slice(candidates.indexOf(candidate)) : []) {
+        if (row.dailyTier === null) continue
+        if (await countActive(tx, row.id) < row.maxSlots) {
+          available = row
+          break
+        }
+      }
+      if (!available) {
+        overQuota = true
+        notice = rollover
+          ? `Pembayaran masuk setelah reset pukul 00:00 WIB, tetapi semua tier hari ini sudah penuh atau tidak tersedia. Hubungi admin.`
+          : `C${source.dailyTier} sudah penuh saat pembayaran dikonfirmasi dan tidak ada tier berikutnya yang tersedia. Hubungi admin.`
+      } else {
+        target = available
+        if (rollover) {
+          notice = `Pembayaran masuk setelah reset pukul 00:00 WIB. Pendaftaran dipindahkan dari ${source.code} (${source.slotDate}) ke ${available.code} (${today}) agar mengikuti siklus hari baru.`
+        } else if (available.id !== source.id) {
+          notice = `${source.code} sudah penuh saat pembayaran dikonfirmasi. Pendaftaran dipindahkan otomatis ke ${available.code} karena tier awal telah penuh.`
+        }
+      }
+    }
+  } else if (await countActive(tx, source.id) >= source.maxSlots) {
+    overQuota = true
+    notice = `Jadwal ${source.code} sudah penuh saat pembayaran dikonfirmasi. Pembayaran tercatat dan menunggu bantuan admin.`
+  }
+
+  await tx.update(slotRegistrations).set({
+    scheduleId: target.id,
+    originalScheduleId: target.id !== source.id ? (reg.originalScheduleId ?? source.id) : reg.originalScheduleId,
+    allocationNotice: notice,
+    status: 'MENUNGGU_VERIFIKASI',
+    paidAt: now,
+    heldUntil: null,
+    overQuota,
+    proofSentAt: now,
+    updatedAt: now,
+  }).where(eq(slotRegistrations.id, reg.id))
+  if (target.dailyTier !== null && target.slotDate === todayWib()) await syncDailyScheduleRowsTx(tx, todayWib())
+  return { autoApprove: !overQuota, scheduleId: target.id, allocationNotice: notice, overQuota }
 }
 
 /** Nomor slot berdasarkan urutan waktu daftar di antara pendaftaran yang dihitung */
@@ -592,8 +818,8 @@ async function slotNumberMap(scheduleIds: string[]): Promise<Map<string, number>
       and(
         inArray(slotRegistrations.scheduleId, scheduleIds),
         or(
-          inArray(slotRegistrations.status, ['MENUNGGU_BUKTI', 'DITERIMA']),
-          and(eq(slotRegistrations.status, 'MENUNGGU_VERIFIKASI'), eq(slotRegistrations.overQuota, false))
+          eq(slotRegistrations.status, 'DITERIMA'),
+          and(eq(slotRegistrations.status, 'MENUNGGU_VERIFIKASI'), eq(slotRegistrations.overQuota, false), isNotNull(slotRegistrations.paidAt))
         )
       )
     )
@@ -620,6 +846,8 @@ async function registrationRecords(rows: RegistrationRow[]): Promise<SlotRegistr
     return {
       id: row.id,
       scheduleId: row.scheduleId,
+      originalScheduleId: row.originalScheduleId,
+      allocationNotice: row.allocationNotice,
       scheduleCode: s?.code ?? '(jadwal dihapus)',
       slotDate: s?.slotDate ?? '',
       slotTime: s?.slotTime ?? '',
@@ -641,6 +869,7 @@ async function registrationRecords(rows: RegistrationRow[]): Promise<SlotRegistr
       status: row.status as SlotRegStatus,
       code: row.code,
       heldUntil: row.heldUntil,
+      paidAt: row.paidAt,
       overQuota: row.overQuota,
       hasProof: Boolean(row.proofFileId || row.proofImage),
       proofFileId: row.proofFileId,
@@ -770,13 +999,27 @@ async function newRegistrationCode(tx: SessionTx): Promise<string> {
  * batas lintas jadwal bila dikonfigurasi, batas kecepatan, dan slot tersisa.
  */
 export async function registerSlot(input: RegisterSlotInput): Promise<RegisterSlotResult> {
+  await ensureDailySchedulesForToday()
   const config = await getSlotConfig()
   const now = new Date()
   const heldUntil = new Date(now.getTime() + config.holdMinutes * 60_000)
   const id = await sessionDb.transaction(async (tx) => {
     const [schedule] = await tx.select().from(slotSchedules).where(eq(slotSchedules.id, input.scheduleId)).for('update')
     if (!schedule) throw new SlotError('Jadwal tidak ditemukan.', 'TIDAK_ADA')
-    if (schedule.status !== 'BUKA') throw new SlotError('Jadwal ini sudah ditutup.', 'TUTUP')
+    if (schedule.dailyTier !== null && schedule.slotDate !== todayWib()) {
+      throw new SlotError('Siklus C-tier ini sudah berganti pada pukul 00:00 WIB. Pilih tier hari ini.', 'TUTUP')
+    }
+    if (schedule.dailyTier !== null && !config.dailyEnabled) {
+      throw new SlotError('Pendaftaran harian sedang OFF. Tunggu admin mengaktifkannya kembali.', 'TUTUP')
+    }
+    if (schedule.status !== 'BUKA') {
+      if (schedule.dailyTier !== null) {
+        const taken = await countActive(tx, schedule.id)
+        if (taken >= schedule.maxSlots) throw new SlotError(`C${schedule.dailyTier} sudah penuh (${schedule.maxSlots} tim). Pilih tier C berikutnya yang sudah dibuka.`, 'PENUH')
+        if (schedule.dailyTier > 1) throw new SlotError(`C${schedule.dailyTier} masih terkunci. Tunggu sampai C${schedule.dailyTier - 1} penuh atau daftar di tier yang sedang dibuka.`, 'TUTUP')
+      }
+      throw new SlotError('Jadwal ini sudah ditutup.', 'TUTUP')
+    }
     const [tournament] = await tx
       .select({ name: tournaments.name, status: tournaments.status })
       .from(tournaments)
@@ -919,9 +1162,6 @@ export async function attachProof(
           : 'Batas waktu kirim bukti untuk pendaftaran ini sudah lewat (24 jam). Hubungi admin.'
         throw new SlotError(message, 'TUTUP')
       }
-      const [schedule] = await tx.select().from(slotSchedules).where(eq(slotSchedules.id, reg.scheduleId)).for('update')
-      if (!schedule) throw new SlotError('Jadwal slot tidak ditemukan.', 'TIDAK_ADA')
-      overQuota = (await countActive(tx, schedule.id)) >= schedule.maxSlots
       late = true
     } else if (reg.status === 'MENUNGGU_BUKTI'
       && options.allowExpired === false
@@ -936,7 +1176,7 @@ export async function attachProof(
     const patch: Partial<typeof slotRegistrations.$inferInsert> = {
       status: 'MENUNGGU_VERIFIKASI',
       heldUntil: null,
-      overQuota,
+      overQuota: false,
       proofSentAt: now,
       updatedAt: now,
     }
@@ -974,6 +1214,7 @@ export async function decideRegistration(
   const trimmedReason = (reason ?? '').trim().slice(0, 200)
   if (decision === 'TOLAK' && !trimmedReason) throw new SlotError('Alasan penolakan wajib diisi.', 'ALASAN')
   await sessionDb.transaction(async (tx) => {
+    if (decision === 'TERIMA') await tx.execute(sql`SELECT pg_advisory_xact_lock(20261220, 1)`)
     const [reg] = await tx.select().from(slotRegistrations).where(eq(slotRegistrations.id, id)).for('update')
     if (!reg) throw new SlotError('Pendaftaran tidak ditemukan.', 'TIDAK_ADA')
     if (reg.status !== 'MENUNGGU_VERIFIKASI') {
@@ -983,10 +1224,18 @@ export async function decideRegistration(
         { status: reg.status, decidedBy: reg.decidedBy }
       )
     }
-    const [schedule] = await tx.select().from(slotSchedules).where(eq(slotSchedules.id, reg.scheduleId)).for('update')
-    if (!schedule) throw new SlotError('Jadwal slot tidak ditemukan.', 'TIDAK_ADA')
     const now = new Date()
     if (decision === 'TERIMA') {
+      if (!reg.paidAt) {
+        const allocation = await confirmPaidRegistrationTx(tx, reg.id, now)
+        if (allocation.overQuota) throw new SlotError(allocation.allocationNotice ?? 'Tidak ada kapasitas untuk menerima pendaftaran ini.', 'PENUH')
+      } else if (reg.overQuota) {
+        throw new SlotError(reg.allocationNotice ?? 'Pendaftaran berada di luar kuota dan belum dapat diterima.', 'PENUH')
+      }
+      const [currentReg] = await tx.select().from(slotRegistrations).where(eq(slotRegistrations.id, reg.id))
+      if (!currentReg) throw new SlotError('Pendaftaran tidak ditemukan.', 'TIDAK_ADA')
+      const [schedule] = await tx.select().from(slotSchedules).where(eq(slotSchedules.id, currentReg.scheduleId)).for('update')
+      if (!schedule) throw new SlotError('Jadwal slot tidak ditemukan.', 'TIDAK_ADA')
       // BR masuk roster resmi untuk hitung poin; CS hanya dicatat sebagai peserta sesi.
       if (schedule.gameMode !== 'CS') {
         // lockEditableSession (di dalam upsertRosterTx) melempar SessionError bila seri SELESAI
@@ -996,7 +1245,7 @@ export async function decideRegistration(
       }
       await tx
         .update(slotRegistrations)
-        .set({ status: 'DITERIMA', decidedAt: now, decidedBy: actor, updatedAt: now })
+        .set({ status: 'DITERIMA', paidAt: now, overQuota: false, decidedAt: now, decidedBy: actor, updatedAt: now })
         .where(eq(slotRegistrations.id, reg.id))
     } else {
       await tx
@@ -1034,6 +1283,8 @@ export async function decideRegistration(
             registrationId: record.id,
             scheduleId: record.scheduleId,
             scheduleLabel: `${record.gameMode} · ${record.scheduleCode} · ${record.slotDate} ${record.slotTime}`,
+            allocationNotice: record.allocationNotice,
+            originalScheduleId: record.originalScheduleId,
             gameMode: record.gameMode,
             teamName: record.teamName,
             representative: record.representative,

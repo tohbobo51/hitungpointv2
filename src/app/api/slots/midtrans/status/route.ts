@@ -7,7 +7,7 @@ import {
 } from '@/lib/midtrans'
 import { ensureDatabaseSchema } from '@/lib/schema-bootstrap'
 import { midtransPayments, sessionDb, slotRegistrations } from '@/lib/session-db'
-import { decideRegistration, getRegistrationRecord } from '@/lib/slot-service'
+import { confirmPaidRegistrationTx, decideRegistration, getRegistrationRecord } from '@/lib/slot-service'
 import { publicRegistrationView, webOwner } from '../../_shared'
 import { memberSession } from '@/lib/public-account'
 
@@ -92,25 +92,8 @@ export async function POST(request: NextRequest) {
       }).where(eq(midtransPayments.id, currentPayment.id))
       if (nextStatus !== 'PAID') return
 
-      const [lockedRegistration] = await tx.select().from(slotRegistrations)
-        .where(eq(slotRegistrations.id, registration.id)).for('update')
-      if (!lockedRegistration || lockedRegistration.status === 'DITERIMA') return
-      if (lockedRegistration.status === 'MENUNGGU_BUKTI' || lockedRegistration.status === 'KEDALUWARSA') {
-        const now = new Date()
-        const slotStillHeld = lockedRegistration.status === 'MENUNGGU_BUKTI'
-          && lockedRegistration.heldUntil !== null
-          && lockedRegistration.heldUntil.getTime() > now.getTime()
-        await tx.update(slotRegistrations).set({
-          status: 'MENUNGGU_VERIFIKASI',
-          heldUntil: null,
-          overQuota: !slotStillHeld,
-          proofSentAt: now,
-          updatedAt: now,
-        }).where(eq(slotRegistrations.id, lockedRegistration.id))
-        if (slotStillHeld) registrationToApprove = lockedRegistration.id
-        return
-      }
-      if (lockedRegistration.status === 'MENUNGGU_VERIFIKASI') registrationToApprove = lockedRegistration.id
+      const allocation = await confirmPaidRegistrationTx(tx, registration.id)
+      if (allocation.autoApprove) registrationToApprove = registration.id
     })
 
     if (registrationToApprove) {

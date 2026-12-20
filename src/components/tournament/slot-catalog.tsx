@@ -77,6 +77,7 @@ interface SlotRegView {
   status: string
   slotNumber: number
   overQuota: boolean
+  allocationNotice: string | null
   hasProof: boolean
   proofSentAt: string | null
   decidedAt: string | null
@@ -98,6 +99,7 @@ interface SlotConfigLite {
   holdMinutes: number
   maxPerUser: number
   paymentGateway: 'midtrans' | 'duitku' | 'ipaymu'
+  dailyEnabled: boolean
 }
 
 async function api<T>(path: string, init?: RequestInit): Promise<T> {
@@ -183,7 +185,7 @@ export function SlotCatalog() {
   const [whatsappNumber, setWhatsappNumber] = useState('')
   const [submitting, setSubmitting] = useState(false)
   // Data profil anggota untuk tombol "Isi dari profil"
-  const [profile, setProfile] = useState<{ teamName: string | null; representative: string | null; whatsapp: string | null; whatsappVerifiedAt: string | null } | null>(null)
+  const [profile, setProfile] = useState<{ email: string | null; teamName: string | null; representative: string | null; whatsapp: string | null; whatsappVerifiedAt: string | null } | null>(null)
 
   useEffect(() => {
     let active = true
@@ -319,7 +321,7 @@ export function SlotCatalog() {
         qrisImage: res.qrisImage,
         manualFallback: false,
       })
-      setPaymentEmail('')
+      setPaymentEmail(profile?.email ?? '')
       await load()
     } catch (error) {
       toast({
@@ -450,13 +452,15 @@ export function SlotCatalog() {
   function scheduleCard(s: SlotScheduleView) {
     const full = s.remaining <= 0
     const canRegister = s.status === 'BUKA' && !full
+    const canExplainGate = Boolean(s.gateMessage)
     const pct = s.maxSlots > 0 ? Math.min(100, Math.round((s.taken / s.maxSlots) * 100)) : 0
     return (
       <article key={s.id} className="glass flex flex-col gap-3 rounded-2xl p-5">
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0">
             <p className="truncate text-xs font-bold uppercase tracking-widest text-amber-200/80">{s.gameMode === 'BR' ? 'Battle Royal' : 'Clash Squad'} · {s.tournamentName}</p>
-            <p className="text-gold font-display text-lg font-black uppercase">{s.code}</p>
+            <p className="text-gold font-display text-lg font-black uppercase">{s.dailyTier ? `C${s.dailyTier}` : s.code}</p>
+            {s.dailyTier ? <p className="text-[11px] text-zinc-500">Siklus harian · reset 00:00 WIB</p> : null}
           </div>
           <Badge
             variant="outline"
@@ -474,6 +478,7 @@ export function SlotCatalog() {
             <CalendarDays className="h-4 w-4 text-amber-200/70" /> {formatWibDate(s.slotDate)} · {s.slotTime} WIB
           </span>
         </p>
+        {s.gateMessage ? <p className="rounded-lg border border-amber-300/20 bg-amber-300/[0.05] px-3 py-2 text-xs text-amber-100">{s.gateMessage}</p> : null}
         <div className="flex items-baseline gap-2">
           <p className="text-2xl font-black text-amber-200">
             {s.fee > 0 ? `Rp ${formatRupiah(s.fee)}` : 'Gratis'}
@@ -497,12 +502,18 @@ export function SlotCatalog() {
           </div>
         </div>
         <Button
-          disabled={!canRegister}
-          onClick={() => setPicked(s)}
+          disabled={!canRegister && !canExplainGate}
+          onClick={() => {
+            if (canExplainGate) {
+              toast({ title: 'Tier belum terbuka', description: s.gateMessage ?? 'Tunggu tier sebelumnya penuh.' })
+              return
+            }
+            if (canRegister) setPicked(s)
+          }}
           className="btn-gold mt-auto w-full rounded-full border-0 font-black"
         >
           <Ticket className="mr-1.5 h-4 w-4" />
-          {s.status !== 'BUKA' ? 'Jadwal Ditutup' : full ? 'Slot Penuh' : 'Daftar Sekarang'}
+          {canExplainGate ? `Menunggu C${(s.dailyTier ?? 1) - 1} penuh` : s.status !== 'BUKA' ? 'Jadwal Ditutup' : full ? 'Slot Penuh' : 'Daftar Sekarang'}
         </Button>
       </article>
     )
@@ -539,6 +550,11 @@ export function SlotCatalog() {
             Alasan penolakan: {r.rejectReason}
           </p>
         )}
+        {r.allocationNotice && (
+          <p className="mt-3 rounded-xl border border-amber-300/30 bg-amber-300/10 px-3 py-2 text-xs text-amber-100">
+            {r.allocationNotice}
+          </p>
+        )}
         {r.status === 'KEDALUWARSA' && (
           <p className="mt-3 rounded-xl border border-zinc-500/20 bg-zinc-500/10 px-3 py-2 text-xs text-zinc-300">
             Waktu pembayaran sudah habis. Bukti transfer manual tidak dapat dikirim; silakan daftar ulang jika jadwal masih dibuka.
@@ -555,7 +571,7 @@ export function SlotCatalog() {
               <Button
                 size="sm"
                 onClick={() => {
-                  setPaymentEmail('')
+                  setPaymentEmail(profile?.email ?? '')
                   setPayment({
                     registration: r,
                     holdMinutes: config?.holdMinutes ?? 30,
@@ -865,17 +881,23 @@ export function SlotCatalog() {
                 <div className="space-y-2 rounded-xl border border-amber-200/20 bg-amber-200/[0.04] p-3">
                   {config?.paymentGateway !== 'midtrans' && (
                     <>
-                      <Label htmlFor="payment-email" className="text-xs text-zinc-300">Email untuk invoice {paymentGatewayName}</Label>
-                      <Input
-                        id="payment-email"
-                        type="email"
-                        autoComplete="email"
-                        maxLength={255}
-                        value={paymentEmail}
-                        onChange={(event) => setPaymentEmail(event.target.value)}
-                        placeholder="nama@email.com"
-                        className="border-white/10 bg-black/40 text-zinc-100 placeholder:text-zinc-600 focus-visible:ring-amber-300/40"
-                      />
+                      {profile?.email ? (
+                        <p className="text-xs text-zinc-300">Invoice {paymentGatewayName} akan dikirim ke <b className="text-amber-100">{profile.email}</b> (email profil).</p>
+                      ) : (
+                        <>
+                          <Label htmlFor="payment-email" className="text-xs text-zinc-300">Email untuk invoice {paymentGatewayName}</Label>
+                          <Input
+                            id="payment-email"
+                            type="email"
+                            autoComplete="email"
+                            maxLength={255}
+                            value={paymentEmail}
+                            onChange={(event) => setPaymentEmail(event.target.value)}
+                            placeholder="nama@email.com"
+                            className="border-white/10 bg-black/40 text-zinc-100 placeholder:text-zinc-600 focus-visible:ring-amber-300/40"
+                          />
+                        </>
+                      )}
                     </>
                   )}
                   <Button

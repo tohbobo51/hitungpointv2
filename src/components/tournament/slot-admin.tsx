@@ -56,6 +56,8 @@ interface ScheduleView {
   slotDate: string
   slotTime: string
   code: string
+  dailyTier: number | null
+  gateMessage: string | null
   maxSlots: number
   fee: number
   status: 'BUKA' | 'TUTUP'
@@ -76,6 +78,7 @@ interface RegistrationView {
   code: string
   heldUntil: string | null
   overQuota: boolean
+  allocationNotice: string | null
   hasProof: boolean
   proofSentAt: string | null
   decidedAt: string | null
@@ -102,6 +105,11 @@ interface OverviewConfig {
   hasQris: boolean
   holdMinutes: number
   maxPerUser: number
+  dailyEnabled: boolean
+  dailyTournamentId: string | null
+  dailySlotTime: string
+  dailyGameMode: 'BR' | 'CS'
+  dailyFee: number
 }
 
 interface ConfigView extends OverviewConfig {
@@ -219,12 +227,22 @@ export function SlotAdmin({ tournaments, selectedTournamentId, onDataChanged }: 
     hasQris: false,
     holdMinutes: 30,
     maxPerUser: 0,
+    dailyEnabled: false,
+    dailyTournamentId: null,
+    dailySlotTime: '20:00',
+    dailyGameMode: 'BR',
+    dailyFee: 0,
   })
   const [merchantDraft, setMerchantDraft] = useState('')
   const [qrisImage, setQrisImage] = useState<string | null>(null)
   const [qrisDraft, setQrisDraft] = useState<string | null | undefined>(undefined)
   const [holdMinutes, setHoldMinutes] = useState('30')
   const [maxPerUser, setMaxPerUser] = useState('0')
+  const [dailyEnabled, setDailyEnabled] = useState(false)
+  const [dailyTournamentId, setDailyTournamentId] = useState('')
+  const [dailySlotTime, setDailySlotTime] = useState('20:00')
+  const [dailyGameMode, setDailyGameMode] = useState<'BR' | 'CS'>('BR')
+  const [dailyFee, setDailyFee] = useState('')
   const [savingConfig, setSavingConfig] = useState(false)
   const [qrisBusy, setQrisBusy] = useState(false)
   const qrisInputRef = useRef<HTMLInputElement>(null)
@@ -275,7 +293,7 @@ export function SlotAdmin({ tournaments, selectedTournamentId, onDataChanged }: 
           api<ConfigView>('/api/admin/slots/config'),
         ])
         setSchedules(overview.schedules)
-        setSaved(overview.config)
+        setSaved({ ...overview.config, ...config })
         setQrisImage(config.qrisImage || null)
         // Jangan menimpa isian yang belum disimpan saat muat ulang otomatis
         if (!primedRef.current || options.resetDrafts) {
@@ -283,6 +301,11 @@ export function SlotAdmin({ tournaments, selectedTournamentId, onDataChanged }: 
           setMerchantDraft(overview.config.merchantName)
           setHoldMinutes(String(overview.config.holdMinutes))
           setMaxPerUser(String(overview.config.maxPerUser))
+          setDailyEnabled(config.dailyEnabled)
+          setDailyTournamentId(config.dailyTournamentId ?? '')
+          setDailySlotTime(config.dailySlotTime)
+          setDailyGameMode(config.dailyGameMode)
+          setDailyFee(String(config.dailyFee || ''))
         }
         if (openIdRef.current) await loadRegistrations(openIdRef.current, true)
       } catch (error) {
@@ -311,6 +334,11 @@ export function SlotAdmin({ tournaments, selectedTournamentId, onDataChanged }: 
     merchantDraft.trim() !== saved.merchantName ||
     Number(holdMinutes) !== saved.holdMinutes ||
     Number(maxPerUser) !== saved.maxPerUser ||
+    dailyEnabled !== saved.dailyEnabled ||
+    dailyTournamentId !== (saved.dailyTournamentId ?? '') ||
+    dailySlotTime !== saved.dailySlotTime ||
+    dailyGameMode !== saved.dailyGameMode ||
+    Number(dailyFee || 0) !== saved.dailyFee ||
     qrisDraft !== undefined
 
   async function saveConfig() {
@@ -320,6 +348,11 @@ export function SlotAdmin({ tournaments, selectedTournamentId, onDataChanged }: 
         merchantName: merchantDraft.trim(),
         holdMinutes: Number(holdMinutes),
         maxPerUser: Number(maxPerUser),
+        dailyEnabled,
+        dailyTournamentId: dailyTournamentId || null,
+        dailySlotTime,
+        dailyGameMode,
+        dailyFee: Number(digitsOnly(dailyFee) || 0),
       }
       if (qrisDraft !== undefined) body.qrisImage = qrisDraft
       const result = await api<ConfigView>('/api/admin/slots/config', {
@@ -638,6 +671,40 @@ export function SlotAdmin({ tournaments, selectedTournamentId, onDataChanged }: 
             </Field>
           </div>
 
+          <div className="space-y-3 rounded-xl border border-amber-300/20 bg-amber-300/[0.04] p-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h4 className="text-sm font-bold text-amber-100">Siklus C-tier harian</h4>
+                <p className="text-xs text-zinc-400">Pendaftaran tersedia 24 jam; urutan tier dan kuota direset pukul 00:00 WIB.</p>
+              </div>
+              <label className="inline-flex cursor-pointer items-center gap-2 text-sm font-bold text-zinc-200">
+                <input type="checkbox" checked={dailyEnabled} onChange={(e) => setDailyEnabled(e.target.checked)} className="h-4 w-4 accent-amber-400" />
+                {dailyEnabled ? 'ON' : 'OFF'}
+              </label>
+            </div>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Field label="Seri tujuan">
+                <select value={dailyTournamentId} onChange={(e) => setDailyTournamentId(e.target.value)} className={`h-9 w-full rounded-md border px-3 text-sm ${INPUT_CLASS}`}>
+                  <option value="">— pilih seri —</option>
+                  {tournaments.filter((t) => t.status !== 'SELESAI').map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+                </select>
+              </Field>
+              <Field label="Jam pertandingan (WIB)" hint="Jam pertandingan; formulir pendaftaran tetap terbuka 24 jam.">
+                <Input type="time" value={dailySlotTime} onChange={(e) => setDailySlotTime(e.target.value)} className={INPUT_CLASS} />
+              </Field>
+              <Field label="Mode permainan">
+                <select value={dailyGameMode} onChange={(e) => setDailyGameMode(e.target.value === 'CS' ? 'CS' : 'BR')} className={`h-9 w-full rounded-md border px-3 text-sm ${INPUT_CLASS}`}>
+                  <option value="BR">Battle Royal — 12 tim per tier</option>
+                  <option value="CS">Clash Squad — 4 tim per tier</option>
+                </select>
+              </Field>
+              <Field label="Biaya per tim (Rp)">
+                <Input value={dailyFee} onChange={(e) => setDailyFee(digitsOnly(e.target.value))} inputMode="numeric" placeholder="25000" className={INPUT_CLASS} />
+              </Field>
+            </div>
+            {dailyEnabled ? <p className="text-xs text-emerald-200">ON — C1 tersedia sekarang; tier berikutnya terbuka mengikuti kapasitas pembayaran.</p> : <p className="text-xs text-zinc-400">OFF — peserta tidak dapat mendaftar ke siklus harian.</p>}
+          </div>
+
           <Button
             type="button"
             onClick={() => void saveConfig()}
@@ -801,7 +868,7 @@ export function SlotAdmin({ tournaments, selectedTournamentId, onDataChanged }: 
                           {schedule.tournamentName}
                         </p>
                         <p className="text-[10px] font-black uppercase tracking-[0.2em] text-amber-200">{schedule.gameMode === 'BR' ? 'Battle Royal' : 'Clash Squad'}</p>
-                        <p className="truncate text-base font-bold text-zinc-100">{schedule.code}</p>
+                        <p className="truncate text-base font-bold text-zinc-100">{schedule.dailyTier ? `C${schedule.dailyTier} · ${schedule.code}` : schedule.code}</p>
                         <p className="text-xs text-zinc-400">{whenText(schedule.slotDate, schedule.slotTime)}</p>
                         <p className="mt-1 break-all font-mono text-[10px] text-zinc-500">ID jadwal bot: {schedule.id}</p>
                       </div>
@@ -839,8 +906,9 @@ export function SlotAdmin({ tournaments, selectedTournamentId, onDataChanged }: 
                         type="button"
                         size="sm"
                         variant="outline"
-                        disabled={scheduleBusyId === schedule.id}
+                        disabled={scheduleBusyId === schedule.id || schedule.dailyTier !== null}
                         onClick={() => void toggleSchedule(schedule)}
+                        title={schedule.dailyTier !== null ? 'Status C-tier harian mengikuti pembayaran dan reset WIB secara otomatis.' : undefined}
                         className={
                           schedule.status === 'BUKA'
                             ? 'border-red-300/30 bg-black/30 text-red-200 hover:bg-red-400/10 hover:text-red-100'
@@ -850,7 +918,7 @@ export function SlotAdmin({ tournaments, selectedTournamentId, onDataChanged }: 
                         {scheduleBusyId === schedule.id ? (
                           <LoaderCircle className="mr-2 h-4 w-4 animate-spin" />
                         ) : null}
-                        {schedule.status === 'BUKA' ? 'Tutup' : 'Buka'}
+                        {schedule.dailyTier !== null ? 'Otomatis' : schedule.status === 'BUKA' ? 'Tutup' : 'Buka'}
                       </Button>
                       <Button
                         type="button"
@@ -916,6 +984,7 @@ export function SlotAdmin({ tournaments, selectedTournamentId, onDataChanged }: 
                                     : ''}
                                   {reg.hasProof ? ` · bukti dikirim ${stampText(reg.proofSentAt)}` : ''}
                                 </p>
+                                {reg.allocationNotice ? <p className="mt-2 rounded-md border border-amber-300/20 bg-amber-300/5 px-3 py-2 text-xs text-amber-100">{reg.allocationNotice}</p> : null}
 
                                 {reg.status === 'DITOLAK' && reg.rejectReason ? (
                                   <p className="mt-2 rounded-md border border-red-300/20 bg-red-400/10 px-3 py-2 text-xs text-red-200">

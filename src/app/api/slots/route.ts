@@ -38,6 +38,7 @@ export async function GET() {
         hasQris: config.hasQris,
         holdMinutes: config.holdMinutes,
         maxPerUser: config.maxPerUser,
+        dailyEnabled: config.dailyEnabled,
         paymentGateway: getActivePaymentGateway(),
       },
       schedules,

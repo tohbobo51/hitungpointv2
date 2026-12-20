@@ -2,8 +2,8 @@ import { and, eq, ne } from 'drizzle-orm'
 import { NextRequest, NextResponse } from 'next/server'
 import { getDuitkuConfig, verifyDuitkuCallback, type DuitkuCallback } from '@/lib/duitku'
 import { ensureDatabaseSchema } from '@/lib/schema-bootstrap'
-import { duitkuPayments, sessionDb, slotRegistrations } from '@/lib/session-db'
-import { decideRegistration } from '@/lib/slot-service'
+import { duitkuPayments, sessionDb } from '@/lib/session-db'
+import { confirmPaidRegistrationTx, decideRegistration } from '@/lib/slot-service'
 
 export const dynamic = 'force-dynamic'
 
@@ -66,38 +66,17 @@ export async function POST(request: NextRequest) {
       if (!payment) return { found: false as const, autoApprove: false }
       if (String(payment.amount) !== callback.amount) return { amountMismatch: true as const, autoApprove: false }
       if (payment.reference && payment.reference !== callback.reference) return { referenceMismatch: true as const, autoApprove: false }
-      if (payment.status === 'PAID') return { found: true as const, autoApprove: false }
-
-      await tx.update(duitkuPayments).set({
-        status: 'PAID',
-        reference: callback.reference,
-        paymentCode: callback.paymentCode || null,
-        updatedAt: new Date(),
-      }).where(eq(duitkuPayments.id, payment.id))
-
-      const [registration] = await tx.select().from(slotRegistrations)
-        .where(eq(slotRegistrations.id, payment.registrationId)).for('update')
-      if (!registration) return { found: true as const, autoApprove: false }
-      if (registration.status === 'DITERIMA') return { found: true as const, autoApprove: false }
-
-      if (registration.status === 'MENUNGGU_BUKTI' || registration.status === 'KEDALUWARSA') {
-        const now = new Date()
-        const slotStillHeld = registration.status === 'MENUNGGU_BUKTI'
-          && registration.heldUntil !== null
-          && registration.heldUntil.getTime() > now.getTime()
-        await tx.update(slotRegistrations).set({
-          status: 'MENUNGGU_VERIFIKASI',
-          heldUntil: null,
-          overQuota: !slotStillHeld,
-          proofSentAt: now,
-          updatedAt: now,
-        }).where(eq(slotRegistrations.id, registration.id))
-        return { found: true as const, autoApprove: slotStillHeld, registrationId: registration.id }
+      if (payment.status !== 'PAID') {
+        await tx.update(duitkuPayments).set({
+          status: 'PAID',
+          reference: callback.reference,
+          paymentCode: callback.paymentCode || null,
+          updatedAt: new Date(),
+        }).where(eq(duitkuPayments.id, payment.id))
       }
-      if (registration.status === 'MENUNGGU_VERIFIKASI') {
-        return { found: true as const, autoApprove: true, registrationId: registration.id }
-      }
-      return { found: true as const, autoApprove: false }
+
+      const allocation = await confirmPaidRegistrationTx(tx, payment.registrationId)
+      return { found: true as const, autoApprove: allocation.autoApprove, registrationId: payment.registrationId, allocationNotice: allocation.allocationNotice }
     })
 
     if ('found' in outcome && !outcome.found) {

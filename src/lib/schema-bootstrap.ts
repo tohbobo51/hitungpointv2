@@ -214,9 +214,19 @@ CREATE TABLE IF NOT EXISTS "SlotConfig" (
   "qrisUpdatedAt" TIMESTAMP(3),
   "holdMinutes" INTEGER NOT NULL DEFAULT 30,
   "maxPerUser" INTEGER NOT NULL DEFAULT 0,
+  "dailyEnabled" BOOLEAN NOT NULL DEFAULT false,
+  "dailyTournamentId" TEXT,
+  "dailySlotTime" TEXT NOT NULL DEFAULT '20:00',
+  "dailyGameMode" TEXT NOT NULL DEFAULT 'BR',
+  "dailyFee" INTEGER NOT NULL DEFAULT 0,
   "updatedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
   CONSTRAINT "SlotConfig_pkey" PRIMARY KEY ("id")
 );
+ALTER TABLE "SlotConfig" ADD COLUMN IF NOT EXISTS "dailyEnabled" BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE "SlotConfig" ADD COLUMN IF NOT EXISTS "dailyTournamentId" TEXT;
+ALTER TABLE "SlotConfig" ADD COLUMN IF NOT EXISTS "dailySlotTime" TEXT NOT NULL DEFAULT '20:00';
+ALTER TABLE "SlotConfig" ADD COLUMN IF NOT EXISTS "dailyGameMode" TEXT NOT NULL DEFAULT 'BR';
+ALTER TABLE "SlotConfig" ADD COLUMN IF NOT EXISTS "dailyFee" INTEGER NOT NULL DEFAULT 0;
 CREATE TABLE IF NOT EXISTS "SlotSchedule" (
   "id" TEXT NOT NULL,
   "tournamentId" TEXT NOT NULL,
@@ -234,6 +244,10 @@ CREATE INDEX IF NOT EXISTS "SlotSchedule_tournamentId_idx" ON "SlotSchedule"("to
 CREATE INDEX IF NOT EXISTS "SlotSchedule_status_idx" ON "SlotSchedule"("status");
 CREATE INDEX IF NOT EXISTS "SlotSchedule_slotDate_slotTime_idx" ON "SlotSchedule"("slotDate", "slotTime");
 ALTER TABLE "SlotSchedule" ADD COLUMN IF NOT EXISTS "gameMode" TEXT NOT NULL DEFAULT 'BR';
+ALTER TABLE "SlotSchedule" ADD COLUMN IF NOT EXISTS "dailyTier" INTEGER;
+CREATE UNIQUE INDEX IF NOT EXISTS "SlotSchedule_dailyTier_key"
+  ON "SlotSchedule"("slotDate", "tournamentId", "gameMode", "dailyTier")
+  WHERE "dailyTier" IS NOT NULL;
 CREATE INDEX IF NOT EXISTS "SlotSchedule_gameMode_status_idx" ON "SlotSchedule"("gameMode", "status");
 CREATE TABLE IF NOT EXISTS "SlotRegistration" (
   "id" TEXT NOT NULL,
@@ -263,6 +277,9 @@ CREATE TABLE IF NOT EXISTS "SlotRegistration" (
   CONSTRAINT "SlotRegistration_pkey" PRIMARY KEY ("id")
 );
 ALTER TABLE "SlotRegistration" ADD COLUMN IF NOT EXISTS "whatsappNumber" TEXT;
+ALTER TABLE "SlotRegistration" ADD COLUMN IF NOT EXISTS "paidAt" TIMESTAMP(3);
+ALTER TABLE "SlotRegistration" ADD COLUMN IF NOT EXISTS "originalScheduleId" TEXT;
+ALTER TABLE "SlotRegistration" ADD COLUMN IF NOT EXISTS "allocationNotice" TEXT;
 CREATE UNIQUE INDEX IF NOT EXISTS "SlotRegistration_code_key" ON "SlotRegistration"("code");
 CREATE INDEX IF NOT EXISTS "SlotRegistration_scheduleId_status_idx"
   ON "SlotRegistration"("scheduleId", "status");

@@ -15,7 +15,9 @@ export async function POST(request: NextRequest) {
   if (!schema.ok) return NextResponse.json({ error: 'Database pembayaran belum siap.' }, { status: 503 })
   const body = await request.json().catch(() => null) as { code?: unknown; email?: unknown } | null
   const code = typeof body?.code === 'string' ? body.code.trim().toUpperCase() : ''
-  const email = typeof body?.email === 'string' ? body.email.trim() : ''
+  const profileEmail = typeof user.email === 'string' ? user.email.trim() : ''
+  const requestedEmail = typeof body?.email === 'string' ? body.email.trim() : ''
+  const email = profileEmail || requestedEmail
   if (!/^[A-HJ-NP-Z2-9]{6}$/.test(code)) return NextResponse.json({ error: 'Kode pendaftaran tidak valid.' }, { status: 400 })
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 255) return NextResponse.json({ error: 'Masukkan email yang valid untuk pembayaran iPaymu.' }, { status: 400 })
   let pending: { id: string; referenceId: string; registrationId: string; amount: number; teamName: string; phone?: string; url?: string | null }
