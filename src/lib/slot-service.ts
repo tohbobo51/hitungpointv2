@@ -448,8 +448,8 @@ export async function describeAvailability(schedules: SlotScheduleView[]): Promi
     let reason = 'Ditutup admin'
     if (cycle) {
       if ((cycle.closedDates ?? []).includes(s.slotDate)) reason = 'Tanggal ini ditutup admin'
-      else if (minuteOfDay > registrationCloseMinute(cycle.slotTime)) reason = `Pendaftaran tutup, lewat jam main ${cycle.slotTime}+15 menit. Buka lagi 00.00 WIB`
-      else if (!(cycle.openHours ?? []).includes(wib.getUTCHours())) reason = 'Pendaftaran sedang ditutup admin pada jam ini'
+      else if (minuteOfDay > registrationCloseMinute(cycle.slotTime)) reason = `Lewat jam main ${cycle.slotTime}+15 mnt, buka lagi 00.00 WIB`
+      else if (!(cycle.openHours ?? []).includes(wib.getUTCHours())) reason = 'Ditutup admin pada jam ini'
     }
     result.set(s.id, { open: false, reason })
   }
