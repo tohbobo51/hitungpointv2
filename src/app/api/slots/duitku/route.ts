@@ -29,7 +29,7 @@ export async function POST(request: NextRequest) {
 
   const body = await request.json().catch(() => null) as { code?: unknown; email?: unknown } | null
   const code = typeof body?.code === 'string' ? body.code.trim().toUpperCase() : ''
-  const email = typeof body?.email === 'string' ? body.email.trim() : ''
+  const email = (typeof body?.email === 'string' && body.email.trim() ? body.email.trim() : String(user.email ?? '')).trim()
   if (!/^[A-HJ-NP-Z2-9]{6}$/.test(code)) return NextResponse.json({ error: 'Kode pendaftaran tidak valid.' }, { status: 400 })
   if (!validEmail(email)) return NextResponse.json({ error: 'Masukkan alamat email yang valid untuk invoice Duitku.' }, { status: 400 })
 

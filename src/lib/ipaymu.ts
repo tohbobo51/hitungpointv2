@@ -82,10 +82,26 @@ export function parseIpaymuCallbackBody(raw: string, contentType: string): Recor
   }
 }
 
-export function verifyIpaymuCallback(body: Record<string, unknown>, signature: string, va: string): boolean {
+/** PHP json_encode escapes "/" as "\/" and non-ASCII as \uXXXX; iPaymu signs that exact string. */
+function phpStyleJson(json: string): string {
+  return json.replace(/\//g, '\\/').replace(/[\u0080-\uffff]/g, ch => `\\u${ch.charCodeAt(0).toString(16).padStart(4, '0')}`)
+}
+
+function signatureMatches(payload: string, key: string, received: Buffer): boolean {
+  const expected = createHmac('sha256', key).update(payload).digest()
+  return received.length === expected.length && timingSafeEqual(received, expected)
+}
+
+/**
+ * Verifies X-Signature. The secret is the merchant VA, but some iPaymu accounts sign with the
+ * API key, and the JSON may be serialized PHP-style (escaped slashes), so each combination is tried.
+ */
+export function verifyIpaymuCallback(body: Record<string, unknown>, signature: string, va: string, apiKey?: string): boolean {
   if (!signature || !va) return false
-  const expected = createHmac('sha256', va).update(sortedJson(body)).digest()
   let received: Buffer
   try { received = Buffer.from(signature.trim(), 'hex') } catch { return false }
-  return received.length === expected.length && timingSafeEqual(received, expected)
+  const plain = sortedJson(body)
+  const payloads = [plain, phpStyleJson(plain)]
+  const keys = [va, ...(apiKey ? [apiKey] : [])]
+  return keys.some(key => payloads.some(payload => signatureMatches(payload, key, received)))
 }
