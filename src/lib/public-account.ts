@@ -404,6 +404,8 @@ export type OwnerAction =
   | { action: 'unban' }
   | { action: 'set_username'; username: string }
   | { action: 'set_role'; role: string }
+  | { action: 'verify_whatsapp'; phone?: string }
+  | { action: 'reset_wa_cooldown' }
 
 export async function ownerUpdateMember(actorId: string, targetId: string, input: OwnerAction) {
   await ensurePublicAccountSchema()
@@ -411,7 +413,7 @@ export async function ownerUpdateMember(actorId: string, targetId: string, input
   if (!target.rowCount) throw new Error('account_not_found')
   const row = target.rows[0]
   const targetIsOwner = row.role === 'OWNER' || row.email === OWNER_EMAIL
-  if (targetIsOwner && input.action !== 'set_username') throw new Error('owner_protected')
+  if (targetIsOwner && input.action !== 'set_username' && input.action !== 'verify_whatsapp' && input.action !== 'reset_wa_cooldown') throw new Error('owner_protected')
   if (actorId === targetId && (input.action === 'ban' || input.action === 'set_role')) throw new Error('self_action')
 
   try {
@@ -427,9 +429,34 @@ export async function ownerUpdateMember(actorId: string, targetId: string, input
     } else if (input.action === 'set_role') {
       if (input.role !== 'ADMIN' && input.role !== 'SCORING' && input.role !== 'USER') throw new Error('invalid_role')
       await pool.query('UPDATE public_member.users SET role=$1 WHERE id=$2', [input.role, targetId])
+    } else if (input.action === 'verify_whatsapp') {
+      const current = await pool.query('SELECT whatsapp FROM public_member.users WHERE id=$1', [targetId])
+      const phone = normalizeMemberWhatsapp(input.phone?.trim() || current.rows[0]?.whatsapp || '')
+      if (!phone) throw new Error('invalid_whatsapp')
+      const client = await pool.connect()
+      try {
+        await client.query('BEGIN')
+        const dup = await client.query('SELECT id FROM public_member.users WHERE whatsapp=$1 AND whatsapp_verified_at IS NOT NULL AND id<>$2 LIMIT 1', [phone, targetId])
+        if (dup.rowCount) throw new Error('whatsapp_in_use')
+        await client.query('UPDATE public_member.users SET whatsapp=$1,whatsapp_verified_at=now() WHERE id=$2', [phone, targetId])
+        await client.query("UPDATE public_member.auth_challenges SET consumed_at=now() WHERE user_id=$1 AND kind='WHATSAPP_OTP' AND consumed_at IS NULL", [targetId])
+        await client.query(`UPDATE "SlotRegistration" SET "chatId"=$1,"userId"=$1
+          WHERE provider='web' AND regexp_replace(coalesce("whatsappNumber",''),'[^0-9]','','g') IN ($2,$3,$4)`, [targetId, phone, `0${phone.slice(2)}`, phone.slice(2)])
+        await client.query('COMMIT')
+      } catch (error) {
+        await client.query('ROLLBACK').catch(() => {})
+        throw error
+      } finally { client.release() }
+    } else if (input.action === 'reset_wa_cooldown') {
+      // Hapus jeda 1 menit + jatah 3x/jam akun ini (dan nomor yang pernah dipakai), serta riwayat kirim 1 jam terakhir.
+      const phones = await pool.query("SELECT DISTINCT subject FROM public_member.auth_challenges WHERE user_id=$1 AND kind='WHATSAPP_OTP'", [targetId])
+      const wa = await pool.query('SELECT whatsapp FROM public_member.users WHERE id=$1', [targetId])
+      const subjects = [...phones.rows.map((r: { subject: string }) => r.subject), normalizeMemberWhatsapp(wa.rows[0]?.whatsapp || '')].filter(Boolean) as string[]
+      await pool.query("DELETE FROM public_member.rate_limits WHERE (bucket IN ('wa-otp-resend','wa-otp-account') AND subject_hash=$1) OR (bucket='wa-otp-phone' AND subject_hash = ANY($2::text[]))", [hash(targetId), subjects.map(hash)])
+      await pool.query("DELETE FROM public_member.auth_challenges WHERE user_id=$1 AND kind='WHATSAPP_OTP' AND created_at > now()-interval '1 hour'", [targetId])
     }
   } catch (error) {
-    if ((error as { code?: string }).code === '23505') throw new Error('username_taken')
+    if ((error as { code?: string }).code === '23505') throw new Error(input.action === 'verify_whatsapp' ? 'whatsapp_in_use' : 'username_taken')
     throw error
   }
 }

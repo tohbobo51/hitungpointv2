@@ -10,6 +10,8 @@ const ERRORS: Record<string, [string, number]> = {
   invalid_username: ['Username harus 3–24 karakter: huruf kecil, angka, atau garis bawah.', 400],
   username_taken: ['Username sudah digunakan.', 409],
   invalid_role: ['Role tidak valid.', 400],
+  invalid_whatsapp: ['Nomor WhatsApp tidak valid.', 400],
+  whatsapp_in_use: ['Nomor WhatsApp itu sudah dipakai akun lain.', 409],
   invalid_action: ['Aksi tidak dikenal.', 400],
 }
 
@@ -26,6 +28,8 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
     else if (action === 'unban') input = { action }
     else if (action === 'set_username') input = { action, username: String(body.username ?? '') }
     else if (action === 'set_role') input = { action, role: String(body.role ?? '') }
+    else if (action === 'verify_whatsapp') input = { action, phone: typeof body.phone === 'string' ? body.phone : undefined }
+    else if (action === 'reset_wa_cooldown') input = { action }
     else throw new Error('invalid_action')
     await ownerUpdateMember(me.id, id, input)
     return NextResponse.json({ ok: true })

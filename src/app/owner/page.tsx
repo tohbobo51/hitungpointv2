@@ -7,7 +7,7 @@ import { NeonBackdrop } from '@/components/neon-backdrop'
 type Row = {
   id: string; username: string; email: string; role: 'OWNER' | 'ADMIN' | 'SCORING' | 'USER'
   emailVerified: boolean; bannedAt: string | null; banReason: string | null
-  displayName: string | null; teamName: string | null; whatsapp: string | null; createdAt: string
+  displayName: string | null; teamName: string | null; whatsapp: string | null; whatsappVerifiedAt?: string | null; createdAt: string
 }
 
 const ROLE_BADGE: Record<Row['role'], string> = {
@@ -101,12 +101,15 @@ function UserCard({ row, isMe, onAct }: { row: Row; isMe: boolean; onAct: (row: 
         {banned && <span className="rounded-full border border-rose-500/70 bg-rose-500/15 px-2 py-0.5 text-[10px] font-black uppercase text-rose-200">Diblokir</span>}
         {isMe && <span className="text-[10px] uppercase tracking-wider text-zinc-500">kamu</span>}
       </div>
-      <p className="mt-1 text-xs text-zinc-400">{row.email}{row.displayName ? ` · ${row.displayName}` : ''}{row.teamName ? ` · tim ${row.teamName}` : ''}{row.whatsapp ? ` · ${row.whatsapp}` : ''}</p>
+      <p className="mt-1 text-xs text-zinc-400">{row.email}{row.displayName ? ` · ${row.displayName}` : ''}{row.teamName ? ` · tim ${row.teamName}` : ''}{row.whatsapp ? ` · ${row.whatsapp}` : ''}{row.whatsappVerifiedAt ? ' ✓ terverifikasi' : row.whatsapp ? ' (belum verifikasi)' : ''}</p>
       {banned && row.banReason && <p className="mt-1 text-xs text-rose-300">Alasan: {row.banReason}</p>}
 
       <div className="mt-3 flex flex-wrap items-center gap-2">
         <input value={username} onChange={e => setUsername(e.target.value.toLowerCase())} maxLength={24} className="neon-input !w-44 !py-1.5 text-sm" aria-label={`Username baru untuk ${row.username}`} />
         <button disabled={busy || username === row.username} onClick={() => run({ action: 'set_username', username }, 'Username diganti.')} className="neon-btn-ghost !px-3 !py-1.5 text-xs disabled:opacity-40">Ganti username</button>
+
+        <button disabled={busy} onClick={() => { const phone = window.prompt(`Verifikasi WhatsApp @${row.username} tanpa OTP.\nNomor (kosongkan untuk pakai ${row.whatsapp || 'nomor yang tersimpan'}):`, row.whatsapp ?? ''); if (phone !== null) void run({ action: 'verify_whatsapp', phone }, 'WhatsApp diverifikasi.') }} className="neon-btn-ghost !border-emerald-400/60 !px-3 !py-1.5 text-xs text-emerald-200">Verifikasi WA</button>
+        <button disabled={busy} onClick={() => { if (window.confirm(`Reset cooldown & batas kirim kode WA untuk @${row.username}?`)) void run({ action: 'reset_wa_cooldown' }, 'Cooldown kirim kode di-reset.') }} className="neon-btn-ghost !px-3 !py-1.5 text-xs">Reset cooldown WA</button>
 
         {!isOwner && !isMe && <>
           <select value={row.role} disabled={busy} onChange={e => run({ action: 'set_role', role: e.target.value }, 'Role diperbarui.')} className="neon-input !w-36 !py-1.5 text-sm" aria-label="Role">
