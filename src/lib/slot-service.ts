@@ -1014,6 +1014,15 @@ export async function decideRegistration(
   const record = await getRegistrationRecord(id)
   if (!record) throw new SlotError('Pendaftaran tidak ditemukan.', 'TIDAK_ADA')
   if (decision === 'TERIMA' && record.whatsappNumber) {
+    const schedule = await getSchedule(record.scheduleId)
+    const acceptedRegistrations = (await listRegistrationsForAdmin(record.scheduleId))
+      .filter((registration) => registration.status === 'DITERIMA')
+      .map((registration) => ({
+        registrationId: registration.id,
+        teamName: registration.teamName,
+        representative: registration.representative,
+        whatsappNumber: registration.whatsappNumber,
+      }))
     const webhookUrl = process.env.BOTWA_WEBHOOK_URL?.trim()
     const webhookToken = process.env.BOTWA_WEBHOOK_TOKEN?.trim()
     if (webhookUrl && webhookToken) {
@@ -1029,6 +1038,11 @@ export async function decideRegistration(
             teamName: record.teamName,
             representative: record.representative,
             whatsappNumber: record.whatsappNumber,
+            registrationStatus: record.status,
+            paymentStatus: 'TERVERIFIKASI',
+            scheduleFull: Boolean(schedule && schedule.accepted >= schedule.maxSlots),
+            scheduleCapacity: schedule?.maxSlots,
+            acceptedRegistrations,
           }),
           signal: AbortSignal.timeout(7000),
         })
