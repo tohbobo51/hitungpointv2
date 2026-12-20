@@ -67,7 +67,7 @@ export default function OwnerPage() {
           <Link href="/profil" className="font-semibold text-zinc-300 hover:text-amber-200">Profil saya</Link>
         </nav>
         <h1 className="neon-text font-display text-3xl font-black uppercase tracking-wider">Panel Owner</h1>
-        <p className="mt-1 text-sm text-zinc-400">Kelola anggota: ban/unban, ganti username, dan atur role (Admin, Scoring, atau Anggota biasa).</p>
+        <p className="mt-1 text-sm text-zinc-400">Kelola anggota: ban/unban, ganti username, dan atur role (Admin, Scoring, atau Anggota biasa), dan hapus akun anggota lain.</p>
 
         {allowed === null && <p className="mt-8 text-zinc-400">Memeriksa akses…</p>}
         {allowed === false && <p className="neon-card mt-8 p-6 text-rose-200">Halaman ini khusus owner.</p>}
@@ -120,6 +120,7 @@ function UserCard({ row, isMe, onAct }: { row: Row; isMe: boolean; onAct: (row: 
           {banned
             ? <button disabled={busy} onClick={() => run({ action: 'unban' }, 'Akun di-unban.')} className="neon-btn-ghost !border-emerald-400/60 !px-3 !py-1.5 text-xs text-emerald-200">Unban</button>
             : <button disabled={busy} onClick={() => { const reason = window.prompt(`Ban @${row.username}? Isi alasan (opsional):`); if (reason !== null) void run({ action: 'ban', reason }, 'Akun diblokir.') }} className="neon-btn-ghost !border-rose-400/60 !px-3 !py-1.5 text-xs text-rose-200">Ban</button>}
+          <button disabled={busy} onClick={() => { if (window.confirm(`HAPUS PERMANEN akun @${row.username} (${row.email})?\nSesi login dan data akunnya ikut terhapus. Tindakan ini tidak bisa dibatalkan.`)) void run({ action: 'delete' }, `Akun @${row.username} dihapus.`) }} className="neon-btn-ghost !border-rose-500/70 !bg-rose-500/10 !px-3 !py-1.5 text-xs text-rose-200">Hapus akun</button>
         </>}
       </div>
     </article>

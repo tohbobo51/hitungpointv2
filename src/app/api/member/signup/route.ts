@@ -11,5 +11,13 @@ export async function POST(req: NextRequest) {
     if (!(await captchaOkay(b.captchaToken, ip))) return NextResponse.json({error:'Verifikasi CAPTCHA gagal.'},{status:400})
     await signup({username:String(b.username??''),email:String(b.email??''),password:String(b.password??'')})
     return NextResponse.json({ok:true,message:'Kode verifikasi dikirim ke email.'})
-  } catch(e) { const m=(e as Error).message; const status=m==='account_exists'?202:m==='rate_limited'?429:m==='invalid_input'?400:503; return NextResponse.json({ok:status===202,message:status===202?'Jika data dapat digunakan, kode verifikasi akan dikirim.':undefined,error: status===503?'Layanan email belum tersedia. Coba lagi nanti.':m==='rate_limited'?'Batas pengiriman kode tercapai.':m==='invalid_input'?'Data tidak valid.':undefined},{status}) }
+  } catch(e) {
+    const m=(e as Error).message
+    if (m==='account_exists') return NextResponse.json({ok:true,message:'Jika data dapat digunakan, kode verifikasi akan dikirim.'},{status:202})
+    if (m==='rate_limited') return NextResponse.json({error:'Batas pengiriman kode tercapai. Coba lagi dalam 1 jam.'},{status:429})
+    if (m==='invalid_input') return NextResponse.json({error:'Data tidak valid. Username 3–24 karakter (huruf kecil, angka, _), email benar, password minimal 6 karakter.'},{status:400})
+    console.error('signup_failed', { reason: m })
+    if (m==='email_not_configured'||m==='email_send_failed') return NextResponse.json({error:'Layanan email belum tersedia. Coba lagi nanti.'},{status:503})
+    return NextResponse.json({error:'Pendaftaran gagal diproses di server. Coba lagi sebentar.'},{status:500})
+  }
 }

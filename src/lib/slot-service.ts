@@ -422,6 +422,40 @@ async function scheduleViews(rows: ScheduleRow[]): Promise<SlotScheduleView[]> {
   })
 }
 
+export interface ScheduleAvailability {
+  /** true bila peserta bisa mendaftar sekarang */
+  open: boolean
+  /** Penjelasan singkat bila tidak bisa mendaftar (null bila terbuka) */
+  reason: string | null
+}
+
+/** Penjelasan buka/tutup tiap jadwal untuk bot WhatsApp (sama dengan label di halaman Daftar Slot) */
+export async function describeAvailability(schedules: SlotScheduleView[]): Promise<Map<string, ScheduleAvailability>> {
+  const result = new Map<string, ScheduleAvailability>()
+  const cycleIds = Array.from(new Set(schedules.map((s) => s.cycleId).filter((id): id is string => Boolean(id))))
+  const cycles = cycleIds.length
+    ? await sessionDb.select().from(slotCycles).where(inArray(slotCycles.id, cycleIds))
+    : []
+  const cycleById = new Map(cycles.map((c) => [c.id, c]))
+  const wib = new Date(Date.now() + 7 * 3_600_000)
+  const minuteOfDay = wib.getUTCHours() * 60 + wib.getUTCMinutes()
+  for (const s of schedules) {
+    if (s.status === 'BUKA') {
+      result.set(s.id, s.remaining <= 0 ? { open: false, reason: 'Slot penuh' } : { open: true, reason: null })
+      continue
+    }
+    const cycle = s.cycleId ? cycleById.get(s.cycleId) : undefined
+    let reason = 'Ditutup admin'
+    if (cycle) {
+      if ((cycle.closedDates ?? []).includes(s.slotDate)) reason = 'Tanggal ini ditutup admin'
+      else if (minuteOfDay > registrationCloseMinute(cycle.slotTime)) reason = `Pendaftaran tutup, lewat jam main ${cycle.slotTime}+15 menit. Buka lagi 00.00 WIB`
+      else if (!(cycle.openHours ?? []).includes(wib.getUTCHours())) reason = 'Pendaftaran sedang ditutup admin pada jam ini'
+    }
+    result.set(s.id, { open: false, reason })
+  }
+  return result
+}
+
 export interface ScheduleInput {
   tournamentId: string
   slotDate: string
@@ -658,6 +692,22 @@ async function runCycleSync(): Promise<void> {
     .update(slotSchedules)
     .set({ status: 'TUTUP', updatedAt: new Date() })
     .where(and(isNotNull(slotSchedules.cycleId), lt(slotSchedules.slotDate, date), eq(slotSchedules.status, 'BUKA')))
+  // Reset hari: pendaftar hari-hari sebelumnya (termasuk yang berhasil/DITERIMA) dihapus supaya daftar tidak penuh.
+  // Yang masih MENUNGGU_VERIFIKASI dibiarkan agar bukti bayar peserta tidak hilang sebelum admin memutuskan.
+  const pastSchedules = await sessionDb
+    .select({ id: slotSchedules.id })
+    .from(slotSchedules)
+    .where(and(isNotNull(slotSchedules.cycleId), lt(slotSchedules.slotDate, date)))
+  if (pastSchedules.length > 0) {
+    await sessionDb
+      .delete(slotRegistrations)
+      .where(
+        and(
+          inArray(slotRegistrations.scheduleId, pastSchedules.map((row) => row.id)),
+          ne(slotRegistrations.status, 'MENUNGGU_VERIFIKASI')
+        )
+      )
+  }
   const existing = await sessionDb
     .select()
     .from(slotSchedules)
@@ -983,9 +1033,11 @@ export async function findProofTargets(provider: string, chatId: string): Promis
 export function normalizeWhatsappNumber(raw: unknown): string | null {
   const source = String(raw ?? '').trim()
   if (!source) return null
+  // Spasi, tanda -, titik, kurung, dan + tidak berpengaruh; "+62 0812…" dan "0812…" dianggap sama
   let digits = source.replace(/\D/g, '')
   if (source.startsWith('00')) digits = digits.slice(2)
-  else if (digits.startsWith('0')) digits = `62${digits.slice(1)}`
+  if (digits.startsWith('62')) digits = `62${digits.slice(2).replace(/^0+/, '')}`
+  else if (digits.startsWith('0')) digits = `62${digits.replace(/^0+/, '')}`
   else if (digits.startsWith('8')) digits = `62${digits}`
   if (digits.length < 10 || digits.length > 15 || digits.startsWith('0')) return null
   return `+${digits}`
@@ -1478,6 +1530,34 @@ export interface ExpiredSlot {
  */
 export async function expireStaleRegistrations(): Promise<ExpiredSlot[]> {
   const now = new Date()
+  const rows = await expireStaleRegistrationsInner(now)
+  await purgeStaleRegistrations(now).catch((error) => console.error('Pembersihan pendaftaran lama gagal:', error))
+  return rows
+}
+
+/** Berapa lama pendaftaran batal/kedaluwarsa/belum bayar dibiarkan sebelum dihapus otomatis */
+export const STALE_REGISTRATION_TTL_MS = 60 * 60 * 1000
+
+/**
+ * Hapus pendaftaran DIBATALKAN / KEDALUWARSA yang sudah lebih dari 1 jam sejak berubah status,
+ * dan pendaftaran yang masih MENUNGGU_BUKTI lebih dari 1 jam sejak dibuat. Yang sudah mengirim bukti
+ * (MENUNGGU_VERIFIKASI) tidak pernah dihapus otomatis supaya pembayaran peserta tidak hilang.
+ */
+export async function purgeStaleRegistrations(now: Date = new Date()): Promise<number> {
+  const cutoff = new Date(now.getTime() - STALE_REGISTRATION_TTL_MS)
+  const removed = await sessionDb
+    .delete(slotRegistrations)
+    .where(
+      or(
+        and(inArray(slotRegistrations.status, ['DIBATALKAN', 'KEDALUWARSA']), lt(slotRegistrations.updatedAt, cutoff)),
+        and(eq(slotRegistrations.status, 'MENUNGGU_BUKTI'), lt(slotRegistrations.createdAt, cutoff))
+      )
+    )
+    .returning({ id: slotRegistrations.id })
+  return removed.length
+}
+
+async function expireStaleRegistrationsInner(now: Date): Promise<ExpiredSlot[]> {
   const rows = await sessionDb
     .update(slotRegistrations)
     .set({ status: 'KEDALUWARSA', updatedAt: now })

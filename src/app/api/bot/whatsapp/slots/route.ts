@@ -1,6 +1,6 @@
 import { timingSafeEqual } from 'node:crypto'
 import { NextRequest, NextResponse } from 'next/server'
-import { attachProof, expireStaleRegistrations, getSchedule, getSlotConfig, listMyRegistrations, listSchedules, normalizeWhatsappNumber, parseTeamInput, registerSlot, SlotError } from '@/lib/slot-service'
+import { attachProof, describeAvailability, expireStaleRegistrations, getSchedule, getSlotConfig, listMyRegistrations, listSchedules, normalizeWhatsappNumber, parseTeamInput, registerSlot, SlotError } from '@/lib/slot-service'
 import { notifyAdminsOfProof } from '@/lib/bot-slots'
 import { ensureDatabaseSchema } from '@/lib/schema-bootstrap'
 import { publicRegistrationView } from '@/app/api/slots/_shared'
@@ -32,9 +32,14 @@ export async function GET(request: NextRequest) {
     if (scheduleId) {
       const schedule = await getSchedule(scheduleId)
       if (!schedule) return NextResponse.json({ error: 'ID jadwal tidak ditemukan di website.' }, { status: 404 })
-      return NextResponse.json({ schedule })
+      const availability = (await describeAvailability([schedule])).get(schedule.id)
+      return NextResponse.json({ schedule: { ...schedule, open: availability?.open ?? false, closedReason: availability?.reason ?? null } })
     }
-    const [schedules, config] = await Promise.all([listSchedules({ onlyOpen: true }), getSlotConfig()])
+    // all=1: bot menampilkan juga jadwal yang tutup/penuh beserta alasannya (sama seperti halaman Daftar Slot)
+    const wantsAll = request.nextUrl.searchParams.get('all') === '1'
+    const [rawSchedules, config] = await Promise.all([listSchedules({ onlyOpen: !wantsAll }), getSlotConfig()])
+    const availability = await describeAvailability(rawSchedules)
+    const schedules = rawSchedules.map((s) => ({ ...s, open: availability.get(s.id)?.open ?? false, closedReason: availability.get(s.id)?.reason ?? null }))
     const registrations = owner ? await listMyRegistrations('whatsapp', owner) : []
     return NextResponse.json({
       schedules,

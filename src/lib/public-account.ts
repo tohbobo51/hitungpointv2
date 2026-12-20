@@ -15,6 +15,9 @@ export const OWNER_EMAIL = 'tohbobo51@gmail.com'
 export const MEMBER_ROLES = ['OWNER', 'ADMIN', 'SCORING', 'USER'] as const
 export type MemberRole = (typeof MEMBER_ROLES)[number]
 const USERNAME_COOLDOWN_DAYS = 30
+export const MIN_PASSWORD_LENGTH = 6
+const DEFAULT_EMAIL_FROM = 'Booyah Royale <noreply@mail.warungft.my.id>'
+const emailFrom = () => process.env.AUTH_EMAIL_FROM?.trim() || DEFAULT_EMAIL_FROM
 let schemaReady: Promise<void> | undefined
 export async function ensurePublicAccountSchema() {
   schemaReady ??= (async () => {
@@ -111,8 +114,8 @@ export async function captchaOkay(token: string | undefined, ip: string) {
 }
 async function sendVerification(email: string, code: string) {
   const key = process.env.RESEND_API_KEY
-  const from = process.env.AUTH_EMAIL_FROM
-  if (!key || !from) throw new Error('email_not_configured')
+  const from = emailFrom()
+  if (!key) throw new Error('email_not_configured')
   const response = await fetch('https://api.resend.com/emails', {
     method: 'POST', headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
     body: JSON.stringify({ from, to: [email], subject: 'Kode verifikasi akun Booyah Royale', text: `Kode verifikasi Anda: ${code}. Berlaku 10 menit dan hanya dapat digunakan sekali.` }),
@@ -124,7 +127,7 @@ export async function signup(input: { username: string; email: string; password:
   await ensurePublicAccountSchema()
   const username = cleanUsername(input.username)
   const email = input.email.trim().toLowerCase()
-  if (!/^[a-z0-9_]{3,24}$/.test(username) || !/^\S+@\S+\.\S+$/.test(email) || input.password.length < 10 || input.password.length > 128) throw new Error('invalid_input')
+  if (!/^[a-z0-9_]{3,24}$/.test(username) || !/^\S+@\S+\.\S+$/.test(email) || input.password.length < MIN_PASSWORD_LENGTH || input.password.length > 128) throw new Error('invalid_input')
   const client = await pool.connect()
   try {
     await client.query('BEGIN')
@@ -189,10 +192,18 @@ export async function memberSessionForToken(token: string) {
   return res.rows[0] ?? null
 }
 
-export function normalizeMemberWhatsapp(value: string) {
+/** Nomor Indonesia → digit berawalan 62 tanpa 0 ekstra. "+62 0862-7262-2811", "0862 7262 2811", "862-7262-2811" semuanya jadi 628627262811. */
+export function toIndonesianDigits(value: string) {
   let digits = value.replace(/\D/g, '')
-  if (digits.startsWith('0')) digits = `62${digits.slice(1)}`
+  if (value.trim().startsWith('00')) digits = digits.replace(/^00/, '')
+  if (digits.startsWith('62')) digits = `62${digits.slice(2).replace(/^0+/, '')}`
+  else if (digits.startsWith('0')) digits = `62${digits.replace(/^0+/, '')}`
   else if (digits.startsWith('8')) digits = `62${digits}`
+  return digits
+}
+
+export function normalizeMemberWhatsapp(value: string) {
+  const digits = toIndonesianDigits(value)
   return /^62[0-9]{8,13}$/.test(digits) ? digits : null
 }
 
@@ -273,8 +284,8 @@ export async function verifyMemberWhatsapp(userId: string, challengeId: string, 
 
 async function sendPasswordReset(email: string, token: string, challengeId: string) {
   const key = process.env.RESEND_API_KEY
-  const from = process.env.AUTH_EMAIL_FROM
-  if (!key || !from) throw new Error('email_not_configured')
+  const from = emailFrom()
+  if (!key) throw new Error('email_not_configured')
   const base = (process.env.PUBLIC_APP_URL || 'https://warungft.my.id').replace(/\/$/, '')
   const link = `${base}/akun?reset=${encodeURIComponent(challengeId)}&token=${encodeURIComponent(token)}`
   const response = await fetch('https://api.resend.com/emails', {
@@ -303,7 +314,7 @@ export async function requestPasswordReset(emailInput: string) {
 
 export async function completePasswordReset(challengeId: string, token: string, password: string) {
   await ensurePublicAccountSchema()
-  if (!/^[0-9a-f-]{36}$/i.test(challengeId) || token.length < 32 || token.length > 128 || password.length < 10 || password.length > 128) throw new Error('invalid_reset')
+  if (!/^[0-9a-f-]{36}$/i.test(challengeId) || token.length < 32 || token.length > 128 || password.length < MIN_PASSWORD_LENGTH || password.length > 128) throw new Error('invalid_reset')
   const newHash = await hashPassword(password)
   const client = await pool.connect()
   let valid = false
@@ -406,6 +417,7 @@ export type OwnerAction =
   | { action: 'set_role'; role: string }
   | { action: 'verify_whatsapp'; phone?: string }
   | { action: 'reset_wa_cooldown' }
+  | { action: 'delete' }
 
 export async function ownerUpdateMember(actorId: string, targetId: string, input: OwnerAction) {
   await ensurePublicAccountSchema()
@@ -414,10 +426,13 @@ export async function ownerUpdateMember(actorId: string, targetId: string, input
   const row = target.rows[0]
   const targetIsOwner = row.role === 'OWNER' || row.email === OWNER_EMAIL
   if (targetIsOwner && input.action !== 'set_username' && input.action !== 'verify_whatsapp' && input.action !== 'reset_wa_cooldown') throw new Error('owner_protected')
-  if (actorId === targetId && (input.action === 'ban' || input.action === 'set_role')) throw new Error('self_action')
+  if (actorId === targetId && (input.action === 'ban' || input.action === 'set_role' || input.action === 'delete')) throw new Error('self_action')
 
   try {
-    if (input.action === 'ban') {
+    if (input.action === 'delete') {
+      // Sesi, kode verifikasi, dan tantangan login ikut terhapus (ON DELETE CASCADE)
+      await pool.query('DELETE FROM public_member.users WHERE id=$1', [targetId])
+    } else if (input.action === 'ban') {
       await pool.query('UPDATE public_member.users SET banned_at=now(),ban_reason=$2 WHERE id=$1', [targetId, clip(input.reason, 200) || null])
       await pool.query('UPDATE public_member.sessions SET revoked_at=now() WHERE user_id=$1 AND revoked_at IS NULL', [targetId])
     } else if (input.action === 'unban') {

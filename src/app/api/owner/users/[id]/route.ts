@@ -5,7 +5,7 @@ export const dynamic = 'force-dynamic'
 
 const ERRORS: Record<string, [string, number]> = {
   account_not_found: ['Akun tidak ditemukan.', 404],
-  owner_protected: ['Akun owner tidak bisa di-ban atau diubah rolenya.', 403],
+  owner_protected: ['Akun owner tidak bisa di-ban, dihapus, atau diubah rolenya.', 403],
   self_action: ['Tidak bisa melakukan aksi ini pada akun sendiri.', 403],
   invalid_username: ['Username harus 3–24 karakter: huruf kecil, angka, atau garis bawah.', 400],
   username_taken: ['Username sudah digunakan.', 409],
@@ -30,6 +30,7 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
     else if (action === 'set_role') input = { action, role: String(body.role ?? '') }
     else if (action === 'verify_whatsapp') input = { action, phone: typeof body.phone === 'string' ? body.phone : undefined }
     else if (action === 'reset_wa_cooldown') input = { action }
+    else if (action === 'delete') input = { action }
     else throw new Error('invalid_action')
     await ownerUpdateMember(me.id, id, input)
     return NextResponse.json({ ok: true })
