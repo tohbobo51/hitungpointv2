@@ -15,7 +15,7 @@ export async function POST(request: NextRequest) {
   const payload = parseIpaymuCallbackBody(raw, request.headers.get('content-type') ?? '')
   if (!payload) return NextResponse.json({error:'Payload callback tidak valid.'},{status:400})
   const signature=request.headers.get('x-signature') ?? request.headers.get('X-Signature') ?? ''
-  if(!verifyIpaymuCallback(payload,signature,config.va)) return NextResponse.json({error:'Signature tidak valid.'},{status:401})
+  if(!verifyIpaymuCallback(payload,signature,config.va,config.apiKey)){ console.error('[ipaymu-callback] signature tidak cocok',{keys:Object.keys(payload).sort().join(','),sigLen:signature.length,contentType:request.headers.get('content-type')}); return NextResponse.json({error:'Signature tidak valid.'},{status:401}) }
   const referenceValue = payload.referenceId ?? payload.reference_id
   const referenceId = typeof referenceValue === 'string' ? referenceValue.trim() : ''
   const status=typeof payload.status==='string'?payload.status.trim().toLowerCase():''
