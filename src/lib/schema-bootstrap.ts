@@ -278,6 +278,7 @@ CREATE TABLE IF NOT EXISTS "SlotRegistration" (
   CONSTRAINT "SlotRegistration_pkey" PRIMARY KEY ("id")
 );
 ALTER TABLE "SlotRegistration" ADD COLUMN IF NOT EXISTS "whatsappNumber" TEXT;
+ALTER TABLE "SlotRegistration" ADD COLUMN IF NOT EXISTS "groupWhatsappNumber" TEXT;
 CREATE UNIQUE INDEX IF NOT EXISTS "SlotRegistration_code_key" ON "SlotRegistration"("code");
 CREATE INDEX IF NOT EXISTS "SlotRegistration_scheduleId_status_idx"
   ON "SlotRegistration"("scheduleId", "status");

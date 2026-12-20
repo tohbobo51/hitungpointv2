@@ -800,6 +800,8 @@ export interface SlotRegistrationRecord {
   teamName: string
   representative: string
   whatsappNumber: string | null
+  /** Nomor lain yang masuk grup menggantikan nomor profil (opsional) */
+  groupWhatsappNumber: string | null
   gameMode: 'BR' | 'CS'
   status: SlotRegStatus
   code: string
@@ -893,6 +895,7 @@ async function registrationRecords(rows: RegistrationRow[]): Promise<SlotRegistr
       teamName: row.teamName,
       representative: row.representative,
       whatsappNumber: row.whatsappNumber,
+      groupWhatsappNumber: row.groupWhatsappNumber ?? null,
       gameMode: s?.gameMode ?? 'BR',
       status: row.status as SlotRegStatus,
       code: row.code,
@@ -998,6 +1001,7 @@ export interface RegisterSlotInput {
   teamName: string
   representative: string
   whatsappNumber?: string | null
+  groupWhatsappNumber?: string | null
 }
 
 export interface RegisterSlotResult {
@@ -1123,6 +1127,7 @@ export async function registerSlot(input: RegisterSlotInput): Promise<RegisterSl
       teamName: input.teamName,
       representative: input.representative,
       whatsappNumber: input.whatsappNumber ?? null,
+      groupWhatsappNumber: input.groupWhatsappNumber ?? null,
       status: 'MENUNGGU_BUKTI',
       code,
       heldUntil,
@@ -1279,7 +1284,7 @@ export async function decideRegistration(
         registrationId: registration.id,
         teamName: registration.teamName,
         representative: registration.representative,
-        whatsappNumber: registration.whatsappNumber,
+        whatsappNumber: registration.groupWhatsappNumber ?? registration.whatsappNumber,
       }))
     const webhookUrl = process.env.BOTWA_WEBHOOK_URL?.trim()
     const webhookToken = process.env.BOTWA_WEBHOOK_TOKEN?.trim()
@@ -1301,7 +1306,7 @@ export async function decideRegistration(
             gameMode: record.gameMode,
             teamName: record.teamName,
             representative: record.representative,
-            whatsappNumber: record.whatsappNumber,
+            whatsappNumber: record.groupWhatsappNumber ?? record.whatsappNumber,
             registrationStatus: record.status,
             paymentStatus: 'TERVERIFIKASI',
             scheduleFull: Boolean(schedule && schedule.accepted >= schedule.maxSlots),

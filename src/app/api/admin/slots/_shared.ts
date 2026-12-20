@@ -21,6 +21,7 @@ export function registrationDto(r: SlotRegistrationRecord) {
     teamName: r.teamName,
     representative: r.representative,
     whatsappNumber: r.whatsappNumber,
+    groupWhatsappNumber: r.groupWhatsappNumber,
     gameMode: r.gameMode,
     status: r.status,
     code: r.code,

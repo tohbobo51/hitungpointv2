@@ -97,6 +97,7 @@ interface RegistrationView {
   teamName: string
   representative: string
   whatsappNumber: string | null
+  groupWhatsappNumber?: string | null
   gameMode: 'BR' | 'CS'
   status: string
   code: string
@@ -949,7 +950,7 @@ export function SlotAdmin({ onDataChanged }: SlotAdminProps) {
                                     </p>
                                     <p className="truncate text-sm font-bold text-zinc-100">{reg.teamName}</p>
                                     <p className="text-xs text-zinc-400">Perwakilan: {reg.representative}</p>
-                                    <p className="text-xs text-zinc-400">WhatsApp: {reg.whatsappNumber ?? 'Belum diisi'}</p>
+                                    <p className="text-xs text-zinc-400">WhatsApp: {reg.whatsappNumber ?? 'Belum diisi'}{reg.groupWhatsappNumber ? ` · masuk grup: ${reg.groupWhatsappNumber}` : ''}</p>
                                   </div>
                                   <StatusBadge status={reg.status} />
                                 </div>

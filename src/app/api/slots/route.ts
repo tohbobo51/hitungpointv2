@@ -69,6 +69,9 @@ export async function POST(request: NextRequest) {
     const submittedNumber = normalizeWhatsappNumber(body?.whatsappNumber)
     if (!scheduleId) return NextResponse.json({ error: 'Jadwal belum dipilih.' }, { status: 400 })
     if (!parsed.ok) return NextResponse.json({ error: parsed.error.replace(/\n/g, ' ') }, { status: 400 })
+    const wantsGroupNumber = typeof body?.groupWhatsappNumber === 'string' && body.groupWhatsappNumber.trim() !== ''
+    const groupWhatsappNumber = wantsGroupNumber ? normalizeWhatsappNumber(body?.groupWhatsappNumber) : null
+    if (wantsGroupNumber && !groupWhatsappNumber) return NextResponse.json({ error: 'Nomor WhatsApp untuk grup tidak valid. Contoh: 0811111111.' }, { status: 400 })
     if (!whatsappNumber || submittedNumber !== whatsappNumber) return NextResponse.json({ error: 'Gunakan nomor WhatsApp yang sudah terverifikasi di profil.' }, { status: 400 })
 
     const owner = webOwner(user.id)
@@ -81,6 +84,7 @@ export async function POST(request: NextRequest) {
       teamName: parsed.value.teamName,
       representative: parsed.value.representative,
       whatsappNumber,
+      groupWhatsappNumber,
     })
     const config = await getSlotConfig()
     return NextResponse.json({
