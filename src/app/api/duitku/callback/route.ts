@@ -3,7 +3,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getDuitkuConfig, verifyDuitkuCallback, type DuitkuCallback } from '@/lib/duitku'
 import { ensureDatabaseSchema } from '@/lib/schema-bootstrap'
 import { duitkuPayments, sessionDb, slotRegistrations } from '@/lib/session-db'
-import { decideRegistration } from '@/lib/slot-service'
+import { autoMoveAndApprove, decideRegistration } from '@/lib/slot-service'
 
 export const dynamic = 'force-dynamic'
 
@@ -92,7 +92,7 @@ export async function POST(request: NextRequest) {
           proofSentAt: now,
           updatedAt: now,
         }).where(eq(slotRegistrations.id, registration.id))
-        return { found: true as const, autoApprove: slotStillHeld, registrationId: registration.id }
+        return { found: true as const, autoApprove: slotStillHeld, overQuotaPaid: !slotStillHeld, registrationId: registration.id }
       }
       if (registration.status === 'MENUNGGU_VERIFIKASI') {
         return { found: true as const, autoApprove: true, registrationId: registration.id }
@@ -119,6 +119,9 @@ export async function POST(request: NextRequest) {
         // Pembayaran sudah terkonfirmasi; pendaftaran tetap menunggu tinjauan admin.
         console.error('Duitku paid but registration needs admin review:', error)
       }
+    }
+    if ('overQuotaPaid' in outcome && outcome.overQuotaPaid && 'registrationId' in outcome && outcome.registrationId) {
+      await autoMoveAndApprove(outcome.registrationId, 'duitku-pindah-otomatis')
     }
     return new NextResponse('OK', { status: 200 })
   } catch (error) {

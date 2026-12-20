@@ -17,7 +17,7 @@
 // ============================================================
 
 import { randomInt } from 'crypto'
-import { and, asc, desc, eq, gt, gte, inArray, isNotNull, lte, or, sql, type SQL } from 'drizzle-orm'
+import { and, asc, desc, eq, gt, gte, inArray, isNotNull, lt, lte, ne, or, sql, type SQL } from 'drizzle-orm'
 import { normalizeName, sanitizeTeamLabel } from '@/lib/roster'
 import { upsertRosterTx } from '@/lib/roster-service'
 import {
@@ -556,10 +556,6 @@ export interface SlotCycleView {
 
 type CycleRow = typeof slotCycles.$inferSelect
 
-function wibHour(date = new Date()): number {
-  return new Date(date.getTime() + 7 * 3_600_000).getUTCHours()
-}
-
 function cleanDates(input: unknown): string[] {
   if (!Array.isArray(input)) return []
   return Array.from(new Set(input.map((v) => String(v ?? '').trim()).filter(isValidSlotDate))).sort().slice(0, 366)
@@ -571,10 +567,29 @@ function cleanHours(input: unknown): number[] {
   return Array.from(new Set(hours)).sort((a, b) => a - b)
 }
 
-/** Dibuka hanya bila bukan tanggal libur DAN jam WIB sekarang ada di daftar jam ON (kosong = tutup semua) */
-function cycleIsOpen(cycle: Pick<CycleRow, 'closedDates' | 'openHours'>, date: string, hour: number): boolean {
+/** Pendaftaran berhenti sekian menit setelah jam main (jam main 20.00 → tutup 20.15) */
+const REGISTRATION_GRACE_MINUTES = 15
+
+/** Menit sejak 00.00 WIB saat pendaftaran siklus ini berhenti (jam main + 15 menit) */
+function registrationCloseMinute(slotTime: string): number {
+  const [h = 0, m = 0] = slotTime.split(':').map(Number)
+  return h * 60 + m + REGISTRATION_GRACE_MINUTES
+}
+
+/**
+ * Dibuka bila: bukan tanggal libur, belum lewat jam main + 15 menit (hari baru dibuka sejak
+ * 00.00 WIB), dan jam WIB sekarang termasuk jam ON (siklus baru: semua jam ON).
+ */
+function cycleIsOpen(
+  cycle: Pick<CycleRow, 'closedDates' | 'openHours' | 'slotTime'>,
+  date: string,
+  now: Date = new Date()
+): boolean {
   if ((cycle.closedDates ?? []).includes(date)) return false
-  return (cycle.openHours ?? []).includes(hour)
+  const wib = new Date(now.getTime() + 7 * 3_600_000)
+  const minuteOfDay = wib.getUTCHours() * 60 + wib.getUTCMinutes()
+  if (minuteOfDay > registrationCloseMinute(cycle.slotTime)) return false
+  return (cycle.openHours ?? []).includes(wib.getUTCHours())
 }
 
 function cycleView(row: CycleRow): SlotCycleView {
@@ -587,7 +602,7 @@ function cycleView(row: CycleRow): SlotCycleView {
     fee: row.fee,
     closedDates: cleanDates(row.closedDates),
     openHours: cleanHours(row.openHours),
-    openNow: cycleIsOpen(row, todayWib(), wibHour()),
+    openNow: cycleIsOpen(row, todayWib()),
   }
 }
 
@@ -638,14 +653,18 @@ async function runCycleSync(): Promise<void> {
   const cycles = await sessionDb.select().from(slotCycles)
   if (cycles.length === 0) return
   const date = todayWib()
-  const hour = wibHour()
+  // Jadwal hari-hari sebelumnya tidak boleh tetap BUKA
+  await sessionDb
+    .update(slotSchedules)
+    .set({ status: 'TUTUP', updatedAt: new Date() })
+    .where(and(isNotNull(slotSchedules.cycleId), lt(slotSchedules.slotDate, date), eq(slotSchedules.status, 'BUKA')))
   const existing = await sessionDb
     .select()
     .from(slotSchedules)
     .where(and(eq(slotSchedules.slotDate, date), isNotNull(slotSchedules.cycleId)))
   const byCycle = new Map(existing.map((row) => [row.cycleId as string, row]))
   for (const cycle of cycles) {
-    const open = cycleIsOpen(cycle, date, hour)
+    const open = cycleIsOpen(cycle, date)
     const status = open ? 'BUKA' : 'TUTUP'
     const row = byCycle.get(cycle.id)
     if (row) {
@@ -712,6 +731,8 @@ export async function createCycle(input: CycleInput): Promise<SlotCycleView> {
     slotTime: input.slotTime,
     maxSlots: input.gameMode === 'CS' ? 4 : 12,
     fee: input.fee,
+    // Siklus baru buka seharian (semua jam ON); admin tinggal mematikan jam/tanggal yang mau ditutup
+    openHours: Array.from({ length: 24 }, (_, hour) => hour),
   })
   await syncCycleSchedules(true)
   const [row] = await sessionDb.select().from(slotCycles).where(eq(slotCycles.id, id))
@@ -1205,7 +1226,8 @@ export async function decideRegistration(
   id: string,
   decision: 'TERIMA' | 'TOLAK',
   actor: string,
-  reason?: string
+  reason?: string,
+  options: { movedFromLabel?: string } = {}
 ): Promise<DecideResult> {
   const trimmedReason = (reason ?? '').trim().slice(0, 200)
   if (decision === 'TOLAK' && !trimmedReason) throw new SlotError('Alasan penolakan wajib diisi.', 'ALASAN')
@@ -1269,6 +1291,12 @@ export async function decideRegistration(
           body: JSON.stringify({
             registrationId: record.id,
             scheduleId: record.scheduleId,
+            /** Siklus harian (ID tetap tiap hari) — bot menautkan grup ke siklus, bukan ke jadwal harian */
+            cycleId: schedule?.cycleId ?? null,
+            slotDate: record.slotDate,
+            slotTime: record.slotTime,
+            /** Terisi bila pendaftar dipindah otomatis dari sesi yang sudah penuh */
+            movedFrom: options.movedFromLabel ?? null,
             scheduleLabel: `${record.gameMode} · ${record.scheduleCode} · ${record.slotDate} ${record.slotTime}`,
             gameMode: record.gameMode,
             teamName: record.teamName,
@@ -1289,6 +1317,83 @@ export async function decideRegistration(
     }
   }
   return { record }
+}
+
+/** Urutan "C berikutnya": jam main lalu kode (angka dibandingkan sebagai angka, C2 sebelum C10) */
+function compareScheduleOrder(a: Pick<ScheduleRow, 'slotTime' | 'code'>, b: Pick<ScheduleRow, 'slotTime' | 'code'>): number {
+  return a.slotTime.localeCompare(b.slotTime) || a.code.localeCompare(b.code, 'id', { numeric: true })
+}
+
+/**
+ * Pembayaran masuk saat jadwal sudah penuh (slot sudah diambil orang lain): pindahkan pendaftaran ke
+ * siklus BERIKUTNYA yang masih buka dan masih punya slot di hari dan mode yang sama. Tidak ada
+ * kandidat = tetap menunggu keputusan admin seperti biasa.
+ */
+export async function moveToNextSchedule(
+  registrationId: string
+): Promise<{ moved: false } | { moved: true; fromLabel: string; toLabel: string }> {
+  return sessionDb.transaction(async (tx) => {
+    const [reg] = await tx.select().from(slotRegistrations).where(eq(slotRegistrations.id, registrationId)).for('update')
+    if (!reg || reg.status !== 'MENUNGGU_VERIFIKASI' || !reg.overQuota) return { moved: false as const }
+    const [from] = await tx.select().from(slotSchedules).where(eq(slotSchedules.id, reg.scheduleId))
+    if (!from) return { moved: false as const }
+    const later = (
+      await tx
+        .select()
+        .from(slotSchedules)
+        .where(
+          and(
+            eq(slotSchedules.slotDate, from.slotDate),
+            eq(slotSchedules.gameMode, from.gameMode),
+            eq(slotSchedules.status, 'BUKA'),
+            ne(slotSchedules.id, from.id)
+          )
+        )
+    )
+      .filter((c) => compareScheduleOrder(c, from) > 0)
+      .sort(compareScheduleOrder)
+    for (const candidate of later) {
+      const [target] = await tx.select().from(slotSchedules).where(eq(slotSchedules.id, candidate.id)).for('update')
+      if (!target || target.status !== 'BUKA') continue
+      const [series] = await tx
+        .select({ status: tournaments.status })
+        .from(tournaments)
+        .where(eq(tournaments.id, target.tournamentId))
+      if (!series || series.status === 'SELESAI') continue
+      if ((await countActive(tx, target.id)) >= target.maxSlots) continue
+      const active = await tx
+        .select({ userId: slotRegistrations.userId, teamName: slotRegistrations.teamName })
+        .from(slotRegistrations)
+        .where(and(eq(slotRegistrations.scheduleId, target.id), inArray(slotRegistrations.status, ACTIVE_STATUSES)))
+      if (active.some((r) => r.userId === reg.userId || teamKey(r.teamName) === teamKey(reg.teamName))) continue
+      await tx
+        .update(slotRegistrations)
+        .set({ scheduleId: target.id, overQuota: false, updatedAt: new Date() })
+        .where(eq(slotRegistrations.id, reg.id))
+      return {
+        moved: true as const,
+        fromLabel: `${from.code} (${from.slotTime} WIB)`,
+        toLabel: `${target.code} (${target.slotTime} WIB)`,
+      }
+    }
+    return { moved: false as const }
+  })
+}
+
+/**
+ * Dipanggil setelah pembayaran masuk di luar kuota: coba pindah ke C berikutnya lalu terima otomatis
+ * (bot WhatsApp ikut memberi tahu peserta). Mengembalikan false bila tidak ada tempat — admin yang memutuskan.
+ */
+export async function autoMoveAndApprove(registrationId: string, actor: string): Promise<boolean> {
+  try {
+    const moved = await moveToNextSchedule(registrationId)
+    if (!moved.moved) return false
+    await decideRegistration(registrationId, 'TERIMA', actor, undefined, { movedFromLabel: moved.fromLabel })
+    return true
+  } catch (error) {
+    console.error('[slot] pindah otomatis ke jadwal berikutnya gagal:', error)
+    return false
+  }
 }
 
 /**

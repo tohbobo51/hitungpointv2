@@ -8,7 +8,7 @@ import {
 } from '@/lib/midtrans'
 import { ensureDatabaseSchema } from '@/lib/schema-bootstrap'
 import { midtransPayments, sessionDb, slotRegistrations } from '@/lib/session-db'
-import { decideRegistration } from '@/lib/slot-service'
+import { autoMoveAndApprove, decideRegistration } from '@/lib/slot-service'
 
 export const dynamic = 'force-dynamic'
 
@@ -107,7 +107,7 @@ export async function POST(request: NextRequest) {
           proofSentAt: now,
           updatedAt: now,
         }).where(eq(slotRegistrations.id, registration.id))
-        return { found: true as const, autoApprove: slotStillHeld, registrationId: registration.id }
+        return { found: true as const, autoApprove: slotStillHeld, overQuotaPaid: !slotStillHeld, registrationId: registration.id }
       }
       if (registration.status === 'MENUNGGU_VERIFIKASI') {
         return { found: true as const, autoApprove: true, registrationId: registration.id }
@@ -129,6 +129,9 @@ export async function POST(request: NextRequest) {
       } catch (error) {
         console.error('Midtrans paid but registration needs admin review:', error)
       }
+    }
+    if ('overQuotaPaid' in outcome && outcome.overQuotaPaid && 'registrationId' in outcome && outcome.registrationId) {
+      await autoMoveAndApprove(outcome.registrationId, 'midtrans-pindah-otomatis')
     }
     return NextResponse.json({ status: 'OK' }, { status: 200 })
   } catch (error) {

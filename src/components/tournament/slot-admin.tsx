@@ -232,6 +232,13 @@ function Field({ label, hint, children }: { label: string; hint?: string; childr
   )
 }
 
+/** Pendaftaran berhenti 15 menit setelah jam main, mis. 20:00 → 20.15 */
+function registrationCloseLabel(slotTime: string): string {
+  const [h = 0, m = 0] = slotTime.split(':').map(Number)
+  const total = Math.min(h * 60 + m + 15, 24 * 60 - 1)
+  return `${String(Math.floor(total / 60)).padStart(2, '0')}.${String(total % 60).padStart(2, '0')}`
+}
+
 export function SlotAdmin({ onDataChanged }: SlotAdminProps) {
   const { toast } = useToast()
   const [loading, setLoading] = useState(true)
@@ -721,8 +728,8 @@ export function SlotAdmin({ onDataChanged }: SlotAdminProps) {
           </div>
           <p className="text-xs text-zinc-500">
             Siklus dibuat sekali. Tiap hari jadwal dan seri (khusus BR, untuk hitung poin) dibuat otomatis.
-            Pendaftaran hanya buka di jam yang kamu nyalakan (ON) dan tutup di tanggal tutup. Siklus baru
-            masih tutup sampai ada jam yang dinyalakan.
+            Pendaftaran buka sejak 00.00 setelah reset hari dan berhenti 15 menit setelah jam main. Kamu hanya
+            perlu mematikan jam (OFF) atau menambah tanggal tutup kalau mau menutup lebih awal.
           </p>
           {cycles.length === 0 ? (
             <p className="rounded-xl border border-dashed border-white/10 px-4 py-6 text-center text-sm text-zinc-500">
@@ -739,7 +746,8 @@ export function SlotAdmin({ onDataChanged }: SlotAdminProps) {
                       </p>
                       <p className="truncate text-base font-bold text-zinc-100">{cycle.code}</p>
                       <p className="text-xs text-zinc-400">
-                        Main {cycle.slotTime} WIB · {rupiah(cycle.fee)} · {cycle.maxSlots} tim
+                        Main {cycle.slotTime} WIB · daftar 00.00–{registrationCloseLabel(cycle.slotTime)} WIB ·{' '}
+                        {rupiah(cycle.fee)} · {cycle.maxSlots} tim
                       </p>
                     </div>
                     <Badge
@@ -756,8 +764,10 @@ export function SlotAdmin({ onDataChanged }: SlotAdminProps) {
                   <p className="mt-2 text-xs text-zinc-500">
                     Jam buka:{' '}
                     {cycle.openHours.length === 0
-                      ? 'tutup semua (belum ada jam ON)'
-                      : cycle.openHours.map((h) => `${String(h).padStart(2, '0')}.00`).join(', ')}
+                      ? 'tutup semua (semua jam OFF)'
+                      : cycle.openHours.length === 24
+                        ? 'semua jam'
+                        : cycle.openHours.map((h) => `${String(h).padStart(2, '0')}.00`).join(', ')}
                     {' · '}Tanggal tutup: {cycle.closedDates.length === 0 ? 'tidak ada' : `${cycle.closedDates.length} tanggal`}
                   </p>
                   <div className="mt-3 flex flex-wrap gap-2">
@@ -1091,7 +1101,8 @@ export function SlotAdmin({ onDataChanged }: SlotAdminProps) {
           <DialogHeader>
             <DialogTitle>Tambah siklus harian</DialogTitle>
             <DialogDescription>
-              Jadwal dan seri dibuat otomatis tiap hari dari siklus ini. Tidak perlu memilih seri atau tanggal.
+              Jadwal dan seri dibuat otomatis tiap hari dari siklus ini. Pendaftaran buka sejak 00.00 dan berhenti 15
+              menit setelah jam main. Tidak perlu memilih seri atau tanggal.
             </DialogDescription>
           </DialogHeader>
           <form onSubmit={(e) => void addCycle(e)} className="space-y-3">
@@ -1106,8 +1117,21 @@ export function SlotAdmin({ onDataChanged }: SlotAdminProps) {
               </select>
             </Field>
             <div className="grid grid-cols-2 gap-3">
-              <Field label="Jam main (WIB)">
-                <Input type="time" value={cTime} onChange={(e) => setCTime(e.target.value)} className={INPUT_CLASS} />
+              <Field label="Jam main (WIB)" hint={`Daftar sampai ${registrationCloseLabel(cTime)}`}>
+                <select
+                  value={cTime}
+                  onChange={(e) => setCTime(e.target.value)}
+                  className={`h-9 w-full rounded-md border px-3 text-sm ${INPUT_CLASS}`}
+                >
+                  {Array.from({ length: 24 }, (_, hour) => {
+                    const hh = String(hour).padStart(2, '0')
+                    return (
+                      <option key={hh} value={`${hh}:00`}>
+                        {hh}.00
+                      </option>
+                    )
+                  })}
+                </select>
               </Field>
               <Field label="Biaya (Rp)" hint={feeDigits ? `= ${rupiah(Number(feeDigits))}` : undefined}>
                 <Input
@@ -1145,7 +1169,7 @@ export function SlotAdmin({ onDataChanged }: SlotAdminProps) {
             <DialogTitle>Jam buka {hoursTarget?.code}</DialogTitle>
             <DialogDescription>
               ON = buka, OFF = tutup. Misalnya jam 07.00 ON (buka), 08.00 OFF (tutup), 09.00 ON (buka lagi).
-              Semua OFF berarti tutup seharian.
+              Semua OFF berarti tutup seharian. Apa pun settingnya, pendaftaran tetap berhenti 15 menit setelah jam main.
             </DialogDescription>
           </DialogHeader>
           <div className="grid grid-cols-2 gap-2">

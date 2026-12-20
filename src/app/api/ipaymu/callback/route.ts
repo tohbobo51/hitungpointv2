@@ -3,7 +3,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getIpaymuConfig, parseIpaymuCallbackBody, verifyIpaymuCallback } from '@/lib/ipaymu'
 import { ensureDatabaseSchema } from '@/lib/schema-bootstrap'
 import { ipaymuPayments, sessionDb, slotRegistrations } from '@/lib/session-db'
-import { decideRegistration } from '@/lib/slot-service'
+import { autoMoveAndApprove, decideRegistration } from '@/lib/slot-service'
 export const dynamic = 'force-dynamic'
 export async function POST(request: NextRequest) {
   const schema = await ensureDatabaseSchema()
@@ -43,7 +43,7 @@ export async function POST(request: NextRequest) {
       if(reg.status==='MENUNGGU_BUKTI'||reg.status==='KEDALUWARSA'){
         const now=new Date(), slotStillHeld=reg.status==='MENUNGGU_BUKTI'&&reg.heldUntil!==null&&reg.heldUntil.getTime()>now.getTime()
         await tx.update(slotRegistrations).set({status:'MENUNGGU_VERIFIKASI',heldUntil:null,overQuota:!slotStillHeld,proofSentAt:now,updatedAt:now}).where(eq(slotRegistrations.id,reg.id))
-        return {ok:true as const,autoApprove:slotStillHeld,registrationId:reg.id}
+        return {ok:true as const,autoApprove:slotStillHeld,overQuotaPaid:!slotStillHeld,registrationId:reg.id}
       }
       if(reg.status==='MENUNGGU_VERIFIKASI') return {ok:true as const,autoApprove:true,registrationId:reg.id}
       return {ok:true as const}
@@ -51,6 +51,7 @@ export async function POST(request: NextRequest) {
     if('notFound' in outcome) return NextResponse.json({error:'Reference pembayaran tidak ditemukan.'},{status:404})
     if('amountMismatch' in outcome) return NextResponse.json({error:'Nominal transaksi tidak cocok.'},{status:400})
     if('autoApprove' in outcome&&outcome.autoApprove&&outcome.registrationId) try { await decideRegistration(outcome.registrationId,'TERIMA','ipaymu-callback') } catch(e) { console.error('iPaymu paid; registration approval failed, callback should retry:',e); return NextResponse.json({error:'Pembayaran tercatat; keputusan belum selesai.'},{status:500}) }
+    if('overQuotaPaid' in outcome&&outcome.overQuotaPaid&&outcome.registrationId) await autoMoveAndApprove(outcome.registrationId,'ipaymu-pindah-otomatis')
     return NextResponse.json({status:'OK'})
   } catch(e) { console.error('iPaymu callback failed:',e); return NextResponse.json({error:'Callback belum dapat diproses.'},{status:500}) }
 }
