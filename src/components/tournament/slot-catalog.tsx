@@ -667,7 +667,9 @@ export function SlotCatalog() {
             Slot ditahan <b className="text-zinc-200">{config.holdMinutes} menit</b> setelah mendaftar — selesaikan checkout sebelum waktunya habis.
           </span>
           <span>
-            Batas <b className="text-zinc-200">{config.maxPerUser} slot aktif</b> per pemain.
+            {config.maxPerUser === 0
+              ? 'Pendaftaran lintas jadwal tanpa batas; maksimal satu pendaftaran aktif per jadwal.'
+              : <>Batas <b className="text-zinc-200">{config.maxPerUser} slot aktif</b> lintas jadwal per pemain.</>}
           </span>
           {config.merchantName && <span>Merchant: <b className="text-zinc-200">{config.merchantName}</b></span>}
         </div>

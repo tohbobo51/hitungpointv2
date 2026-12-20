@@ -81,7 +81,7 @@ export const slotConfig = pgTable('SlotConfig', {
   qrisFileId: text('qrisFileId'),
   qrisUpdatedAt: timestamp('qrisUpdatedAt'),
   holdMinutes: integer('holdMinutes').notNull().default(30),
-  maxPerUser: integer('maxPerUser').notNull().default(2),
+  maxPerUser: integer('maxPerUser').notNull().default(0),
   updatedAt: timestamp('updatedAt').notNull().defaultNow(),
 })
 export const slotSchedules = pgTable('SlotSchedule', {

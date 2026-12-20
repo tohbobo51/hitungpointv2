@@ -218,13 +218,13 @@ export function SlotAdmin({ tournaments, selectedTournamentId, onDataChanged }: 
     merchantName: '',
     hasQris: false,
     holdMinutes: 30,
-    maxPerUser: 2,
+    maxPerUser: 0,
   })
   const [merchantDraft, setMerchantDraft] = useState('')
   const [qrisImage, setQrisImage] = useState<string | null>(null)
   const [qrisDraft, setQrisDraft] = useState<string | null | undefined>(undefined)
   const [holdMinutes, setHoldMinutes] = useState('30')
-  const [maxPerUser, setMaxPerUser] = useState('2')
+  const [maxPerUser, setMaxPerUser] = useState('0')
   const [savingConfig, setSavingConfig] = useState(false)
   const [qrisBusy, setQrisBusy] = useState(false)
   const qrisInputRef = useRef<HTMLInputElement>(null)
@@ -628,7 +628,7 @@ export function SlotAdmin({ tournaments, selectedTournamentId, onDataChanged }: 
                 className={INPUT_CLASS}
               />
             </Field>
-            <Field label="Batas slot per peserta" hint="Jumlah slot aktif maksimal untuk satu akun (1–5).">
+            <Field label="Batas slot aktif lintas jadwal" hint="0 = tanpa batas lintas jadwal; 1–5 = batas pendaftaran aktif per akun. Satu pendaftaran aktif per jadwal tetap berlaku.">
               <Input
                 value={maxPerUser}
                 onChange={(e) => setMaxPerUser(digitsOnly(e.target.value))}

@@ -263,7 +263,7 @@ export async function getSlotConfig(): Promise<SlotConfigView> {
     qrisImage: row?.qrisImage ?? null,
     qrisFileId: row?.qrisFileId ?? null,
     holdMinutes: clampInt(Number(row?.holdMinutes), 5, 240, 30),
-    maxPerUser: clampInt(Number(row?.maxPerUser), 1, 5, 2),
+    maxPerUser: clampInt(Number(row?.maxPerUser), 0, 5, 0),
   }
 }
 
@@ -282,7 +282,7 @@ export async function updateSlotConfig(input: SlotConfigInput): Promise<SlotConf
   const set: Partial<typeof slotConfig.$inferInsert> = { updatedAt: new Date() }
   if (input.merchantName !== undefined) set.merchantName = sanitizeTeamLabel(input.merchantName).slice(0, 40)
   if (input.holdMinutes !== undefined) set.holdMinutes = clampInt(input.holdMinutes, 5, 240, 30)
-  if (input.maxPerUser !== undefined) set.maxPerUser = clampInt(input.maxPerUser, 1, 5, 2)
+  if (input.maxPerUser !== undefined) set.maxPerUser = clampInt(input.maxPerUser, 0, 5, 0)
   if (input.qrisImage !== undefined) {
     if (input.qrisImage === null || input.qrisImage === '') {
       set.qrisImage = null
@@ -767,7 +767,7 @@ async function newRegistrationCode(tx: SessionTx): Promise<string> {
 /**
  * Daftarkan tim ke satu jadwal. Satu transaksi mengunci baris jadwal,
  * lalu memeriksa: jadwal buka, belum terdaftar, nama tim belum dipakai,
- * batas slot aktif per pengguna, batas kecepatan, dan slot tersisa.
+ * batas lintas jadwal bila dikonfigurasi, batas kecepatan, dan slot tersisa.
  */
 export async function registerSlot(input: RegisterSlotInput): Promise<RegisterSlotResult> {
   const config = await getSlotConfig()
@@ -814,7 +814,7 @@ export async function registerSlot(input: RegisterSlotInput): Promise<RegisterSl
       throw new SlotError(`Nama tim "${input.teamName}" sudah terdaftar di jadwal ini. Pakai nama lain, atau hubungi admin bila itu tim kamu.`, 'DUPLIKAT_TIM')
     }
 
-    // Batas slot aktif per pengguna (di semua jadwal)
+    // Batas slot aktif opsional per pengguna lintas jadwal (0 berarti tanpa batas)
     const [{ n: myActive }] = await tx
       .select({ n: sql<number>`count(*)::int` })
       .from(slotRegistrations)
@@ -825,7 +825,7 @@ export async function registerSlot(input: RegisterSlotInput): Promise<RegisterSl
           inArray(slotRegistrations.status, ACTIVE_STATUSES)
         )
       )
-    if (Number(myActive ?? 0) >= config.maxPerUser) {
+    if (config.maxPerUser > 0 && Number(myActive ?? 0) >= config.maxPerUser) {
       throw new SlotError(
         `Kamu masih memegang ${Number(myActive ?? 0)} slot aktif (batas ${config.maxPerUser}). Kirim bukti pembayaran atau batalkan salah satu dulu, lalu daftar lagi.`,
         'BATAS_USER'

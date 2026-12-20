@@ -213,7 +213,7 @@ CREATE TABLE IF NOT EXISTS "SlotConfig" (
   "qrisFileId" TEXT,
   "qrisUpdatedAt" TIMESTAMP(3),
   "holdMinutes" INTEGER NOT NULL DEFAULT 30,
-  "maxPerUser" INTEGER NOT NULL DEFAULT 2,
+  "maxPerUser" INTEGER NOT NULL DEFAULT 0,
   "updatedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
   CONSTRAINT "SlotConfig_pkey" PRIMARY KEY ("id")
 );
