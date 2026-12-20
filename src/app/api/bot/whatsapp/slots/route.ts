@@ -1,6 +1,6 @@
 import { timingSafeEqual } from 'node:crypto'
 import { NextRequest, NextResponse } from 'next/server'
-import { attachProof, expireStaleRegistrations, getSlotConfig, listMyRegistrations, listSchedules, normalizeWhatsappNumber, parseTeamInput, registerSlot, SlotError } from '@/lib/slot-service'
+import { attachProof, expireStaleRegistrations, getSchedule, getSlotConfig, listMyRegistrations, listSchedules, normalizeWhatsappNumber, parseTeamInput, registerSlot, SlotError } from '@/lib/slot-service'
 import { notifyAdminsOfProof } from '@/lib/bot-slots'
 import { ensureDatabaseSchema } from '@/lib/schema-bootstrap'
 import { publicRegistrationView } from '@/app/api/slots/_shared'
@@ -26,8 +26,14 @@ export async function GET(request: NextRequest) {
   const schema = await ensureDatabaseSchema()
   if (!schema.ok) return NextResponse.json({ error: 'Layanan pendaftaran sedang disiapkan.' }, { status: 503 })
   const owner = normalizedOwner(request.nextUrl.searchParams.get('phone'))
+  const scheduleId = request.nextUrl.searchParams.get('scheduleId')?.trim()
   try {
     await expireStaleRegistrations()
+    if (scheduleId) {
+      const schedule = await getSchedule(scheduleId)
+      if (!schedule) return NextResponse.json({ error: 'ID jadwal tidak ditemukan di website.' }, { status: 404 })
+      return NextResponse.json({ schedule })
+    }
     const [schedules, config] = await Promise.all([listSchedules({ onlyOpen: true }), getSlotConfig()])
     const registrations = owner ? await listMyRegistrations('whatsapp', owner) : []
     return NextResponse.json({
