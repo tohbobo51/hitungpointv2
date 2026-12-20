@@ -19,6 +19,7 @@
 import { randomInt } from 'crypto'
 import { and, asc, desc, eq, gt, gte, inArray, isNotNull, lt, lte, ne, or, sql, type SQL } from 'drizzle-orm'
 import { normalizeName, sanitizeTeamLabel } from '@/lib/roster'
+import { demoMemberIds, isDemoMember } from '@/lib/public-account'
 import { upsertRosterTx } from '@/lib/roster-service'
 import {
   duitkuPayments,
@@ -1328,10 +1329,15 @@ export async function decideRegistration(
   })
   const record = await getRegistrationRecord(id)
   if (!record) throw new SlotError('Pendaftaran tidak ditemukan.', 'TIDAK_ADA')
-  if (decision === 'TERIMA' && record.whatsappNumber) {
+  // Akun demo (verifikasi payment gateway): pembayaran tetap diproses, tetapi bot tidak memasukkan nomor ke grup
+  const isDemo = decision === 'TERIMA' && record.provider === 'web' && (await isDemoMember(record.userId))
+  if (decision === 'TERIMA' && record.whatsappNumber && !isDemo) {
     const schedule = await getSchedule(record.scheduleId)
+    const demoIds = await demoMemberIds()
     const acceptedRegistrations = (await listRegistrationsForAdmin(record.scheduleId))
       .filter((registration) => registration.status === 'DITERIMA')
+      // Nomor akun demo tidak pernah dikirim ke bot supaya tidak ikut dimasukkan ke grup
+      .filter((registration) => !(registration.provider === 'web' && demoIds.has(registration.userId)))
       .map((registration) => ({
         registrationId: registration.id,
         teamName: registration.teamName,

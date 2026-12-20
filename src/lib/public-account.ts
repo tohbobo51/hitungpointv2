@@ -16,7 +16,9 @@ export const MEMBER_ROLES = ['OWNER', 'ADMIN', 'SCORING', 'USER'] as const
 export type MemberRole = (typeof MEMBER_ROLES)[number]
 const USERNAME_COOLDOWN_DAYS = 30
 export const MIN_PASSWORD_LENGTH = 6
-const DEFAULT_EMAIL_FROM = 'Booyah Royale <noreply@mail.warungft.my.id>'
+const DEFAULT_EMAIL_FROM = 'WarungFT <noreply@mail.warungft.my.id>'
+export const VERIFICATION_RESEND_COOLDOWN_SECONDS = 60
+export const VERIFICATION_MAX_PER_HOUR = 3
 const emailFrom = () => process.env.AUTH_EMAIL_FROM?.trim() || DEFAULT_EMAIL_FROM
 let schemaReady: Promise<void> | undefined
 export async function ensurePublicAccountSchema() {
@@ -54,7 +56,8 @@ export async function ensurePublicAccountSchema() {
         ADD COLUMN IF NOT EXISTS bio varchar(200),
         ADD COLUMN IF NOT EXISTS username_changed_at timestamptz,
         ADD COLUMN IF NOT EXISTS banned_at timestamptz,
-        ADD COLUMN IF NOT EXISTS ban_reason varchar(200);
+        ADD COLUMN IF NOT EXISTS ban_reason varchar(200),
+        ADD COLUMN IF NOT EXISTS is_demo boolean NOT NULL DEFAULT false;
       DO $$ BEGIN
         IF EXISTS (SELECT 1 FROM pg_constraint WHERE conname='users_role_check' AND conrelid='public_member.users'::regclass) THEN
           ALTER TABLE public_member.users DROP CONSTRAINT users_role_check;
@@ -112,16 +115,67 @@ export async function captchaOkay(token: string | undefined, ip: string) {
     return response.ok && Boolean((await response.json()).success)
   } catch { return false }
 }
+function verificationEmail(code: string) {
+  // Kode ada di subjek dan di isi email dengan huruf besar: Gmail/Outlook mengenalinya sebagai kode sekali pakai
+  const subject = `Kode verifikasi WarungFT: ${code}`
+  const text = [
+    `Kode verifikasi WarungFT kamu: ${code}`,
+    '',
+    'Kode berlaku 10 menit dan hanya bisa dipakai sekali.',
+    'Jangan bagikan kode ini ke siapa pun, termasuk yang mengaku admin WarungFT.',
+    'Kalau bukan kamu yang mendaftar, abaikan saja email ini.',
+  ].join('\n')
+  const html = `<!doctype html><html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${subject}</title></head>
+<body style="margin:0;padding:0;background:#f4f4f5;">
+<div style="display:none;max-height:0;overflow:hidden;opacity:0;">Kode verifikasi kamu: ${code}. Berlaku 10 menit.</div>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f4f4f5;padding:24px 12px;"><tr><td align="center">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:480px;background:#ffffff;border-radius:16px;border:1px solid #e4e4e7;font-family:Arial,Helvetica,sans-serif;">
+<tr><td style="padding:28px 28px 4px;font-size:20px;font-weight:800;letter-spacing:2px;color:#b8860b;">WARUNGFT</td></tr>
+<tr><td style="padding:8px 28px 0;font-size:15px;line-height:1.6;color:#27272a;">Gunakan kode di bawah untuk memverifikasi email akun WarungFT kamu.</td></tr>
+<tr><td style="padding:20px 28px;"><div style="background:#fafafa;border:1px solid #e4e4e7;border-radius:12px;padding:18px 8px;text-align:center;font-family:'Courier New',Courier,monospace;font-size:38px;font-weight:800;letter-spacing:12px;color:#18181b;">${code}</div></td></tr>
+<tr><td style="padding:0 28px 8px;font-size:13px;line-height:1.6;color:#52525b;">Kode berlaku <b>10 menit</b> dan hanya bisa dipakai sekali. Tekan dan tahan kode untuk menyalinnya.</td></tr>
+<tr><td style="padding:8px 28px 28px;font-size:12px;line-height:1.6;color:#71717a;">Jangan bagikan kode ini ke siapa pun. Kalau bukan kamu yang mendaftar, abaikan email ini.</td></tr>
+</table></td></tr></table></body></html>`
+  return { subject, text, html }
+}
 async function sendVerification(email: string, code: string) {
   const key = process.env.RESEND_API_KEY
   const from = emailFrom()
   if (!key) throw new Error('email_not_configured')
+  const { subject, text, html } = verificationEmail(code)
   const response = await fetch('https://api.resend.com/emails', {
     method: 'POST', headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ from, to: [email], subject: 'Kode verifikasi akun Booyah Royale', text: `Kode verifikasi Anda: ${code}. Berlaku 10 menit dan hanya dapat digunakan sekali.` }),
+    body: JSON.stringify({ from, to: [email], subject, text, html }),
     signal: AbortSignal.timeout(8000),
   })
   if (!response.ok) throw new Error('email_send_failed')
+}
+/** Kirim ulang kode: jeda 1 menit antar kiriman dan maksimal 3 kiriman per jam per email (kiriman pertama saat daftar ikut dihitung) */
+export async function resendVerification(emailInput: string): Promise<{ retryAfter: number }> {
+  await ensurePublicAccountSchema()
+  const email = emailInput.trim().toLowerCase()
+  if (!/^\S+@\S+\.\S+$/.test(email) || email.length > 320) throw new Error('invalid_input')
+  const client = await pool.connect()
+  try {
+    await client.query('BEGIN')
+    const user = await client.query('SELECT id FROM public_member.users WHERE email=$1 AND email_verified=false AND password_hash IS NOT NULL LIMIT 1 FOR UPDATE', [email])
+    // Jawaban sama untuk email yang tidak ada / sudah terverifikasi supaya tidak bisa dipakai menebak akun
+    if (!user.rowCount) { await client.query('ROLLBACK'); return { retryAfter: VERIFICATION_RESEND_COOLDOWN_SECONDS } }
+    const stats = await client.query("SELECT count(*)::int n, EXTRACT(EPOCH FROM (now()-max(created_at)))::float since_last, EXTRACT(EPOCH FROM (now()-min(created_at)))::float since_first FROM public_member.verification_codes WHERE email=$1 AND created_at > now()-interval '1 hour'", [email])
+    const { n, since_last: sinceLast, since_first: sinceFirst } = stats.rows[0]
+    if (n > 0 && sinceLast < VERIFICATION_RESEND_COOLDOWN_SECONDS) {
+      throw Object.assign(new Error('cooldown'), { retryAfter: Math.ceil(VERIFICATION_RESEND_COOLDOWN_SECONDS - sinceLast) })
+    }
+    if (n >= VERIFICATION_MAX_PER_HOUR) {
+      throw Object.assign(new Error('rate_limited'), { retryAfter: Math.max(60, Math.ceil(3600 - sinceFirst)) })
+    }
+    const code = String(randomBytes(4).readUInt32BE(0) % 1000000).padStart(6,'0')
+    await client.query("UPDATE public_member.verification_codes SET consumed_at=now() WHERE email=$1 AND consumed_at IS NULL", [email])
+    await client.query("INSERT INTO public_member.verification_codes(user_id,email,code_hash,expires_at) VALUES($1,$2,$3,now()+interval '10 minutes')", [user.rows[0].id,email,hash(code)])
+    await sendVerification(email, code)
+    await client.query('COMMIT')
+    return { retryAfter: VERIFICATION_RESEND_COOLDOWN_SECONDS }
+  } catch (error) { await client.query('ROLLBACK').catch(()=>{}); throw error } finally { client.release() }
 }
 export async function signup(input: { username: string; email: string; password: string }) {
   await ensurePublicAccountSchema()
@@ -134,7 +188,7 @@ export async function signup(input: { username: string; email: string; password:
     const existing = await client.query('SELECT id FROM public_member.users WHERE username=$1 OR email=$2 LIMIT 1', [username, email])
     if (existing.rowCount) throw new Error('account_exists')
     const recent = await client.query("SELECT count(*)::int n FROM public_member.verification_codes WHERE email=$1 AND created_at > now()-interval '1 hour'", [email])
-    if (recent.rows[0].n >= 5) throw new Error('rate_limited')
+    if (recent.rows[0].n >= VERIFICATION_MAX_PER_HOUR) throw new Error('rate_limited')
     const passwordHash = await hashPassword(input.password)
     const user = await client.query("INSERT INTO public_member.users(username,email,password_hash,role,email_verified) VALUES($1,$2,$3,'USER',false) RETURNING id", [username,email,passwordHash])
     const code = String(randomBytes(4).readUInt32BE(0) % 1000000).padStart(6,'0')
@@ -337,6 +391,25 @@ export async function completePasswordReset(challengeId: string, token: string, 
     throw error
   } finally { client.release() }
   if (!valid) throw new Error('invalid_reset')
+}
+
+/** Akun demo (untuk tim verifikasi payment gateway): pembayarannya tidak memasukkan nomor ke grup WhatsApp. */
+export async function isDemoMember(userId: string) {
+  if (!/^[0-9a-f-]{36}$/i.test(userId)) return false
+  try {
+    await ensurePublicAccountSchema()
+    const res = await pool.query('SELECT 1 FROM public_member.users WHERE id=$1 AND is_demo=true LIMIT 1', [userId])
+    return Boolean(res.rowCount)
+  } catch { return false }
+}
+
+/** Semua ID akun demo (dipakai untuk menyaring nomor demo dari daftar peserta yang dikirim ke bot WhatsApp) */
+export async function demoMemberIds(): Promise<Set<string>> {
+  try {
+    await ensurePublicAccountSchema()
+    const res = await pool.query('SELECT id FROM public_member.users WHERE is_demo=true')
+    return new Set(res.rows.map((row) => String(row.id)))
+  } catch { return new Set() }
 }
 
 export const isStaffRole = (role: string | undefined) => role === 'OWNER' || role === 'ADMIN'

@@ -5,7 +5,7 @@ import { SlotCatalog } from '@/components/tournament/slot-catalog'
 import { SiteFooter } from '@/components/tournament/site-footer'
 
 export const metadata: Metadata = {
-  title: 'Daftar Slot — Booyah Royale',
+  title: 'Daftar Slot — WarungFT',
   description: 'Katalog jadwal slot turnamen Free Fire: harga, sisa slot, dan pendaftaran langsung via website.',
 }
 
@@ -22,7 +22,7 @@ export default function DaftarPage() {
           >
             <ArrowLeft className="h-4 w-4" /> Beranda
           </Link>
-          <p className="text-gold font-display text-lg font-black uppercase tracking-wider">Booyah Royale</p>
+          <p className="text-gold font-display text-lg font-black uppercase tracking-wider">WarungFT</p>
           <Link href="/akun" className="ml-auto inline-flex items-center gap-2 rounded-full border border-amber-300/40 px-3 py-2 text-xs font-bold text-amber-100 transition-colors hover:bg-amber-300/10 sm:px-4 sm:text-sm">
             <UserRound className="h-4 w-4" /> Masuk / Daftar
           </Link>

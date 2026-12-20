@@ -39,6 +39,8 @@ export default function AkunPage() {
   const [captchaReset, setCaptchaReset] = useState(0)
   const [checking, setChecking] = useState(true)
   const [rememberMe, setRememberMe] = useState(false)
+  const [resendIn, setResendIn] = useState(0)
+  const [resending, setResending] = useState(false)
   const [resetLink, setResetLink] = useState({ challengeId: '', token: '' })
 
   // Sudah login → langsung ke halaman profil / tujuan awal
@@ -72,6 +74,28 @@ export default function AkunPage() {
     return () => { active = false }
   }, [])
 
+  useEffect(() => {
+    if (resendIn <= 0) return
+    const timer = window.setTimeout(() => setResendIn(n => Math.max(0, n - 1)), 1000)
+    return () => window.clearTimeout(timer)
+  }, [resendIn])
+
+  async function resendCode() {
+    if (resendIn > 0 || resending) return
+    setResending(true); setError(''); setMessage('')
+    try {
+      const r = await fetch('/api/member/resend-verification', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email }) })
+      const d = await r.json()
+      if (typeof d.retryAfter === 'number') setResendIn(d.retryAfter)
+      if (!r.ok) throw new Error(d.error || 'Gagal mengirim ulang kode.')
+      setMessage('Kode baru dikirim. Cek inbox dan folder spam.')
+    } catch (err) {
+      setError((err as Error).message)
+    } finally {
+      setResending(false)
+    }
+  }
+
   async function submit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault()
     setBusy(true)
@@ -104,6 +128,7 @@ export default function AkunPage() {
       if (mode === 'register') {
         setMode('verify')
         setMessage(d.message)
+        setResendIn(typeof d.retryAfter === 'number' ? d.retryAfter : 60)
       } else if (mode === 'login') {
         setMessage('Login berhasil, mengalihkan…')
         window.location.replace(safeNext())
@@ -133,7 +158,7 @@ export default function AkunPage() {
       <NeonBackdrop />
       <main className="relative z-10 mx-auto flex min-h-screen w-full max-w-md flex-col justify-center px-5 py-10">
         <div className="mb-6 text-center">
-          <p className="neon-text font-display text-3xl font-black uppercase tracking-[0.12em]">Booyah Royale</p>
+          <p className="neon-text font-display text-3xl font-black uppercase tracking-[0.12em]">WarungFT</p>
           <p className="mt-1 text-xs uppercase tracking-[0.35em] text-amber-200/70">Warung FT · Free Fire</p>
         </div>
 
@@ -171,7 +196,14 @@ export default function AkunPage() {
 
               {mode === 'verify' && <>
                 <input required type="email" value={email} onChange={e => setEmail(e.target.value)} placeholder="Email" className="neon-input" />
-                <input required inputMode="numeric" pattern="[0-9]{6}" name="code" placeholder="Kode 6 digit" className="neon-input tracking-[0.4em]" />
+                <input required inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" name="code" placeholder="Kode 6 digit" className="neon-input tracking-[0.4em]" />
+                <button
+                  type="button" onClick={resendCode} disabled={resendIn > 0 || resending || !email}
+                  className="w-full text-sm font-semibold text-amber-300 hover:text-amber-200 disabled:cursor-not-allowed disabled:text-zinc-500"
+                >
+                  {resending ? 'Mengirim…' : resendIn > 0 ? `Kirim ulang kode (${resendIn} dtk)` : 'Kirim ulang kode'}
+                </button>
+                <p className="text-center text-xs text-zinc-500">Jeda 1 menit, maksimal 3 kali per jam.</p>
               </>}
 
               {(mode === 'login' || mode === 'register' || mode === 'reset') && <>
