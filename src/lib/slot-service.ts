@@ -657,7 +657,9 @@ async function syncDailyScheduleRowsTx(tx: SessionTx, date: string): Promise<voi
 
   const tournamentId = settings?.dailyTournamentId?.trim() ?? ''
   const mode = settings?.dailyGameMode === 'CS' ? 'CS' : 'BR'
-  const slotTime = isValidSlotTime(settings?.dailySlotTime ?? '') ? settings!.dailySlotTime : '20:00'
+  // C-tier adalah siklus tanggal, bukan jadwal pertandingan pada jam tertentu.
+  // Simpan nilai netral untuk kolom lama yang masih wajib di database.
+  const slotTime = '00:00'
   const fee = Number(settings?.dailyFee ?? 0)
   if (!settings?.dailyEnabled || !tournamentId || fee < 1) {
     await closeDailyRows()
@@ -676,7 +678,7 @@ async function syncDailyScheduleRowsTx(tx: SessionTx, date: string): Promise<voi
   const createTier = async (tier: number) => {
     const id = newId()
     await tx.insert(slotSchedules).values({
-      id, tournamentId, slotDate: date, slotTime, code: `${slotTime} C${tier}`,
+      id, tournamentId, slotDate: date, slotTime, code: `C${tier}`,
       gameMode: mode, dailyTier: tier, maxSlots, fee, status: 'TUTUP',
     })
     const [created] = await tx.select().from(slotSchedules).where(eq(slotSchedules.id, id))

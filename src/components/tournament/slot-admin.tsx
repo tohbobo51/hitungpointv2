@@ -239,8 +239,6 @@ export function SlotAdmin({ tournaments, selectedTournamentId, onDataChanged }: 
   const [holdMinutes, setHoldMinutes] = useState('30')
   const [maxPerUser, setMaxPerUser] = useState('0')
   const [dailyEnabled, setDailyEnabled] = useState(false)
-  const [dailyTournamentId, setDailyTournamentId] = useState('')
-  const [dailySlotTime, setDailySlotTime] = useState('20:00')
   const [dailyGameMode, setDailyGameMode] = useState<'BR' | 'CS'>('BR')
   const [dailyFee, setDailyFee] = useState('')
   const [savingConfig, setSavingConfig] = useState(false)
@@ -302,8 +300,6 @@ export function SlotAdmin({ tournaments, selectedTournamentId, onDataChanged }: 
           setHoldMinutes(String(overview.config.holdMinutes))
           setMaxPerUser(String(overview.config.maxPerUser))
           setDailyEnabled(config.dailyEnabled)
-          setDailyTournamentId(config.dailyTournamentId ?? '')
-          setDailySlotTime(config.dailySlotTime)
           setDailyGameMode(config.dailyGameMode)
           setDailyFee(String(config.dailyFee || ''))
         }
@@ -335,8 +331,7 @@ export function SlotAdmin({ tournaments, selectedTournamentId, onDataChanged }: 
     Number(holdMinutes) !== saved.holdMinutes ||
     Number(maxPerUser) !== saved.maxPerUser ||
     dailyEnabled !== saved.dailyEnabled ||
-    dailyTournamentId !== (saved.dailyTournamentId ?? '') ||
-    dailySlotTime !== saved.dailySlotTime ||
+    selectedTournamentId !== (saved.dailyTournamentId ?? '') ||
     dailyGameMode !== saved.dailyGameMode ||
     Number(dailyFee || 0) !== saved.dailyFee ||
     qrisDraft !== undefined
@@ -349,8 +344,7 @@ export function SlotAdmin({ tournaments, selectedTournamentId, onDataChanged }: 
         holdMinutes: Number(holdMinutes),
         maxPerUser: Number(maxPerUser),
         dailyEnabled,
-        dailyTournamentId: dailyTournamentId || null,
-        dailySlotTime,
+        dailyTournamentId: selectedTournamentId || null,
         dailyGameMode,
         dailyFee: Number(digitsOnly(dailyFee) || 0),
       }
@@ -675,23 +669,17 @@ export function SlotAdmin({ tournaments, selectedTournamentId, onDataChanged }: 
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h4 className="text-sm font-bold text-amber-100">Siklus C-tier harian</h4>
-                <p className="text-xs text-zinc-400">Pendaftaran tersedia 24 jam; urutan tier dan kuota direset pukul 00:00 WIB.</p>
+                <p className="text-xs text-zinc-400">Berjalan setiap hari; tanggal dan reset mengikuti WIB otomatis. Aktifkan atau nonaktifkan dengan ON/OFF.</p>
               </div>
               <label className="inline-flex cursor-pointer items-center gap-2 text-sm font-bold text-zinc-200">
                 <input type="checkbox" checked={dailyEnabled} onChange={(e) => setDailyEnabled(e.target.checked)} className="h-4 w-4 accent-amber-400" />
                 {dailyEnabled ? 'ON' : 'OFF'}
               </label>
             </div>
-            <div className="grid gap-3 sm:grid-cols-2">
-              <Field label="Seri tujuan">
-                <select value={dailyTournamentId} onChange={(e) => setDailyTournamentId(e.target.value)} className={`h-9 w-full rounded-md border px-3 text-sm ${INPUT_CLASS}`}>
-                  <option value="">— pilih seri —</option>
-                  {tournaments.filter((t) => t.status !== 'SELESAI').map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
-                </select>
-              </Field>
-              <Field label="Jam pertandingan (WIB)" hint="Jam pertandingan; formulir pendaftaran tetap terbuka 24 jam.">
-                <Input type="time" value={dailySlotTime} onChange={(e) => setDailySlotTime(e.target.value)} className={INPUT_CLASS} />
-              </Field>
+            <div className="space-y-3">
+              <p className="rounded-md border border-white/10 bg-black/30 px-3 py-2 text-xs text-zinc-400">
+                Seri poin otomatis mengikuti seri yang sedang dipilih di aplikasi: <span className="font-semibold text-zinc-200">{tournaments.find((t) => t.id === selectedTournamentId)?.name ?? 'belum ada seri dipilih'}</span>. Tidak perlu membuat seri khusus C-tier.
+              </p>
               <Field label="Mode permainan">
                 <select value={dailyGameMode} onChange={(e) => setDailyGameMode(e.target.value === 'CS' ? 'CS' : 'BR')} className={`h-9 w-full rounded-md border px-3 text-sm ${INPUT_CLASS}`}>
                   <option value="BR">Battle Royal — 12 tim per tier</option>
@@ -868,8 +856,8 @@ export function SlotAdmin({ tournaments, selectedTournamentId, onDataChanged }: 
                           {schedule.tournamentName}
                         </p>
                         <p className="text-[10px] font-black uppercase tracking-[0.2em] text-amber-200">{schedule.gameMode === 'BR' ? 'Battle Royal' : 'Clash Squad'}</p>
-                        <p className="truncate text-base font-bold text-zinc-100">{schedule.dailyTier ? `C${schedule.dailyTier} · ${schedule.code}` : schedule.code}</p>
-                        <p className="text-xs text-zinc-400">{whenText(schedule.slotDate, schedule.slotTime)}</p>
+                        <p className="truncate text-base font-bold text-zinc-100">{schedule.dailyTier ? `C${schedule.dailyTier}` : schedule.code}</p>
+                        <p className="text-xs text-zinc-400">{schedule.dailyTier ? `Siklus harian · tanggal ${schedule.slotDate} WIB` : whenText(schedule.slotDate, schedule.slotTime)}</p>
                         <p className="mt-1 break-all font-mono text-[10px] text-zinc-500">ID jadwal bot: {schedule.id}</p>
                       </div>
                       <Badge
