@@ -548,7 +548,7 @@ export interface SlotCycleView {
   fee: number
   /** Tanggal libur (YYYY-MM-DD) */
   closedDates: string[]
-  /** Jam WIB (0-23) saat pendaftaran dibuka; kosong = sepanjang hari */
+  /** Jam WIB (0-23) saat pendaftaran dibuka (ON); jam yang tidak ada di daftar = tutup */
   openHours: number[]
   /** Apakah siklus sedang menerima pendaftaran saat ini */
   openNow: boolean
@@ -571,11 +571,10 @@ function cleanHours(input: unknown): number[] {
   return Array.from(new Set(hours)).sort((a, b) => a - b)
 }
 
-/** Dibuka bila bukan tanggal libur dan (tanpa batas jam, atau jam WIB sekarang termasuk jam buka) */
+/** Dibuka hanya bila bukan tanggal libur DAN jam WIB sekarang ada di daftar jam ON (kosong = tutup semua) */
 function cycleIsOpen(cycle: Pick<CycleRow, 'closedDates' | 'openHours'>, date: string, hour: number): boolean {
   if ((cycle.closedDates ?? []).includes(date)) return false
-  const hours = cycle.openHours ?? []
-  return hours.length === 0 || hours.includes(hour)
+  return (cycle.openHours ?? []).includes(hour)
 }
 
 function cycleView(row: CycleRow): SlotCycleView {

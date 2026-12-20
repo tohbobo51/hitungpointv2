@@ -720,8 +720,9 @@ export function SlotAdmin({ onDataChanged }: SlotAdminProps) {
             </Button>
           </div>
           <p className="text-xs text-zinc-500">
-            Siklus dibuat sekali. Tiap hari jadwal dan seri (khusus BR, untuk hitung poin) dibuat otomatis, dan
-            pendaftaran selalu buka kecuali kamu menutupnya lewat tanggal tutup atau jam buka.
+            Siklus dibuat sekali. Tiap hari jadwal dan seri (khusus BR, untuk hitung poin) dibuat otomatis.
+            Pendaftaran hanya buka di jam yang kamu nyalakan (ON) dan tutup di tanggal tutup. Siklus baru
+            masih tutup sampai ada jam yang dinyalakan.
           </p>
           {cycles.length === 0 ? (
             <p className="rounded-xl border border-dashed border-white/10 px-4 py-6 text-center text-sm text-zinc-500">
@@ -755,7 +756,7 @@ export function SlotAdmin({ onDataChanged }: SlotAdminProps) {
                   <p className="mt-2 text-xs text-zinc-500">
                     Jam buka:{' '}
                     {cycle.openHours.length === 0
-                      ? 'sepanjang hari'
+                      ? 'tutup semua (belum ada jam ON)'
                       : cycle.openHours.map((h) => `${String(h).padStart(2, '0')}.00`).join(', ')}
                     {' · '}Tanggal tutup: {cycle.closedDates.length === 0 ? 'tidak ada' : `${cycle.closedDates.length} tanggal`}
                   </p>
@@ -879,7 +880,7 @@ export function SlotAdmin({ onDataChanged }: SlotAdminProps) {
                       {schedule.fee > 0 ? rupiah(schedule.fee) : 'Gratis'}
                       <span className="mx-2 text-zinc-600">|</span>
                       <span className="text-zinc-200">
-                        Terisi {schedule.taken}/{schedule.maxSlots}
+                        Pemain {schedule.accepted}/{schedule.maxSlots}
                       </span>
                       <span className="mx-2 text-zinc-600">|</span>
                       <span className={schedule.remaining > 0 ? 'text-zinc-400' : 'text-red-300'}>
@@ -887,8 +888,8 @@ export function SlotAdmin({ onDataChanged }: SlotAdminProps) {
                       </span>
                     </p>
                     <p className="mt-1 text-xs text-zinc-500">
-                      Menunggu bukti {schedule.waitingProof} · menunggu pengecekan {schedule.verifying} · diterima{' '}
-                      {schedule.accepted}
+                      Belum jadi pemain (ditahan): menunggu bukti {schedule.waitingProof} · menunggu pengecekan{' '}
+                      {schedule.verifying} · pemain resmi (diterima) {schedule.accepted}
                       {schedule.overQuota > 0 ? ` · di luar kuota ${schedule.overQuota}` : ''}
                     </p>
 
@@ -1143,8 +1144,8 @@ export function SlotAdmin({ onDataChanged }: SlotAdminProps) {
           <DialogHeader>
             <DialogTitle>Jam buka {hoursTarget?.code}</DialogTitle>
             <DialogDescription>
-              Nyalakan (ON) jam saat pendaftaran dibuka. Semua OFF berarti buka sepanjang hari; bila ada yang ON,
-              di luar jam itu otomatis tutup lalu buka lagi di jam ON berikutnya.
+              ON = buka, OFF = tutup. Misalnya jam 07.00 ON (buka), 08.00 OFF (tutup), 09.00 ON (buka lagi).
+              Semua OFF berarti tutup seharian.
             </DialogDescription>
           </DialogHeader>
           <div className="grid grid-cols-2 gap-2">
@@ -1173,7 +1174,15 @@ export function SlotAdmin({ onDataChanged }: SlotAdminProps) {
               onClick={() => setHoursDraft([])}
               className="border-white/10 bg-black/30 text-zinc-300 hover:bg-white/5 hover:text-white"
             >
-              Reset (sepanjang hari)
+              Semua OFF
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setHoursDraft(Array.from({ length: 24 }, (_, hour) => hour))}
+              className="border-emerald-300/30 bg-black/30 text-emerald-200 hover:bg-emerald-400/10 hover:text-emerald-100"
+            >
+              Semua ON
             </Button>
             <Button
               type="button"

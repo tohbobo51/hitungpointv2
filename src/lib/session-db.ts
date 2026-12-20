@@ -102,7 +102,7 @@ export const slotSchedules = pgTable('SlotSchedule', {
 /**
  * Siklus harian: dibuat sekali, lalu sistem menghasilkan jadwal slot (SlotSchedule)
  * otomatis tiap hari. closedDates = tanggal libur (YYYY-MM-DD); openHours = jam WIB (0-23)
- * saat pendaftaran dibuka. openHours kosong = buka sepanjang hari.
+ * saat pendaftaran dibuka (ON). Jam yang tidak ada di daftar = tutup; kosong = tutup semua.
  */
 export const slotCycles = pgTable('SlotCycle', {
   id: text('id').primaryKey(),

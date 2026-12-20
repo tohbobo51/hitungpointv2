@@ -450,7 +450,8 @@ export function SlotCatalog() {
   function scheduleCard(s: SlotScheduleView) {
     const full = s.remaining <= 0
     const canRegister = s.status === 'BUKA' && !full
-    const pct = s.maxSlots > 0 ? Math.min(100, Math.round((s.taken / s.maxSlots) * 100)) : 0
+    const pending = Math.max(0, s.taken - s.accepted)
+    const pct = s.maxSlots > 0 ? Math.min(100, Math.round((s.accepted / s.maxSlots) * 100)) : 0
     return (
       <article key={s.id} className="glass flex flex-col gap-3 rounded-2xl p-5">
         <div className="flex items-start justify-between gap-3">
@@ -483,7 +484,7 @@ export function SlotCatalog() {
         <div>
           <div className="mb-1.5 flex items-center justify-between text-xs">
             <span className="inline-flex items-center gap-1.5 text-zinc-400">
-              <Users className="h-3.5 w-3.5" /> {s.taken} terisi dari {s.maxSlots}
+              <Users className="h-3.5 w-3.5" /> {s.accepted} pemain dari {s.maxSlots}{pending > 0 ? ` · ${pending} menunggu bayar` : ''}
             </span>
             <span className={`font-bold ${full ? 'text-red-300' : 'text-emerald-300'}`}>
               {full ? 'PENUH' : `Sisa ${s.remaining}`}
