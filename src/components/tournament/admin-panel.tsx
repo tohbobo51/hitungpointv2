@@ -145,10 +145,6 @@ export function AdminPanel({
   const [logs, setLogs] = useState<MatchLogEntry[]>([])
 
   // Kelola turnamen
-  const [baseName, setBaseName] = useState('')
-  const [seriesCount, setSeriesCount] = useState('4')
-  const [manualNames, setManualNames] = useState('')
-  const [creating, setCreating] = useState(false)
   const [renaming, setRenaming] = useState(false)
   const [renameValue, setRenameValue] = useState('')
   // Sistem seri: Biasa / Champion Rush (kolom Tournament.rushPoint & rushMaxMatch)
@@ -601,83 +597,6 @@ export function AdminPanel({
   }
 
   // ---------------- Kelola turnamen ----------------
-  const createTournaments = async (names: string[]) => {
-    if (names.length === 0) {
-      toast({
-        title: 'Nama masih kosong',
-        description: 'Isi nama dasar + jumlah seri, atau tulis nama manual.',
-        variant: 'destructive',
-      })
-      return
-    }
-    setCreating(true)
-    try {
-      const res = await fetch('/api/tournaments', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ names }),
-      })
-      const data = await res.json()
-      if (!res.ok) throw new Error(data?.error || 'Gagal membuat turnamen.')
-
-      const created: TournamentInfo[] = data.created ?? []
-      const skipped: string[] = data.skipped ?? []
-
-      toast({
-        title: `${created.length} turnamen dibuat`,
-        description:
-          skipped.length > 0
-            ? `Dilewati (nama sudah ada): ${skipped.slice(0, 3).join(', ')}${skipped.length > 3 ? '…' : ''}`
-            : 'Sesi baru sudah tampil di Daftar Sesi.',
-      })
-      setBaseName('')
-      setManualNames('')
-      await onDataChanged()
-      if (created.length > 0) {
-        onSelectTournament(created[0].id)
-      }
-    } catch (e) {
-      toast({
-        title: 'Gagal membuat turnamen',
-        description: e instanceof Error ? e.message : 'Terjadi kesalahan.',
-        variant: 'destructive',
-      })
-    } finally {
-      setCreating(false)
-    }
-  }
-
-  const createSeries = () => {
-    const base = baseName.trim().replace(/\s+/g, ' ')
-    const count = Math.round(Number(seriesCount))
-    if (!base) {
-      toast({
-        title: 'Nama dasar kosong',
-        description: 'Contoh: tulis "Jam 18.00" lalu jumlah 4 → menghasilkan Jam 18.00 C1 s.d. C4.',
-        variant: 'destructive',
-      })
-      return
-    }
-    if (!Number.isFinite(count) || count < 1 || count > 30) {
-      toast({
-        title: 'Jumlah seri tidak valid',
-        description: 'Isi antara 1 sampai 30.',
-        variant: 'destructive',
-      })
-      return
-    }
-    const names = Array.from({ length: count }, (_, i) => `${base} C${i + 1}`)
-    createTournaments(names)
-  }
-
-  const createManual = () => {
-    const names = manualNames
-      .split('\n')
-      .map((s) => s.trim())
-      .filter(Boolean)
-    createTournaments(names)
-  }
-
   const deleteTournament = async (id: string, name: string) => {
     try {
       const res = await fetch(`/api/tournaments/${id}`, { method: 'DELETE' })
@@ -1421,68 +1340,6 @@ export function AdminPanel({
               })}
             </div>
 
-            <Separator className="bg-white/10" />
-
-            {/* Buat seri cepat */}
-            <div className="space-y-2">
-              <Label className="text-zinc-300">Buat Seri Cepat</Label>
-              <div className="flex gap-2">
-                <Input
-                  value={baseName}
-                  onChange={(e) => setBaseName(e.target.value)}
-                  placeholder="Nama dasar, mis. Jam 18.00"
-                  className="border-white/10 bg-black/40 text-zinc-100 placeholder:text-zinc-600 focus-visible:ring-amber-300/40"
-                />
-                <Input
-                  type="number"
-                  min={1}
-                  max={30}
-                  value={seriesCount}
-                  onChange={(e) => setSeriesCount(e.target.value)}
-                  className="w-20 border-white/10 bg-black/40 text-center text-zinc-100 focus-visible:ring-amber-300/40"
-                  aria-label="Jumlah seri"
-                />
-                <Button
-                  onClick={createSeries}
-                  disabled={creating}
-                  size="sm"
-                  className="btn-gold shrink-0 rounded-full border-0 font-black"
-                >
-                  <Plus className="mr-1 h-4 w-4" />
-                  Buat
-                </Button>
-              </div>
-              <p className="text-xs leading-relaxed text-zinc-500">
-                Contoh: nama dasar <span className="text-amber-200">Jam 18.00</span> +
-                jumlah <span className="text-amber-200">4</span> → membuat Jam 18.00 C1,
-                C2, C3, C4 sekaligus.
-              </p>
-            </div>
-
-            {/* Buat manual multi-baris */}
-            <div className="space-y-2">
-              <Label htmlFor="manual-names" className="text-zinc-300">
-                Atau Tulis Manual (satu nama per baris)
-              </Label>
-              <Textarea
-                id="manual-names"
-                value={manualNames}
-                onChange={(e) => setManualNames(e.target.value)}
-                placeholder={'Jam 19.00 C1\nJam 19.00 C2\nFinal Grand'}
-                rows={3}
-                className="border-white/10 bg-black/40 text-zinc-100 placeholder:text-zinc-600 focus-visible:ring-amber-300/40"
-              />
-              <Button
-                onClick={createManual}
-                disabled={creating || manualNames.trim() === ''}
-                size="sm"
-                variant="outline"
-                className="w-full rounded-full border-white/15 bg-white/[0.03] text-zinc-200 hover:bg-white/10 hover:text-white"
-              >
-                <Plus className="mr-1 h-4 w-4" />
-                Buat dari Daftar
-              </Button>
-            </div>
           </CardContent>
         </Card>
 

@@ -235,6 +235,21 @@ CREATE INDEX IF NOT EXISTS "SlotSchedule_status_idx" ON "SlotSchedule"("status")
 CREATE INDEX IF NOT EXISTS "SlotSchedule_slotDate_slotTime_idx" ON "SlotSchedule"("slotDate", "slotTime");
 ALTER TABLE "SlotSchedule" ADD COLUMN IF NOT EXISTS "gameMode" TEXT NOT NULL DEFAULT 'BR';
 CREATE INDEX IF NOT EXISTS "SlotSchedule_gameMode_status_idx" ON "SlotSchedule"("gameMode", "status");
+CREATE TABLE IF NOT EXISTS "SlotCycle" (
+  "id" TEXT NOT NULL,
+  "code" TEXT NOT NULL,
+  "gameMode" TEXT NOT NULL DEFAULT 'BR',
+  "slotTime" TEXT NOT NULL,
+  "maxSlots" INTEGER NOT NULL DEFAULT 12,
+  "fee" INTEGER NOT NULL DEFAULT 0,
+  "closedDates" JSONB NOT NULL DEFAULT '[]'::jsonb,
+  "openHours" JSONB NOT NULL DEFAULT '[]'::jsonb,
+  "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  "updatedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT "SlotCycle_pkey" PRIMARY KEY ("id")
+);
+ALTER TABLE "SlotSchedule" ADD COLUMN IF NOT EXISTS "cycleId" TEXT;
+CREATE UNIQUE INDEX IF NOT EXISTS "SlotSchedule_cycleId_slotDate_key" ON "SlotSchedule"("cycleId", "slotDate");
 CREATE TABLE IF NOT EXISTS "SlotRegistration" (
   "id" TEXT NOT NULL,
   "scheduleId" TEXT NOT NULL,

@@ -290,12 +290,28 @@ model SlotSchedule {
   maxSlots     Int      @default(12)
   fee          Int      @default(0) // rupiah
   status       String   @default("TUTUP")
+  cycleId      String? // siklus harian penghasil jadwal ini (null = jadwal manual lama)
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
 
+  @@unique([cycleId, slotDate])
   @@index([tournamentId])
   @@index([status])
   @@index([slotDate, slotTime])
+}
+
+// Siklus harian: dibuat sekali, jadwal slot dihasilkan otomatis tiap hari.
+model SlotCycle {
+  id          String   @id @default(cuid())
+  code        String
+  gameMode    String   @default("BR")
+  slotTime    String // HH:mm (WIB)
+  maxSlots    Int      @default(12)
+  fee         Int      @default(0)
+  closedDates Json     @default("[]") // tanggal libur YYYY-MM-DD
+  openHours   Json     @default("[]") // jam WIB 0-23 saat dibuka; kosong = sepanjang hari
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
 }
 
 // Satu pendaftaran tim ke satu jadwal slot.

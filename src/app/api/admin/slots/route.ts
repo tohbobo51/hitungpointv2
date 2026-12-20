@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server'
-import { expireStaleRegistrations, getSlotConfig, listSchedules } from '@/lib/slot-service'
+import { expireStaleRegistrations, getSlotConfig, listCycles, listSchedules, syncCycleSchedules } from '@/lib/slot-service'
 import { notifyExpiredSlots } from '@/lib/bot-slots'
 import { requireAdmin } from './_shared'
 import { ensureDatabaseSchema } from '@/lib/schema-bootstrap'
@@ -23,7 +23,8 @@ export async function GET() {
     } catch (notifyError) {
       console.error('Notifikasi slot kedaluwarsa gagal:', notifyError)
     }
-    const [config, schedules] = await Promise.all([getSlotConfig(), listSchedules()])
+    await syncCycleSchedules(true)
+    const [config, schedules, cycles] = await Promise.all([getSlotConfig(), listSchedules(), listCycles()])
     return NextResponse.json({
       config: {
         merchantName: config.merchantName,
@@ -32,6 +33,7 @@ export async function GET() {
         maxPerUser: config.maxPerUser,
       },
       schedules,
+      cycles,
     })
   } catch (error) {
     console.error('GET /api/admin/slots error:', error)

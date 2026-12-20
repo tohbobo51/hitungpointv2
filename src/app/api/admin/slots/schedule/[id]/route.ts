@@ -20,14 +20,14 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
   }
 }
 
-/** DELETE /api/admin/slots/schedule/[id] — hanya untuk jadwal yang belum punya pendaftar */
+/** DELETE /api/admin/slots/schedule/[id] — hapus jadwal beserta seluruh pendaftarnya */
 export async function DELETE(_request: NextRequest, context: RouteContext) {
   const denied = await requireAdmin()
   if (denied) return denied
   const { id } = await context.params
   try {
-    await deleteSchedule(id)
-    return NextResponse.json({ ok: true })
+    const result = await deleteSchedule(id)
+    return NextResponse.json({ ok: true, removedRegistrations: result.removedRegistrations })
   } catch (error) {
     return slotErrorResponse(error, 'DELETE /api/admin/slots/schedule')
   }

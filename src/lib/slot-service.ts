@@ -17,14 +17,18 @@
 // ============================================================
 
 import { randomInt } from 'crypto'
-import { and, asc, desc, eq, gt, inArray, isNotNull, lte, or, sql, type SQL } from 'drizzle-orm'
+import { and, asc, desc, eq, gt, gte, inArray, isNotNull, lte, or, sql, type SQL } from 'drizzle-orm'
 import { normalizeName, sanitizeTeamLabel } from '@/lib/roster'
 import { upsertRosterTx } from '@/lib/roster-service'
 import {
+  duitkuPayments,
+  ipaymuPayments,
+  midtransPayments,
   newId,
   normalizeTeam,
   sessionDb,
   slotConfig,
+  slotCycles,
   slotFlows,
   slotRegistrations,
   slotSchedules,
@@ -340,6 +344,8 @@ export interface SlotScheduleView {
   fee: number
   gameMode: 'BR' | 'CS'
   status: 'BUKA' | 'TUTUP'
+  /** Siklus harian penghasil jadwal ini (null = jadwal manual lama) */
+  cycleId: string | null
 }
 
 type ScheduleRow = typeof slotSchedules.$inferSelect
@@ -411,6 +417,7 @@ async function scheduleViews(rows: ScheduleRow[]): Promise<SlotScheduleView[]> {
       maxSlots: r.maxSlots,
       fee: r.fee,
       status: r.status === 'BUKA' ? 'BUKA' : 'TUTUP',
+      cycleId: r.cycleId ?? null,
     }
   })
 }
@@ -446,9 +453,10 @@ export function validateScheduleInput(raw: Record<string, unknown>): { ok: true;
 }
 
 export async function listSchedules(
-  options: { onlyOpen?: boolean; tournamentId?: string } = {}
+  options: { onlyOpen?: boolean; tournamentId?: string; fromDate?: string } = {}
 ): Promise<SlotScheduleView[]> {
-  const conds: SQL[] = []
+  await syncCycleSchedules()
+  const conds: SQL[] = [gte(slotSchedules.slotDate, options.fromDate ?? todayWib())]
   if (options.onlyOpen) conds.push(eq(slotSchedules.status, 'BUKA'))
   if (options.tournamentId) conds.push(eq(slotSchedules.tournamentId, options.tournamentId))
   const rows = await sessionDb
@@ -461,6 +469,7 @@ export async function listSchedules(
 }
 
 export async function getSchedule(id: string): Promise<SlotScheduleView | null> {
+  await syncCycleSchedules()
   const [row] = await sessionDb.select().from(slotSchedules).where(eq(slotSchedules.id, id))
   if (!row) return null
   return (await scheduleViews([row]))[0] ?? null
@@ -495,26 +504,253 @@ export async function updateSchedule(id: string, patch: Record<string, unknown>)
 }
 
 /**
- * Hapus jadwal yang BELUM punya pendaftar. Jadwal yang sudah ada
- * pendaftarnya cukup ditutup. Mengunci baris jadwal dengan cara yang sama
- * seperti registerSlot, sehingga pendaftar yang masuk bersamaan tidak bisa
- * "hilang" bersama jadwalnya.
+ * Hapus jadwal beserta SEMUA pendaftarnya (termasuk catatan pembayaran dan alur
+ * bot yang menunjuk ke jadwal ini). Mengunci baris jadwal dengan cara yang sama
+ * seperti registerSlot. Untuk jadwal hasil siklus harian, tanggalnya dimasukkan
+ * ke daftar tanggal tutup siklus supaya tidak dibuat ulang otomatis.
+ * Tim BR yang sudah diterima tetap ada di Daftar Tim Resmi seri-nya.
  */
-export async function deleteSchedule(id: string): Promise<void> {
-  await sessionDb.transaction(async (tx) => {
+export async function deleteSchedule(id: string): Promise<{ removedRegistrations: number }> {
+  return sessionDb.transaction(async (tx) => {
     const [schedule] = await tx.select().from(slotSchedules).where(eq(slotSchedules.id, id)).for('update')
     if (!schedule) throw new SlotError('Jadwal tidak ditemukan.', 'TIDAK_ADA')
-    const [{ n }] = await tx
-      .select({ n: sql<number>`count(*)::int` })
-      .from(slotRegistrations)
-      .where(eq(slotRegistrations.scheduleId, id))
-    if (Number(n ?? 0) > 0) {
-      throw new SlotError(
-        'Jadwal ini sudah punya pendaftar, jadi tidak bisa dihapus. Tutup jadwalnya saja (status TUTUP).',
-        'VALIDASI'
-      )
+    const regs = await tx.select({ id: slotRegistrations.id }).from(slotRegistrations).where(eq(slotRegistrations.scheduleId, id))
+    const regIds = regs.map((r) => r.id)
+    if (regIds.length > 0) {
+      await tx.delete(duitkuPayments).where(inArray(duitkuPayments.registrationId, regIds))
+      await tx.delete(ipaymuPayments).where(inArray(ipaymuPayments.registrationId, regIds))
+      await tx.delete(midtransPayments).where(inArray(midtransPayments.registrationId, regIds))
+      await tx.delete(slotRegistrations).where(eq(slotRegistrations.scheduleId, id))
     }
+    await tx.delete(slotFlows).where(eq(slotFlows.scheduleId, id))
     await tx.delete(slotSchedules).where(eq(slotSchedules.id, id))
+    if (schedule.cycleId) {
+      const [cycle] = await tx.select().from(slotCycles).where(eq(slotCycles.id, schedule.cycleId)).for('update')
+      if (cycle) {
+        const closedDates = cleanDates([...(cycle.closedDates ?? []), schedule.slotDate])
+        await tx.update(slotCycles).set({ closedDates, updatedAt: new Date() }).where(eq(slotCycles.id, cycle.id))
+      }
+    }
+    return { removedRegistrations: regIds.length }
+  })
+}
+
+// ============================================================
+// Siklus harian (jadwal otomatis tiap hari)
+// ============================================================
+
+export interface SlotCycleView {
+  id: string
+  code: string
+  gameMode: 'BR' | 'CS'
+  slotTime: string
+  maxSlots: number
+  fee: number
+  /** Tanggal libur (YYYY-MM-DD) */
+  closedDates: string[]
+  /** Jam WIB (0-23) saat pendaftaran dibuka; kosong = sepanjang hari */
+  openHours: number[]
+  /** Apakah siklus sedang menerima pendaftaran saat ini */
+  openNow: boolean
+}
+
+type CycleRow = typeof slotCycles.$inferSelect
+
+function wibHour(date = new Date()): number {
+  return new Date(date.getTime() + 7 * 3_600_000).getUTCHours()
+}
+
+function cleanDates(input: unknown): string[] {
+  if (!Array.isArray(input)) return []
+  return Array.from(new Set(input.map((v) => String(v ?? '').trim()).filter(isValidSlotDate))).sort().slice(0, 366)
+}
+
+function cleanHours(input: unknown): number[] {
+  if (!Array.isArray(input)) return []
+  const hours = input.map((v) => Number(v)).filter((n) => Number.isInteger(n) && n >= 0 && n <= 23)
+  return Array.from(new Set(hours)).sort((a, b) => a - b)
+}
+
+/** Dibuka bila bukan tanggal libur dan (tanpa batas jam, atau jam WIB sekarang termasuk jam buka) */
+function cycleIsOpen(cycle: Pick<CycleRow, 'closedDates' | 'openHours'>, date: string, hour: number): boolean {
+  if ((cycle.closedDates ?? []).includes(date)) return false
+  const hours = cycle.openHours ?? []
+  return hours.length === 0 || hours.includes(hour)
+}
+
+function cycleView(row: CycleRow): SlotCycleView {
+  return {
+    id: row.id,
+    code: row.code,
+    gameMode: row.gameMode === 'CS' ? 'CS' : 'BR',
+    slotTime: row.slotTime,
+    maxSlots: row.maxSlots,
+    fee: row.fee,
+    closedDates: cleanDates(row.closedDates),
+    openHours: cleanHours(row.openHours),
+    openNow: cycleIsOpen(row, todayWib(), wibHour()),
+  }
+}
+
+/** Seri otomatis per sesi: BR satu seri per siklus per hari; CS satu seri bersama per hari */
+function autoSeriesName(cycle: Pick<CycleRow, 'code' | 'gameMode'>, date: string): string {
+  const [y, m, d] = date.split('-')
+  const stamp = `${d}/${m}/${y}`
+  return (cycle.gameMode === 'CS' ? `Clash Squad · ${stamp}` : `${cycle.code} · ${stamp}`).slice(0, 60)
+}
+
+async function ensureSeries(name: string): Promise<string> {
+  const find = async () => {
+    const [row] = await sessionDb.select({ id: tournaments.id }).from(tournaments).where(eq(tournaments.name, name)).limit(1)
+    return row?.id ?? null
+  }
+  const existing = await find()
+  if (existing) return existing
+  await sessionDb
+    .insert(tournaments)
+    .values({ id: newId(), name, createdAt: new Date(), status: 'BERLANGSUNG' })
+    .onConflictDoNothing()
+  const created = await find()
+  if (!created) throw new SlotError('Seri otomatis gagal dibuat.', 'VALIDASI')
+  return created
+}
+
+let lastCycleSync = 0
+const CYCLE_SYNC_MS = 10_000
+
+/**
+ * Pastikan tiap siklus punya jadwal untuk HARI INI (WIB) dan status BUKA/TUTUP-nya
+ * mengikuti tanggal tutup + jam buka. Dipanggil saat jadwal dibaca (tanpa cron);
+ * `force` melewati jeda 10 detik, dipakai saat peserta mendaftar.
+ */
+export async function syncCycleSchedules(force = false): Promise<void> {
+  const nowMs = Date.now()
+  if (!force && nowMs - lastCycleSync < CYCLE_SYNC_MS) return
+  lastCycleSync = nowMs
+  try {
+    await runCycleSync()
+  } catch (error) {
+    // Jangan sampai pendaftaran/daftar jadwal ikut gagal bila tabel siklus belum siap
+    console.error('Sinkronisasi siklus slot gagal:', error)
+  }
+}
+
+async function runCycleSync(): Promise<void> {
+  const cycles = await sessionDb.select().from(slotCycles)
+  if (cycles.length === 0) return
+  const date = todayWib()
+  const hour = wibHour()
+  const existing = await sessionDb
+    .select()
+    .from(slotSchedules)
+    .where(and(eq(slotSchedules.slotDate, date), isNotNull(slotSchedules.cycleId)))
+  const byCycle = new Map(existing.map((row) => [row.cycleId as string, row]))
+  for (const cycle of cycles) {
+    const open = cycleIsOpen(cycle, date, hour)
+    const status = open ? 'BUKA' : 'TUTUP'
+    const row = byCycle.get(cycle.id)
+    if (row) {
+      if (row.status !== status) {
+        await sessionDb.update(slotSchedules).set({ status, updatedAt: new Date() }).where(eq(slotSchedules.id, row.id))
+      }
+      continue
+    }
+    // Tanggal tutup tanpa jadwal (mis. jadwalnya dihapus admin) tidak dibuat ulang
+    if ((cycle.closedDates ?? []).includes(date)) continue
+    const tournamentId = await ensureSeries(autoSeriesName(cycle, date))
+    await sessionDb
+      .insert(slotSchedules)
+      .values({
+        id: newId(),
+        tournamentId,
+        slotDate: date,
+        slotTime: cycle.slotTime,
+        code: cycle.code,
+        gameMode: cycle.gameMode,
+        maxSlots: cycle.maxSlots,
+        fee: cycle.fee,
+        status,
+        cycleId: cycle.id,
+      })
+      .onConflictDoNothing()
+  }
+}
+
+export interface CycleInput {
+  code: string
+  gameMode: 'BR' | 'CS'
+  slotTime: string
+  fee: number
+}
+
+export function validateCycleInput(raw: Record<string, unknown>): { ok: true; value: CycleInput } | { ok: false; error: string } {
+  const rawMode = String(raw.gameMode ?? 'BR').toUpperCase()
+  if (rawMode !== 'BR' && rawMode !== 'CS') return { ok: false, error: 'Mode permainan harus BR atau CS.' }
+  const slotTime = String(raw.slotTime ?? '').trim()
+  const fee = Number(raw.fee)
+  if (!isValidSlotTime(slotTime)) return { ok: false, error: 'Jam main belum benar (format JJ:MM, contoh 20:00).' }
+  if (!Number.isInteger(fee) || fee < 1 || fee > 100_000_000) return { ok: false, error: 'Biaya harus 1-100.000.000 rupiah.' }
+  const code = sanitizeTeamLabel(String(raw.code ?? '')).slice(0, 40)
+  return { ok: true, value: { code, gameMode: rawMode, slotTime, fee } }
+}
+
+export async function listCycles(): Promise<SlotCycleView[]> {
+  const rows = await sessionDb.select().from(slotCycles).orderBy(asc(slotCycles.slotTime), asc(slotCycles.createdAt)).limit(100)
+  return rows.map(cycleView)
+}
+
+export async function createCycle(input: CycleInput): Promise<SlotCycleView> {
+  let code = input.code
+  if (!code) {
+    const same = await sessionDb.select({ id: slotCycles.id }).from(slotCycles).where(eq(slotCycles.slotTime, input.slotTime))
+    code = `${input.slotTime} C${same.length + 1}`
+  }
+  const id = newId()
+  await sessionDb.insert(slotCycles).values({
+    id,
+    code,
+    gameMode: input.gameMode,
+    slotTime: input.slotTime,
+    maxSlots: input.gameMode === 'CS' ? 4 : 12,
+    fee: input.fee,
+  })
+  await syncCycleSchedules(true)
+  const [row] = await sessionDb.select().from(slotCycles).where(eq(slotCycles.id, id))
+  return cycleView(row!)
+}
+
+/** Ubah tanggal tutup dan/atau jam buka satu siklus */
+export async function updateCycle(id: string, patch: { closedDates?: unknown; openHours?: unknown }): Promise<SlotCycleView> {
+  const set: Partial<typeof slotCycles.$inferInsert> = { updatedAt: new Date() }
+  if (patch.closedDates !== undefined) set.closedDates = cleanDates(patch.closedDates)
+  if (patch.openHours !== undefined) set.openHours = cleanHours(patch.openHours)
+  const updated = await sessionDb.update(slotCycles).set(set).where(eq(slotCycles.id, id)).returning()
+  if (updated.length === 0) throw new SlotError('Siklus tidak ditemukan.', 'TIDAK_ADA')
+  await syncCycleSchedules(true)
+  return cycleView(updated[0]!)
+}
+
+/**
+ * Hapus siklus. Jadwal hari ini yang belum punya pendaftar ikut dihapus; yang sudah
+ * punya pendaftar dilepas dari siklus dan ditutup (hapus lewat daftar jadwal bila perlu).
+ */
+export async function deleteCycle(id: string): Promise<void> {
+  await sessionDb.transaction(async (tx) => {
+    const [cycle] = await tx.select().from(slotCycles).where(eq(slotCycles.id, id)).for('update')
+    if (!cycle) throw new SlotError('Siklus tidak ditemukan.', 'TIDAK_ADA')
+    const instances = await tx.select().from(slotSchedules).where(eq(slotSchedules.cycleId, id))
+    for (const instance of instances) {
+      const [{ n }] = await tx
+        .select({ n: sql<number>`count(*)::int` })
+        .from(slotRegistrations)
+        .where(eq(slotRegistrations.scheduleId, instance.id))
+      if (Number(n ?? 0) > 0) {
+        await tx.update(slotSchedules).set({ cycleId: null, status: 'TUTUP', updatedAt: new Date() }).where(eq(slotSchedules.id, instance.id))
+      } else {
+        await tx.delete(slotSchedules).where(eq(slotSchedules.id, instance.id))
+      }
+    }
+    await tx.delete(slotCycles).where(eq(slotCycles.id, id))
   })
 }
 
@@ -770,6 +1006,7 @@ async function newRegistrationCode(tx: SessionTx): Promise<string> {
  * batas lintas jadwal bila dikonfigurasi, batas kecepatan, dan slot tersisa.
  */
 export async function registerSlot(input: RegisterSlotInput): Promise<RegisterSlotResult> {
+  await syncCycleSchedules(true)
   const config = await getSlotConfig()
   const now = new Date()
   const heldUntil = new Date(now.getTime() + config.holdMinutes * 60_000)

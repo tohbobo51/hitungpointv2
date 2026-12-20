@@ -94,6 +94,25 @@ export const slotSchedules = pgTable('SlotSchedule', {
   maxSlots: integer('maxSlots').notNull().default(12),
   fee: integer('fee').notNull().default(0),
   status: text('status').notNull().default('TUTUP'),
+  /** Siklus harian yang menghasilkan jadwal ini (null = jadwal manual lama) */
+  cycleId: text('cycleId'),
+  createdAt: timestamp('createdAt').notNull().defaultNow(),
+  updatedAt: timestamp('updatedAt').notNull().defaultNow(),
+})
+/**
+ * Siklus harian: dibuat sekali, lalu sistem menghasilkan jadwal slot (SlotSchedule)
+ * otomatis tiap hari. closedDates = tanggal libur (YYYY-MM-DD); openHours = jam WIB (0-23)
+ * saat pendaftaran dibuka. openHours kosong = buka sepanjang hari.
+ */
+export const slotCycles = pgTable('SlotCycle', {
+  id: text('id').primaryKey(),
+  code: text('code').notNull(),
+  gameMode: text('gameMode').notNull().default('BR'),
+  slotTime: text('slotTime').notNull(),
+  maxSlots: integer('maxSlots').notNull().default(12),
+  fee: integer('fee').notNull().default(0),
+  closedDates: jsonb('closedDates').$type<string[]>().notNull().default([]),
+  openHours: jsonb('openHours').$type<number[]>().notNull().default([]),
   createdAt: timestamp('createdAt').notNull().defaultNow(),
   updatedAt: timestamp('updatedAt').notNull().defaultNow(),
 })

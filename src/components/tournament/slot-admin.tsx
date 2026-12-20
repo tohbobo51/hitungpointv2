@@ -5,7 +5,10 @@ import {
   Check,
   ChevronDown,
   ChevronUp,
+  CalendarX2,
+  Clock,
   LoaderCircle,
+  Plus,
   QrCode,
   RefreshCcw,
   Ticket,
@@ -32,9 +35,18 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Separator } from '@/components/ui/separator'
+import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import { useToast } from '@/hooks/use-toast'
 import { compressToDataUrl } from '@/lib/compress-image'
@@ -59,6 +71,20 @@ interface ScheduleView {
   maxSlots: number
   fee: number
   status: 'BUKA' | 'TUTUP'
+  cycleId: string | null
+}
+
+/** Siklus harian: jadwal dibuat otomatis tiap hari dari sini */
+interface CycleView {
+  id: string
+  code: string
+  gameMode: 'BR' | 'CS'
+  slotTime: string
+  maxSlots: number
+  fee: number
+  closedDates: string[]
+  openHours: number[]
+  openNow: boolean
 }
 
 interface RegistrationView {
@@ -206,11 +232,12 @@ function Field({ label, hint, children }: { label: string; hint?: string; childr
   )
 }
 
-export function SlotAdmin({ tournaments, selectedTournamentId, onDataChanged }: SlotAdminProps) {
+export function SlotAdmin({ onDataChanged }: SlotAdminProps) {
   const { toast } = useToast()
   const [loading, setLoading] = useState(true)
   const [schedules, setSchedules] = useState<ScheduleView[]>([])
-  const [filterTournament, setFilterTournament] = useState('')
+  const [cycles, setCycles] = useState<CycleView[]>([])
+  const [modeTab, setModeTab] = useState<'BR' | 'CS'>('BR')
 
   // Pengaturan umum. `saved` = nilai yang sudah tersimpan di server;
   // `qrisDraft` undefined = gambar QRIS tidak berubah.
@@ -230,15 +257,20 @@ export function SlotAdmin({ tournaments, selectedTournamentId, onDataChanged }: 
   const qrisInputRef = useRef<HTMLInputElement>(null)
   const primedRef = useRef(false)
 
-  // Form jadwal baru
-  const [formTournament, setFormTournament] = useState(selectedTournamentId)
-  const [formDate, setFormDate] = useState(todayWib())
-  const [formTime, setFormTime] = useState('20:00')
-  const [formCode, setFormCode] = useState('')
-  const [formMode, setFormMode] = useState<'BR' | 'CS'>('BR')
-  const [formMax, setFormMax] = useState('12')
-  const [formFee, setFormFee] = useState('')
-  const [adding, setAdding] = useState(false)
+  // Siklus harian: form tambah + popup jam buka + popup tanggal tutup
+  const [cycleDialog, setCycleDialog] = useState(false)
+  const [cMode, setCMode] = useState<'BR' | 'CS'>('BR')
+  const [cTime, setCTime] = useState('20:00')
+  const [cCode, setCCode] = useState('')
+  const [cFee, setCFee] = useState('')
+  const [creatingCycle, setCreatingCycle] = useState(false)
+  const [hoursTarget, setHoursTarget] = useState<CycleView | null>(null)
+  const [hoursDraft, setHoursDraft] = useState<number[]>([])
+  const [datesTarget, setDatesTarget] = useState<CycleView | null>(null)
+  const [datesDraft, setDatesDraft] = useState<string[]>([])
+  const [dateInput, setDateInput] = useState(todayWib())
+  const [savingCycle, setSavingCycle] = useState(false)
+  const [deleteCycleTarget, setDeleteCycleTarget] = useState<CycleView | null>(null)
 
   // Pendaftar + putusan
   const [openId, setOpenId] = useState<string | null>(null)
@@ -271,10 +303,11 @@ export function SlotAdmin({ tournaments, selectedTournamentId, onDataChanged }: 
       if (!options.silent) setLoading(true)
       try {
         const [overview, config] = await Promise.all([
-          api<{ config: OverviewConfig; schedules: ScheduleView[] }>('/api/admin/slots'),
+          api<{ config: OverviewConfig; schedules: ScheduleView[]; cycles?: CycleView[] }>('/api/admin/slots'),
           api<ConfigView>('/api/admin/slots/config'),
         ])
         setSchedules(overview.schedules)
+        setCycles(overview.cycles ?? [])
         setSaved(overview.config)
         setQrisImage(config.qrisImage || null)
         // Jangan menimpa isian yang belum disimpan saat muat ulang otomatis
@@ -302,10 +335,6 @@ export function SlotAdmin({ tournaments, selectedTournamentId, onDataChanged }: 
     }, 30_000)
     return () => clearInterval(timer)
   }, [load])
-
-  useEffect(() => {
-    setFormTournament(selectedTournamentId)
-  }, [selectedTournamentId])
 
   const configDirty =
     merchantDraft.trim() !== saved.merchantName ||
@@ -353,52 +382,79 @@ export function SlotAdmin({ tournaments, selectedTournamentId, onDataChanged }: 
     }
   }
 
-  async function addSchedule(event: FormEvent) {
+  async function addCycle(event: FormEvent) {
     event.preventDefault()
-    setAdding(true)
+    setCreatingCycle(true)
     try {
-      const created = await api<ScheduleView>('/api/admin/slots/schedule', {
+      const created = await api<CycleView>('/api/admin/slots/cycle', {
         method: 'POST',
         body: JSON.stringify({
-          tournamentId: formTournament,
-          slotDate: formDate,
-          slotTime: formTime,
-          code: formCode.trim(),
-          gameMode: formMode,
-          maxSlots: Number(formMax),
-          fee: Number(digitsOnly(formFee) || 0),
+          gameMode: cMode,
+          slotTime: cTime,
+          code: cCode.trim(),
+          fee: Number(digitsOnly(cFee) || 0),
         }),
       })
-      setFormCode('')
+      setCycleDialog(false)
+      setCCode('')
       toast({
-        title: 'Jadwal dibuat (masih TUTUP)',
-        description: `${created.code} — tekan "Buka" agar peserta bisa mendaftar.`,
+        title: 'Siklus dibuat',
+        description: `${created.code} — jadwal dan seri otomatis dibuat tiap hari.`,
       })
       await load({ silent: true })
+      void onDataChanged()
     } catch (error) {
-      toast({ title: 'Gagal membuat jadwal', description: errorMessage(error) })
+      toast({ title: 'Gagal membuat siklus', description: errorMessage(error) })
     } finally {
-      setAdding(false)
+      setCreatingCycle(false)
     }
   }
 
-  async function toggleSchedule(schedule: ScheduleView) {
-    setScheduleBusyId(schedule.id)
+  async function patchCycle(cycle: CycleView, body: { closedDates?: string[]; openHours?: number[] }, doneTitle: string) {
+    setSavingCycle(true)
     try {
-      const updated = await api<ScheduleView>(`/api/admin/slots/schedule/${schedule.id}`, {
-        method: 'PATCH',
-        body: JSON.stringify({ status: schedule.status === 'BUKA' ? 'TUTUP' : 'BUKA' }),
-      })
-      setSchedules((list) => list.map((item) => (item.id === updated.id ? updated : item)))
-      toast({
-        title: updated.status === 'BUKA' ? 'Jadwal dibuka' : 'Jadwal ditutup',
-        description: `${updated.code} — ${whenText(updated.slotDate, updated.slotTime)}`,
-      })
+      await api<CycleView>(`/api/admin/slots/cycle/${cycle.id}`, { method: 'PATCH', body: JSON.stringify(body) })
+      toast({ title: doneTitle, description: cycle.code })
+      setHoursTarget(null)
+      setDatesTarget(null)
+      await load({ silent: true })
     } catch (error) {
-      toast({ title: 'Gagal mengubah jadwal', description: errorMessage(error) })
+      toast({ title: 'Gagal menyimpan siklus', description: errorMessage(error) })
     } finally {
-      setScheduleBusyId('')
+      setSavingCycle(false)
     }
+  }
+
+  async function removeCycle() {
+    const target = deleteCycleTarget
+    if (!target) return
+    setSavingCycle(true)
+    try {
+      await api<{ ok: true }>(`/api/admin/slots/cycle/${target.id}`, { method: 'DELETE' })
+      setDeleteCycleTarget(null)
+      toast({ title: 'Siklus dihapus', description: target.code })
+      await load({ silent: true })
+    } catch (error) {
+      toast({ title: 'Gagal menghapus siklus', description: errorMessage(error) })
+    } finally {
+      setSavingCycle(false)
+    }
+  }
+
+  function openHoursDialog(cycle: CycleView) {
+    setHoursDraft(cycle.openHours)
+    setHoursTarget(cycle)
+  }
+
+  function openDatesDialog(cycle: CycleView) {
+    setDatesDraft(cycle.closedDates)
+    setDateInput(todayWib())
+    setDatesTarget(cycle)
+  }
+
+  function addDraftDate(value: string) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return
+    setDatesDraft((list) => (list.includes(value) ? list : [...list, value].sort()))
   }
 
   async function removeSchedule() {
@@ -406,14 +462,14 @@ export function SlotAdmin({ tournaments, selectedTournamentId, onDataChanged }: 
     if (!target) return
     setScheduleBusyId(target.id)
     try {
-      await api<{ ok: true }>(`/api/admin/slots/schedule/${target.id}`, { method: 'DELETE' })
+      await api<{ ok: true; removedRegistrations: number }>(`/api/admin/slots/schedule/${target.id}`, { method: 'DELETE' })
       setDeleteTarget(null)
       if (openIdRef.current === target.id) {
         openIdRef.current = null
         setOpenId(null)
         setRegistrations(null)
       }
-      toast({ title: 'Jadwal dihapus', description: target.code })
+      toast({ title: 'Jadwal dihapus', description: `${target.code} beserta pendaftarnya.` })
       await load({ silent: true })
     } catch (error) {
       toast({ title: 'Gagal menghapus jadwal', description: errorMessage(error) })
@@ -490,13 +546,9 @@ export function SlotAdmin({ tournaments, selectedTournamentId, onDataChanged }: 
     }
   }
 
-  const formTournamentInfo = tournaments.find((t) => t.id === formTournament)
-  const formTournamentClosed = formTournamentInfo?.status === 'SELESAI'
-  const feeDigits = digitsOnly(formFee)
+  const feeDigits = digitsOnly(cFee)
   const qrisShown = qrisDraft === undefined ? qrisImage : qrisDraft
-  const visibleSchedules = filterTournament
-    ? schedules.filter((s) => s.tournamentId === filterTournament)
-    : schedules
+  const visibleSchedules = schedules.filter((s) => s.gameMode === modeTab)
   const totalVerifying = schedules.reduce((sum, s) => sum + s.verifying + s.overQuota, 0)
 
   return (
@@ -512,7 +564,7 @@ export function SlotAdmin({ tournaments, selectedTournamentId, onDataChanged }: 
           ) : null}
         </CardTitle>
         <CardDescription className="text-zinc-400">
-          Pendaftaran web memisahkan Battle Royal dan Clash Squad. Satu pendaftaran adalah satu tim dengan nomor WhatsApp perwakilan; kedua mode mengikuti pembayaran aktif. BR berkapasitas 12 tim dan CS 4 tim.
+          Pendaftaran web memisahkan Battle Royal dan Clash Squad. Satu pendaftaran adalah satu tim dengan nomor WhatsApp perwakilan; kedua mode mengikuti pembayaran aktif. BR berkapasitas 12 tim dan CS 4 tim. Jadwal dan seri dibuat otomatis tiap hari dari siklus.
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-5">
@@ -650,101 +702,99 @@ export function SlotAdmin({ tournaments, selectedTournamentId, onDataChanged }: 
 
         <Separator className="bg-white/10" />
 
-        {/* ---------- Tambah jadwal ---------- */}
+        {/* ---------- Siklus harian ---------- */}
         <section className="space-y-3">
-          <h3 className="text-sm font-semibold text-amber-100">Buat jadwal slot</h3>
-          <form onSubmit={(e) => void addSchedule(e)} className="space-y-3">
-            <Field label="Seri tujuan" hint="Tim yang diterima masuk ke Daftar Tim Resmi seri ini.">
-              <select
-                value={formTournament}
-                onChange={(e) => setFormTournament(e.target.value)}
-                className={`h-9 w-full rounded-md border px-3 text-sm ${INPUT_CLASS}`}
-              >
-                <option value="">— pilih seri —</option>
-                {tournaments.map((t) => (
-                  <option key={t.id} value={t.id}>
-                    {t.name}
-                    {t.status === 'SELESAI' ? ' (sudah selesai)' : ''}
-                  </option>
-                ))}
-              </select>
-            </Field>
-            {formTournamentClosed ? (
-              <p className="rounded-lg border border-red-300/30 bg-red-400/10 px-3 py-2 text-xs text-red-200">
-                Seri ini sudah selesai (SELESAI), jadi tidak bisa menerima pendaftaran slot.
-              </p>
-            ) : null}
-
-            <Field label="Mode permainan">
-              <select value={formMode} onChange={(e) => { const mode = e.target.value === 'CS' ? 'CS' : 'BR'; setFormMode(mode); setFormMax(mode === 'CS' ? '4' : '12') }} className={`h-9 w-full rounded-md border px-3 text-sm ${INPUT_CLASS}`}>
-                <option value="BR">Battle Royal — 12 tim</option>
-                <option value="CS">Clash Squad — 4 tim</option>
-              </select>
-            </Field>
-            <div className="grid grid-cols-2 gap-3">
-              <Field label="Tanggal">
-                <Input
-                  type="date"
-                  value={formDate}
-                  onChange={(e) => setFormDate(e.target.value)}
-                  className={INPUT_CLASS}
-                />
-              </Field>
-              <Field label="Jam (WIB)">
-                <Input
-                  type="time"
-                  value={formTime}
-                  onChange={(e) => setFormTime(e.target.value)}
-                  className={INPUT_CLASS}
-                />
-              </Field>
-            </div>
-
-            <div className="grid grid-cols-2 gap-3">
-              <Field label="Kuota tim">
-                <Input value={formMode === 'CS' ? '4 tim' : '12 tim'} readOnly aria-readonly="true" className={INPUT_CLASS} />
-              </Field>
-              <Field label="Biaya (Rp)" hint={feeDigits ? `= ${rupiah(Number(feeDigits))}` : 'Wajib diisi untuk BR dan CS.'}>
-                <Input
-                  value={formFee}
-                  onChange={(e) => setFormFee(digitsOnly(e.target.value))}
-                  inputMode="numeric"
-                  min="1"
-                  required
-                  placeholder="25000"
-                  className={INPUT_CLASS}
-                />
-              </Field>
-            </div>
-
-            <Field label="Kode jadwal" hint="Nama singkat yang tampil di tombol bot, contoh: 20:00 C1.">
-              <Input
-                value={formCode}
-                onChange={(e) => setFormCode(e.target.value)}
-                maxLength={40}
-                placeholder="20:00 C1"
-                className={INPUT_CLASS}
-              />
-            </Field>
-
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-sm font-semibold text-amber-100">
+              Siklus harian
+              {cycles.length > 0 ? <span className="ml-2 text-xs font-normal text-zinc-500">{cycles.length}</span> : null}
+            </h3>
             <Button
-              type="submit"
-              disabled={adding || !formTournament || formTournamentClosed}
-              className="btn-gold w-full font-bold disabled:opacity-50"
+              type="button"
+              size="sm"
+              onClick={() => setCycleDialog(true)}
+              className="btn-gold font-bold"
             >
-              {adding ? (
-                <>
-                  <LoaderCircle className="mr-2 h-4 w-4 animate-spin" />
-                  Menambah...
-                </>
-              ) : (
-                <>
-                  <Ticket className="mr-2 h-4 w-4" />
-                  Tambah jadwal
-                </>
-              )}
+              <Plus className="mr-1 h-4 w-4" />
+              Tambah siklus
             </Button>
-          </form>
+          </div>
+          <p className="text-xs text-zinc-500">
+            Siklus dibuat sekali. Tiap hari jadwal dan seri (khusus BR, untuk hitung poin) dibuat otomatis, dan
+            pendaftaran selalu buka kecuali kamu menutupnya lewat tanggal tutup atau jam buka.
+          </p>
+          {cycles.length === 0 ? (
+            <p className="rounded-xl border border-dashed border-white/10 px-4 py-6 text-center text-sm text-zinc-500">
+              Belum ada siklus. Tekan Tambah siklus untuk membuat jadwal harian.
+            </p>
+          ) : (
+            <ul className="space-y-2">
+              {cycles.map((cycle) => (
+                <li key={cycle.id} className="rounded-xl border border-white/10 bg-black/30 p-3">
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="text-[10px] font-black uppercase tracking-[0.2em] text-amber-200">
+                        {cycle.gameMode === 'BR' ? 'Battle Royal' : 'Clash Squad'}
+                      </p>
+                      <p className="truncate text-base font-bold text-zinc-100">{cycle.code}</p>
+                      <p className="text-xs text-zinc-400">
+                        Main {cycle.slotTime} WIB · {rupiah(cycle.fee)} · {cycle.maxSlots} tim
+                      </p>
+                    </div>
+                    <Badge
+                      variant="outline"
+                      className={
+                        cycle.openNow
+                          ? 'border-emerald-300/30 bg-emerald-400/10 text-emerald-200'
+                          : 'border-zinc-400/30 bg-zinc-400/10 text-zinc-300'
+                      }
+                    >
+                      {cycle.openNow ? 'BUKA SEKARANG' : 'TUTUP SEKARANG'}
+                    </Badge>
+                  </div>
+                  <p className="mt-2 text-xs text-zinc-500">
+                    Jam buka:{' '}
+                    {cycle.openHours.length === 0
+                      ? 'sepanjang hari'
+                      : cycle.openHours.map((h) => `${String(h).padStart(2, '0')}.00`).join(', ')}
+                    {' · '}Tanggal tutup: {cycle.closedDates.length === 0 ? 'tidak ada' : `${cycle.closedDates.length} tanggal`}
+                  </p>
+                  <div className="mt-3 flex flex-wrap gap-2">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => openHoursDialog(cycle)}
+                      className="border-white/10 bg-black/30 text-zinc-200 hover:bg-white/5 hover:text-white"
+                    >
+                      <Clock className="mr-2 h-4 w-4" />
+                      Jam buka
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => openDatesDialog(cycle)}
+                      className="border-white/10 bg-black/30 text-zinc-200 hover:bg-white/5 hover:text-white"
+                    >
+                      <CalendarX2 className="mr-2 h-4 w-4" />
+                      Tanggal tutup
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      aria-label={`Hapus siklus ${cycle.code}`}
+                      onClick={() => setDeleteCycleTarget(cycle)}
+                      className="border-red-300/30 bg-black/30 text-red-200 hover:bg-red-400/10 hover:text-red-100"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </Button>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
         </section>
 
         <Separator className="bg-white/10" />
@@ -753,23 +803,31 @@ export function SlotAdmin({ tournaments, selectedTournamentId, onDataChanged }: 
         <section className="space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="text-sm font-semibold text-amber-100">
-              Jadwal
-              {schedules.length > 0 ? <span className="ml-2 text-xs font-normal text-zinc-500">{schedules.length}</span> : null}
+              Jadwal hari ini
+              {visibleSchedules.length > 0 ? <span className="ml-2 text-xs font-normal text-zinc-500">{visibleSchedules.length}</span> : null}
             </h3>
             <div className="flex items-center gap-2">
-              <select
-                value={filterTournament}
-                onChange={(e) => setFilterTournament(e.target.value)}
-                aria-label="Saring jadwal menurut seri"
-                className={`h-9 rounded-md border px-2 text-xs ${INPUT_CLASS}`}
-              >
-                <option value="">Semua seri</option>
-                {tournaments.map((t) => (
-                  <option key={t.id} value={t.id}>
-                    {t.name}
-                  </option>
-                ))}
-              </select>
+              {(['BR', 'CS'] as const).map((mode) => {
+                const count = schedules.filter((item) => item.gameMode === mode).length
+                return (
+                  <Button
+                    key={mode}
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    aria-pressed={modeTab === mode}
+                    onClick={() => setModeTab(mode)}
+                    className={
+                      modeTab === mode
+                        ? 'border-amber-300/60 bg-amber-400/15 text-amber-100'
+                        : 'border-white/10 bg-black/30 text-zinc-300 hover:bg-white/5 hover:text-white'
+                    }
+                  >
+                    {mode === 'BR' ? 'Battle Royal' : 'Clash Squad'}
+                    <span className="ml-1 text-xs text-zinc-500">{count}</span>
+                  </Button>
+                )
+              })}
               <Button
                 type="button"
                 size="icon"
@@ -787,7 +845,7 @@ export function SlotAdmin({ tournaments, selectedTournamentId, onDataChanged }: 
             <p className="text-sm text-zinc-500">Memuat jadwal...</p>
           ) : visibleSchedules.length === 0 ? (
             <p className="rounded-xl border border-dashed border-white/10 px-4 py-6 text-center text-sm text-zinc-500">
-              Belum ada jadwal slot. Buat jadwal lewat formulir di atas, lalu tekan Buka.
+              Belum ada jadwal {modeTab === 'BR' ? 'Battle Royal' : 'Clash Squad'}. Jadwal muncul otomatis dari siklus harian.
             </p>
           ) : (
             <ul className="space-y-3">
@@ -839,23 +897,6 @@ export function SlotAdmin({ tournaments, selectedTournamentId, onDataChanged }: 
                         type="button"
                         size="sm"
                         variant="outline"
-                        disabled={scheduleBusyId === schedule.id}
-                        onClick={() => void toggleSchedule(schedule)}
-                        className={
-                          schedule.status === 'BUKA'
-                            ? 'border-red-300/30 bg-black/30 text-red-200 hover:bg-red-400/10 hover:text-red-100'
-                            : 'border-emerald-300/30 bg-black/30 text-emerald-200 hover:bg-emerald-400/10 hover:text-emerald-100'
-                        }
-                      >
-                        {scheduleBusyId === schedule.id ? (
-                          <LoaderCircle className="mr-2 h-4 w-4 animate-spin" />
-                        ) : null}
-                        {schedule.status === 'BUKA' ? 'Tutup' : 'Buka'}
-                      </Button>
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
                         onClick={() => void toggleRegistrants(schedule)}
                         aria-expanded={isOpen}
                         className="border-white/10 bg-black/30 text-zinc-200 hover:bg-white/5 hover:text-white"
@@ -868,13 +909,10 @@ export function SlotAdmin({ tournaments, selectedTournamentId, onDataChanged }: 
                         type="button"
                         size="sm"
                         variant="outline"
-                        disabled={schedule.taken + schedule.overQuota > 0 || scheduleBusyId === schedule.id}
+                        disabled={scheduleBusyId === schedule.id}
                         onClick={() => setDeleteTarget(schedule)}
-                        title={
-                          schedule.taken + schedule.overQuota > 0
-                            ? 'Jadwal yang sudah punya pendaftar tidak bisa dihapus; tutup saja.'
-                            : 'Hapus jadwal'
-                        }
+                        title="Hapus jadwal beserta pendaftarnya"
+                        aria-label={`Hapus jadwal ${schedule.code}`}
                         className="border-red-300/30 bg-black/30 text-red-200 hover:bg-red-400/10 hover:text-red-100 disabled:opacity-40"
                       >
                         <Trash2 className="h-4 w-4" />
@@ -1026,8 +1064,11 @@ export function SlotAdmin({ tournaments, selectedTournamentId, onDataChanged }: 
           <AlertDialogHeader>
             <AlertDialogTitle>Hapus jadwal ini?</AlertDialogTitle>
             <AlertDialogDescription>
-              {deleteTarget ? `${deleteTarget.code} — ${whenText(deleteTarget.slotDate, deleteTarget.slotTime)}.` : ''}
-              Jadwal yang sudah punya pendaftar tidak bisa dihapus.
+              {deleteTarget ? `${deleteTarget.code} — ${whenText(deleteTarget.slotDate, deleteTarget.slotTime)}. ` : ''}
+              {deleteTarget && deleteTarget.taken + deleteTarget.overQuota > 0
+                ? `${deleteTarget.taken + deleteTarget.overQuota} pendaftar aktif ikut terhapus permanen. `
+                : ''}
+              Tim BR yang sudah diterima tetap ada di Daftar Tim Resmi. Tindakan ini tidak bisa dibatalkan.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -1035,6 +1076,200 @@ export function SlotAdmin({ tournaments, selectedTournamentId, onDataChanged }: 
             <AlertDialogAction
               disabled={scheduleBusyId === (deleteTarget?.id ?? '')}
               onClick={() => void removeSchedule()}
+              className="bg-red-500/80 text-white hover:bg-red-500"
+            >
+              Hapus
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      {/* ---------- Tambah siklus ---------- */}
+      <Dialog open={cycleDialog} onOpenChange={setCycleDialog}>
+        <DialogContent className="border-white/10 bg-[#0d0f16]">
+          <DialogHeader>
+            <DialogTitle>Tambah siklus harian</DialogTitle>
+            <DialogDescription>
+              Jadwal dan seri dibuat otomatis tiap hari dari siklus ini. Tidak perlu memilih seri atau tanggal.
+            </DialogDescription>
+          </DialogHeader>
+          <form onSubmit={(e) => void addCycle(e)} className="space-y-3">
+            <Field label="Mode permainan">
+              <select
+                value={cMode}
+                onChange={(e) => setCMode(e.target.value === 'CS' ? 'CS' : 'BR')}
+                className={`h-9 w-full rounded-md border px-3 text-sm ${INPUT_CLASS}`}
+              >
+                <option value="BR">Battle Royal — 12 tim (hitung poin)</option>
+                <option value="CS">Clash Squad — 4 tim</option>
+              </select>
+            </Field>
+            <div className="grid grid-cols-2 gap-3">
+              <Field label="Jam main (WIB)">
+                <Input type="time" value={cTime} onChange={(e) => setCTime(e.target.value)} className={INPUT_CLASS} />
+              </Field>
+              <Field label="Biaya (Rp)" hint={feeDigits ? `= ${rupiah(Number(feeDigits))}` : undefined}>
+                <Input
+                  value={cFee}
+                  onChange={(e) => setCFee(digitsOnly(e.target.value))}
+                  inputMode="numeric"
+                  required
+                  placeholder="25000"
+                  className={INPUT_CLASS}
+                />
+              </Field>
+            </div>
+            <Field label="Kode siklus" hint="Kosongkan untuk otomatis (mis. 20:00 C1).">
+              <Input
+                value={cCode}
+                onChange={(e) => setCCode(e.target.value)}
+                maxLength={40}
+                placeholder="20:00 C1"
+                className={INPUT_CLASS}
+              />
+            </Field>
+            <DialogFooter>
+              <Button type="submit" disabled={creatingCycle || !cFee} className="btn-gold w-full font-bold sm:w-auto">
+                {creatingCycle ? 'Menyimpan...' : 'Buat siklus'}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* ---------- Jam buka (ON = buka di jam itu) ---------- */}
+      <Dialog open={hoursTarget !== null} onOpenChange={(open) => { if (!open) setHoursTarget(null) }}>
+        <DialogContent className="max-h-[90vh] overflow-y-auto border-white/10 bg-[#0d0f16]">
+          <DialogHeader>
+            <DialogTitle>Jam buka {hoursTarget?.code}</DialogTitle>
+            <DialogDescription>
+              Nyalakan (ON) jam saat pendaftaran dibuka. Semua OFF berarti buka sepanjang hari; bila ada yang ON,
+              di luar jam itu otomatis tutup lalu buka lagi di jam ON berikutnya.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="grid grid-cols-2 gap-2">
+            {Array.from({ length: 24 }, (_, hour) => (
+              <label
+                key={hour}
+                className="flex items-center justify-between rounded-lg border border-white/10 bg-black/30 px-3 py-2 text-sm text-zinc-200"
+              >
+                <span className="font-mono">{String(hour).padStart(2, '0')}.00</span>
+                <Switch
+                  checked={hoursDraft.includes(hour)}
+                  onCheckedChange={(on) =>
+                    setHoursDraft((list) =>
+                      on ? Array.from(new Set([...list, hour])).sort((a, b) => a - b) : list.filter((h) => h !== hour)
+                    )
+                  }
+                  aria-label={`Buka jam ${String(hour).padStart(2, '0')}.00`}
+                />
+              </label>
+            ))}
+          </div>
+          <DialogFooter className="gap-2 sm:gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setHoursDraft([])}
+              className="border-white/10 bg-black/30 text-zinc-300 hover:bg-white/5 hover:text-white"
+            >
+              Reset (sepanjang hari)
+            </Button>
+            <Button
+              type="button"
+              disabled={savingCycle || !hoursTarget}
+              onClick={() => hoursTarget && void patchCycle(hoursTarget, { openHours: hoursDraft }, 'Jam buka disimpan')}
+              className="btn-gold font-bold"
+            >
+              {savingCycle ? 'Menyimpan...' : 'Simpan'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* ---------- Tanggal tutup ---------- */}
+      <Dialog open={datesTarget !== null} onOpenChange={(open) => { if (!open) setDatesTarget(null) }}>
+        <DialogContent className="max-h-[90vh] overflow-y-auto border-white/10 bg-[#0d0f16]">
+          <DialogHeader>
+            <DialogTitle>Tanggal tutup {datesTarget?.code}</DialogTitle>
+            <DialogDescription>
+              Pada tanggal yang dipilih siklus ini tutup seharian. Hapus tanggalnya untuk membuka kembali.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="flex gap-2">
+            <Input type="date" value={dateInput} onChange={(e) => setDateInput(e.target.value)} className={INPUT_CLASS} />
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => addDraftDate(dateInput)}
+              className="shrink-0 border-amber-300/30 bg-black/30 text-amber-200 hover:bg-amber-400/10 hover:text-amber-100"
+            >
+              Tambah
+            </Button>
+          </div>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            onClick={() => addDraftDate(todayWib())}
+            className="w-fit border-white/10 bg-black/30 text-zinc-300 hover:bg-white/5 hover:text-white"
+          >
+            Tutup hari ini
+          </Button>
+          {datesDraft.length === 0 ? (
+            <p className="text-sm text-zinc-500">Belum ada tanggal tutup.</p>
+          ) : (
+            <ul className="flex flex-wrap gap-2">
+              {datesDraft.map((date) => (
+                <li
+                  key={date}
+                  className="flex items-center gap-1 rounded-full border border-white/10 bg-black/40 py-1 pl-3 pr-1 text-xs text-zinc-200"
+                >
+                  {whenText(date, '00:00').replace(', 00:00 WIB', '')}
+                  <button
+                    type="button"
+                    aria-label={`Hapus tanggal ${date}`}
+                    onClick={() => setDatesDraft((list) => list.filter((d) => d !== date))}
+                    className="rounded-full p-1 text-zinc-400 hover:bg-white/10 hover:text-white"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+          <DialogFooter>
+            <Button
+              type="button"
+              disabled={savingCycle || !datesTarget}
+              onClick={() => datesTarget && void patchCycle(datesTarget, { closedDates: datesDraft }, 'Tanggal tutup disimpan')}
+              className="btn-gold font-bold"
+            >
+              {savingCycle ? 'Menyimpan...' : 'Simpan'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* ---------- Konfirmasi hapus siklus ---------- */}
+      <AlertDialog open={deleteCycleTarget !== null} onOpenChange={(open) => { if (!open) setDeleteCycleTarget(null) }}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Hapus siklus ini?</AlertDialogTitle>
+            <AlertDialogDescription>
+              {deleteCycleTarget ? `${deleteCycleTarget.code} (${deleteCycleTarget.slotTime} WIB). ` : ''}
+              Jadwal berikutnya tidak dibuat lagi. Jadwal hari ini tanpa pendaftar ikut terhapus; yang sudah punya pendaftar
+              ditutup dan bisa dihapus dari daftar jadwal.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Batal</AlertDialogCancel>
+            <AlertDialogAction
+              disabled={savingCycle}
+              onClick={(event) => {
+                event.preventDefault()
+                void removeCycle()
+              }}
               className="bg-red-500/80 text-white hover:bg-red-500"
             >
               Hapus
