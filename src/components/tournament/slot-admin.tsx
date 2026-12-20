@@ -79,7 +79,6 @@ interface CycleView {
   id: string
   code: string
   gameMode: 'BR' | 'CS'
-  slotTime: string
   maxSlots: number
   fee: number
   closedDates: string[]
@@ -240,6 +239,12 @@ function registrationCloseLabel(slotTime: string): string {
   return `${String(Math.floor(total / 60)).padStart(2, '0')}.${String(total % 60).padStart(2, '0')}`
 }
 
+function addDaysStr(date: string, days: number): string {
+  const d = new Date(`${date}T00:00:00Z`)
+  d.setUTCDate(d.getUTCDate() + days)
+  return d.toISOString().slice(0, 10)
+}
+
 export function SlotAdmin({ onDataChanged }: SlotAdminProps) {
   const { toast } = useToast()
   const [loading, setLoading] = useState(true)
@@ -268,12 +273,9 @@ export function SlotAdmin({ onDataChanged }: SlotAdminProps) {
   // Siklus harian: form tambah + popup jam buka + popup tanggal tutup
   const [cycleDialog, setCycleDialog] = useState(false)
   const [cMode, setCMode] = useState<'BR' | 'CS'>('BR')
-  const [cTime, setCTime] = useState('20:00')
   const [cCode, setCCode] = useState('')
   const [cFee, setCFee] = useState('')
   const [creatingCycle, setCreatingCycle] = useState(false)
-  const [hoursTarget, setHoursTarget] = useState<CycleView | null>(null)
-  const [hoursDraft, setHoursDraft] = useState<number[]>([])
   const [datesTarget, setDatesTarget] = useState<CycleView | null>(null)
   const [datesDraft, setDatesDraft] = useState<string[]>([])
   const [dateInput, setDateInput] = useState(todayWib())
@@ -398,7 +400,6 @@ export function SlotAdmin({ onDataChanged }: SlotAdminProps) {
         method: 'POST',
         body: JSON.stringify({
           gameMode: cMode,
-          slotTime: cTime,
           code: cCode.trim(),
           fee: Number(digitsOnly(cFee) || 0),
         }),
@@ -423,7 +424,6 @@ export function SlotAdmin({ onDataChanged }: SlotAdminProps) {
     try {
       await api<CycleView>(`/api/admin/slots/cycle/${cycle.id}`, { method: 'PATCH', body: JSON.stringify(body) })
       toast({ title: doneTitle, description: cycle.code })
-      setHoursTarget(null)
       setDatesTarget(null)
       await load({ silent: true })
     } catch (error) {
@@ -447,11 +447,6 @@ export function SlotAdmin({ onDataChanged }: SlotAdminProps) {
     } finally {
       setSavingCycle(false)
     }
-  }
-
-  function openHoursDialog(cycle: CycleView) {
-    setHoursDraft(cycle.openHours)
-    setHoursTarget(cycle)
   }
 
   function openDatesDialog(cycle: CycleView) {
@@ -729,8 +724,8 @@ export function SlotAdmin({ onDataChanged }: SlotAdminProps) {
           </div>
           <p className="text-xs text-zinc-500">
             Siklus dibuat sekali. Tiap hari jadwal dan seri (khusus BR, untuk hitung poin) dibuat otomatis.
-            Pendaftaran buka sejak 00.00 setelah reset hari dan berhenti 15 menit setelah jam main. Kamu hanya
-            perlu mematikan jam (OFF) atau menambah tanggal tutup kalau mau menutup lebih awal.
+            Setiap siklus aktif di semua jam main. Tutup sesi tertentu lewat tombol jam (merah = tutup) atau pilih
+            tanggal tutup untuk menutup seharian.
           </p>
           {cycles.length === 0 ? (
             <p className="rounded-xl border border-dashed border-white/10 px-4 py-6 text-center text-sm text-zinc-500">
@@ -747,8 +742,7 @@ export function SlotAdmin({ onDataChanged }: SlotAdminProps) {
                       </p>
                       <p className="truncate text-base font-bold text-zinc-100">{cycle.code}</p>
                       <p className="text-xs text-zinc-400">
-                        Main {cycle.slotTime} WIB · daftar 00.00–{registrationCloseLabel(cycle.slotTime)} WIB ·{' '}
-                        {rupiah(cycle.fee)} · {cycle.maxSlots} tim
+                        Aktif di semua jam main · {rupiah(cycle.fee)} · {cycle.maxSlots} tim
                       </p>
                     </div>
                     <Badge
@@ -762,26 +756,47 @@ export function SlotAdmin({ onDataChanged }: SlotAdminProps) {
                       {cycle.openNow ? 'BUKA SEKARANG' : 'TUTUP SEKARANG'}
                     </Badge>
                   </div>
-                  <p className="mt-2 text-xs text-zinc-500">
-                    Jam buka:{' '}
-                    {cycle.openHours.length === 0
-                      ? 'tutup semua (semua jam OFF)'
-                      : cycle.openHours.length === 24
-                        ? 'semua jam'
-                        : cycle.openHours.map((h) => `${String(h).padStart(2, '0')}.00`).join(', ')}
-                    {' · '}Tanggal tutup: {cycle.closedDates.length === 0 ? 'tidak ada' : `${cycle.closedDates.length} tanggal`}
+                  <p className="mt-3 text-xs font-semibold text-zinc-300">Jam buka tiap sesi</p>
+                  <p className="text-[11px] text-zinc-500">
+                    Hijau = sesi buka, merah = sesi tutup (tidak bisa daftar). Daftar mengikuti jam main: buka 00.00, berhenti 15
+                    menit setelah jam main. Sesi 00.00 dihitung ujung tanggalnya: daftar 00.15 sampai 00.15 esok harinya.
                   </p>
+                  <div className="mt-2 grid grid-cols-6 gap-1.5 sm:grid-cols-8 lg:grid-cols-12">
+                    {Array.from({ length: 24 }, (_, hour) => {
+                      const on = cycle.openHours.includes(hour)
+                      return (
+                        <button
+                          key={hour}
+                          type="button"
+                          disabled={savingCycle}
+                          aria-pressed={on}
+                          aria-label={`Sesi ${String(hour).padStart(2, '0')}.00 ${on ? 'buka' : 'tutup'}`}
+                          onClick={() =>
+                            void patchCycle(
+                              cycle,
+                              {
+                                openHours: on
+                                  ? cycle.openHours.filter((h) => h !== hour)
+                                  : [...cycle.openHours, hour].sort((x, y) => x - y),
+                              },
+                              `Sesi ${String(hour).padStart(2, '0')}.00 ${on ? 'ditutup' : 'dibuka'}`
+                            )
+                          }
+                          className={`rounded-md border px-1 py-1.5 font-mono text-xs font-bold transition disabled:opacity-60 ${
+                            on
+                              ? 'border-emerald-300/40 bg-emerald-500/20 text-emerald-200 hover:bg-emerald-500/30'
+                              : 'border-red-300/30 bg-red-500/10 text-red-300 hover:bg-red-500/20'
+                          }`}
+                        >
+                          {String(hour).padStart(2, '0')}.00
+                        </button>
+                      )
+                    })}
+                  </div>
+                  <div className="mt-2 flex flex-wrap items-center gap-1.5 text-xs text-zinc-500">
+                    <span>Tanggal tutup: {cycle.closedDates.length === 0 ? 'tidak ada' : `${cycle.closedDates.length} tanggal`}</span>
+                  </div>
                   <div className="mt-3 flex flex-wrap gap-2">
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      onClick={() => openHoursDialog(cycle)}
-                      className="border-white/10 bg-black/30 text-zinc-200 hover:bg-white/5 hover:text-white"
-                    >
-                      <Clock className="mr-2 h-4 w-4" />
-                      Jam buka
-                    </Button>
                     <Button
                       type="button"
                       size="sm"
@@ -1102,8 +1117,8 @@ export function SlotAdmin({ onDataChanged }: SlotAdminProps) {
           <DialogHeader>
             <DialogTitle>Tambah siklus harian</DialogTitle>
             <DialogDescription>
-              Jadwal dan seri dibuat otomatis tiap hari dari siklus ini. Pendaftaran buka sejak 00.00 dan berhenti 15
-              menit setelah jam main. Tidak perlu memilih seri atau tanggal.
+              Siklus selalu aktif di semua jam main; tidak perlu memilih jam. Jadwal dan seri dibuat otomatis tiap hari,
+              pendaftaran tiap sesi berhenti 15 menit setelah jam mainnya. Sesi yang mau ditutup dimatikan (merah) di dalam siklus.
             </DialogDescription>
           </DialogHeader>
           <form onSubmit={(e) => void addCycle(e)} className="space-y-3">
@@ -1117,23 +1132,7 @@ export function SlotAdmin({ onDataChanged }: SlotAdminProps) {
                 <option value="CS">Clash Squad — 4 tim</option>
               </select>
             </Field>
-            <div className="grid grid-cols-2 gap-3">
-              <Field label="Jam main (WIB)" hint={`Daftar sampai ${registrationCloseLabel(cTime)}`}>
-                <select
-                  value={cTime}
-                  onChange={(e) => setCTime(e.target.value)}
-                  className={`h-9 w-full rounded-md border px-3 text-sm ${INPUT_CLASS}`}
-                >
-                  {Array.from({ length: 24 }, (_, hour) => {
-                    const hh = String(hour).padStart(2, '0')
-                    return (
-                      <option key={hh} value={`${hh}:00`}>
-                        {hh}.00
-                      </option>
-                    )
-                  })}
-                </select>
-              </Field>
+            <div className="grid grid-cols-1 gap-3">
               <Field label="Biaya (Rp)" hint={feeDigits ? `= ${rupiah(Number(feeDigits))}` : undefined}>
                 <Input
                   value={cFee}
@@ -1145,12 +1144,12 @@ export function SlotAdmin({ onDataChanged }: SlotAdminProps) {
                 />
               </Field>
             </div>
-            <Field label="Kode siklus" hint="Kosongkan untuk otomatis (mis. 20:00 C1).">
+            <Field label="Kode siklus" hint="Kosongkan untuk otomatis (mis. BR C1).">
               <Input
                 value={cCode}
                 onChange={(e) => setCCode(e.target.value)}
                 maxLength={40}
-                placeholder="20:00 C1"
+                placeholder="BR C1"
                 className={INPUT_CLASS}
               />
             </Field>
@@ -1160,64 +1159,6 @@ export function SlotAdmin({ onDataChanged }: SlotAdminProps) {
               </Button>
             </DialogFooter>
           </form>
-        </DialogContent>
-      </Dialog>
-
-      {/* ---------- Jam buka (ON = buka di jam itu) ---------- */}
-      <Dialog open={hoursTarget !== null} onOpenChange={(open) => { if (!open) setHoursTarget(null) }}>
-        <DialogContent className="max-h-[90vh] overflow-y-auto border-white/10 bg-[#0d0f16]">
-          <DialogHeader>
-            <DialogTitle>Jam buka {hoursTarget?.code}</DialogTitle>
-            <DialogDescription>
-              ON = buka, OFF = tutup. Misalnya jam 07.00 ON (buka), 08.00 OFF (tutup), 09.00 ON (buka lagi).
-              Semua OFF berarti tutup seharian. Apa pun settingnya, pendaftaran tetap berhenti 15 menit setelah jam main.
-            </DialogDescription>
-          </DialogHeader>
-          <div className="grid grid-cols-2 gap-2">
-            {Array.from({ length: 24 }, (_, hour) => (
-              <label
-                key={hour}
-                className="flex items-center justify-between rounded-lg border border-white/10 bg-black/30 px-3 py-2 text-sm text-zinc-200"
-              >
-                <span className="font-mono">{String(hour).padStart(2, '0')}.00</span>
-                <Switch
-                  checked={hoursDraft.includes(hour)}
-                  onCheckedChange={(on) =>
-                    setHoursDraft((list) =>
-                      on ? Array.from(new Set([...list, hour])).sort((a, b) => a - b) : list.filter((h) => h !== hour)
-                    )
-                  }
-                  aria-label={`Buka jam ${String(hour).padStart(2, '0')}.00`}
-                />
-              </label>
-            ))}
-          </div>
-          <DialogFooter className="gap-2 sm:gap-2">
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => setHoursDraft([])}
-              className="border-white/10 bg-black/30 text-zinc-300 hover:bg-white/5 hover:text-white"
-            >
-              Semua OFF
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => setHoursDraft(Array.from({ length: 24 }, (_, hour) => hour))}
-              className="border-emerald-300/30 bg-black/30 text-emerald-200 hover:bg-emerald-400/10 hover:text-emerald-100"
-            >
-              Semua ON
-            </Button>
-            <Button
-              type="button"
-              disabled={savingCycle || !hoursTarget}
-              onClick={() => hoursTarget && void patchCycle(hoursTarget, { openHours: hoursDraft }, 'Jam buka disimpan')}
-              className="btn-gold font-bold"
-            >
-              {savingCycle ? 'Menyimpan...' : 'Simpan'}
-            </Button>
-          </DialogFooter>
         </DialogContent>
       </Dialog>
 
@@ -1241,6 +1182,44 @@ export function SlotAdmin({ onDataChanged }: SlotAdminProps) {
               Tambah
             </Button>
           </div>
+          <p className="text-xs text-zinc-400">Atau ketuk beberapa tanggal sekaligus (merah = tutup, ketuk lagi untuk membuka):</p>
+          <div className="grid grid-cols-7 gap-1.5">
+            {Array.from({ length: 42 }, (_, i) => {
+              const d = addDaysStr(todayWib(), i)
+              const closed = datesDraft.includes(d)
+              return (
+                <button
+                  key={d}
+                  type="button"
+                  aria-pressed={closed}
+                  onClick={() => setDatesDraft((list) => (closed ? list.filter((x) => x !== d) : [...list, d].sort()))}
+                  className={`rounded-md border px-1 py-1.5 text-center text-[11px] leading-tight transition ${
+                    closed
+                      ? 'border-red-300/40 bg-red-500/20 text-red-200'
+                      : 'border-white/10 bg-black/30 text-zinc-300 hover:bg-white/5'
+                  }`}
+                >
+                  <span className="block text-[9px] uppercase text-zinc-500">
+                    {new Date(`${d}T00:00:00Z`).toLocaleDateString('id-ID', { weekday: 'short', timeZone: 'UTC' })}
+                  </span>
+                  <span className="font-bold">{d.slice(8)}</span>
+                  <span className="block text-[9px] text-zinc-500">
+                    {new Date(`${d}T00:00:00Z`).toLocaleDateString('id-ID', { month: 'short', timeZone: 'UTC' })}
+                  </span>
+                </button>
+              )
+            })}
+          </div>
+          <div className="flex flex-wrap gap-2">
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            onClick={() => setDatesDraft([])}
+            className="w-fit border-white/10 bg-black/30 text-zinc-300 hover:bg-white/5 hover:text-white"
+          >
+            Hapus semua tanggal
+          </Button>
           <Button
             type="button"
             size="sm"
@@ -1250,6 +1229,7 @@ export function SlotAdmin({ onDataChanged }: SlotAdminProps) {
           >
             Tutup hari ini
           </Button>
+          </div>
           {datesDraft.length === 0 ? (
             <p className="text-sm text-zinc-500">Belum ada tanggal tutup.</p>
           ) : (
@@ -1291,7 +1271,7 @@ export function SlotAdmin({ onDataChanged }: SlotAdminProps) {
           <AlertDialogHeader>
             <AlertDialogTitle>Hapus siklus ini?</AlertDialogTitle>
             <AlertDialogDescription>
-              {deleteCycleTarget ? `${deleteCycleTarget.code} (${deleteCycleTarget.slotTime} WIB). ` : ''}
+              {deleteCycleTarget ? `${deleteCycleTarget.code}. ` : ''}
               Jadwal berikutnya tidak dibuat lagi. Jadwal hari ini tanpa pendaftar ikut terhapus; yang sudah punya pendaftar
               ditutup dan bisa dihapus dari daftar jadwal.
             </AlertDialogDescription>

@@ -160,6 +160,14 @@ export function scheduleWhen(schedule: { slotDate: string; slotTime: string }): 
   return `${formatWibDate(schedule.slotDate)}, ${schedule.slotTime} WIB`
 }
 
+/** Tambah/kurangi hari pada tanggal "YYYY-MM-DD" */
+export function addDays(date: string, days: number): string {
+  const d = new Date(`${date}T00:00:00Z`)
+  if (Number.isNaN(d.getTime())) return date
+  d.setUTCDate(d.getUTCDate() + days)
+  return d.toISOString().slice(0, 10)
+}
+
 /** 25000 -> "25.000" */
 export function formatRupiah(value: number): string {
   return new Intl.NumberFormat('id-ID').format(Math.max(0, Math.round(Number(value) || 0)))
@@ -438,20 +446,14 @@ export async function describeAvailability(schedules: SlotScheduleView[]): Promi
     ? await sessionDb.select().from(slotCycles).where(inArray(slotCycles.id, cycleIds))
     : []
   const cycleById = new Map(cycles.map((c) => [c.id, c]))
-  const wib = new Date(Date.now() + 7 * 3_600_000)
-  const minuteOfDay = wib.getUTCHours() * 60 + wib.getUTCMinutes()
+  const now = new Date()
   for (const s of schedules) {
     if (s.status === 'BUKA') {
       result.set(s.id, s.remaining <= 0 ? { open: false, reason: 'Slot penuh' } : { open: true, reason: null })
       continue
     }
     const cycle = s.cycleId ? cycleById.get(s.cycleId) : undefined
-    let reason = 'Ditutup admin'
-    if (cycle) {
-      if ((cycle.closedDates ?? []).includes(s.slotDate)) reason = 'Tanggal ini ditutup admin'
-      else if (minuteOfDay > registrationCloseMinute(cycle.slotTime)) reason = `Lewat jam main ${cycle.slotTime}+15 mnt, buka lagi 00.00 WIB`
-      else if (!(cycle.openHours ?? []).includes(wib.getUTCHours())) reason = 'Ditutup admin pada jam ini'
-    }
+    const reason = cycle ? cycleClosedReason(cycle, s.slotDate, s.slotTime, now) ?? 'Ditutup admin' : 'Ditutup admin'
     result.set(s.id, { open: false, reason })
   }
   return result
@@ -562,7 +564,7 @@ export async function deleteSchedule(id: string): Promise<{ removedRegistrations
     if (schedule.cycleId) {
       const [cycle] = await tx.select().from(slotCycles).where(eq(slotCycles.id, schedule.cycleId)).for('update')
       if (cycle) {
-        const closedDates = cleanDates([...(cycle.closedDates ?? []), schedule.slotDate])
+        const closedDates = cleanDates([...(cycle.closedDates ?? []), `${schedule.slotDate}@${schedule.slotTime}`])
         await tx.update(slotCycles).set({ closedDates, updatedAt: new Date() }).where(eq(slotCycles.id, cycle.id))
       }
     }
@@ -578,12 +580,11 @@ export interface SlotCycleView {
   id: string
   code: string
   gameMode: 'BR' | 'CS'
-  slotTime: string
   maxSlots: number
   fee: number
-  /** Tanggal libur (YYYY-MM-DD) */
+  /** Tanggal tutup (YYYY-MM-DD): semua sesi tanggal itu tutup */
   closedDates: string[]
-  /** Jam WIB (0-23) saat pendaftaran dibuka (ON); jam yang tidak ada di daftar = tutup */
+  /** Jam main (0-23) yang sesinya dibuka (hijau). Siklus selalu mencakup semua jam main; jam di luar daftar = sesi tutup */
   openHours: number[]
   /** Apakah siklus sedang menerima pendaftaran saat ini */
   openNow: boolean
@@ -591,9 +592,19 @@ export interface SlotCycleView {
 
 type CycleRow = typeof slotCycles.$inferSelect
 
+const SESSION_KEY = /^\d{4}-\d{2}-\d{2}@\d{2}:\d{2}$/
+
+/** Daftar tanggal tutup: "YYYY-MM-DD" (seharian) atau "YYYY-MM-DD@JJ:MM" (satu sesi yang dihapus admin) */
 function cleanDates(input: unknown): string[] {
   if (!Array.isArray(input)) return []
-  return Array.from(new Set(input.map((v) => String(v ?? '').trim()).filter(isValidSlotDate))).sort().slice(0, 366)
+  const items = input
+    .map((v) => String(v ?? '').trim())
+    .filter((v) => isValidSlotDate(v) || (SESSION_KEY.test(v) && isValidSlotDate(v.slice(0, 10))))
+  return Array.from(new Set(items)).sort().slice(0, 600)
+}
+
+function plainDates(input: unknown): string[] {
+  return cleanDates(input).filter((v) => !v.includes('@'))
 }
 
 function cleanHours(input: unknown): number[] {
@@ -605,26 +616,75 @@ function cleanHours(input: unknown): number[] {
 /** Pendaftaran berhenti sekian menit setelah jam main (jam main 20.00 → tutup 20.15) */
 const REGISTRATION_GRACE_MINUTES = 15
 
-/** Menit sejak 00.00 WIB saat pendaftaran siklus ini berhenti (jam main + 15 menit) */
-function registrationCloseMinute(slotTime: string): number {
-  const [h = 0, m = 0] = slotTime.split(':').map(Number)
-  return h * 60 + m + REGISTRATION_GRACE_MINUTES
+/** Sesi 00.00 dihitung sebagai ujung tanggalnya (main tengah malam menuju hari berikutnya) */
+function isMidnightSession(slotTime: string): boolean {
+  return slotTime === '00:00'
 }
 
 /**
- * Dibuka bila: bukan tanggal libur, belum lewat jam main + 15 menit (hari baru dibuka sejak
- * 00.00 WIB), dan jam WIB sekarang termasuk jam ON (siklus baru: semua jam ON).
+ * Jendela pendaftaran satu sesi dalam menit sejak 00.00 WIB tanggal sesi itu.
+ * Sesi biasa: buka 00.00, tutup jam main + 15 menit di hari yang sama.
+ * Sesi 00.00: buka 00.15 (sesudah sesi 00.00 kemarin tutup), tutup 00.15 esok harinya.
  */
-function cycleIsOpen(
-  cycle: Pick<CycleRow, 'closedDates' | 'openHours' | 'slotTime'>,
+function registrationWindow(slotTime: string): { open: number; close: number } {
+  const [h = 0, m = 0] = slotTime.split(':').map(Number)
+  if (isMidnightSession(slotTime)) return { open: REGISTRATION_GRACE_MINUTES, close: 24 * 60 + REGISTRATION_GRACE_MINUTES }
+  return { open: 0, close: h * 60 + m + REGISTRATION_GRACE_MINUTES }
+}
+
+/** Menit sejak 00.00 WIB pada `date` (bisa negatif atau >1440 untuk hari lain) */
+function minutesSince(date: string, now: Date): number {
+  const dayStart = new Date(`${date}T00:00:00Z`).getTime() - 7 * 3_600_000
+  return Math.floor((now.getTime() - dayStart) / 60_000)
+}
+
+/** Hari terakhir sebuah sesi masih relevan (sesi 00.00 tutup esok harinya) */
+function sessionEndDate(slotDate: string, slotTime: string): string {
+  return isMidnightSession(slotTime) ? addDays(slotDate, 1) : slotDate
+}
+
+function sessionHour(slotTime: string): number {
+  return Number(slotTime.split(':')[0] ?? 0)
+}
+
+function sessionTime(hour: number): string {
+  return `${String(hour).padStart(2, '0')}:00`
+}
+
+/** Alasan tertutup, atau null bila sesi ini sedang menerima pendaftaran */
+function cycleClosedReason(
+  cycle: Pick<CycleRow, 'closedDates' | 'openHours'>,
   date: string,
+  slotTime: string,
+  now: Date = new Date()
+): string | null {
+  const closed = cleanDates(cycle.closedDates)
+  if (closed.includes(date)) return 'Tanggal ini ditutup admin'
+  if (closed.includes(`${date}@${slotTime}`)) return 'Sesi ini ditutup admin'
+  if (!(cycle.openHours ?? []).includes(sessionHour(slotTime))) return 'Sesi ini ditutup admin'
+  const win = registrationWindow(slotTime)
+  const minute = minutesSince(date, now)
+  if (minute < win.open) return `Pendaftaran dibuka 00.${String(win.open).padStart(2, '0')} WIB`
+  if (minute > win.close) return `Lewat jam main ${slotTime}+15 mnt, pendaftaran sudah tutup`
+  return null
+}
+
+function cycleIsOpen(
+  cycle: Pick<CycleRow, 'closedDates' | 'openHours'>,
+  date: string,
+  slotTime: string,
   now: Date = new Date()
 ): boolean {
-  if ((cycle.closedDates ?? []).includes(date)) return false
-  const wib = new Date(now.getTime() + 7 * 3_600_000)
-  const minuteOfDay = wib.getUTCHours() * 60 + wib.getUTCMinutes()
-  if (minuteOfDay > registrationCloseMinute(cycle.slotTime)) return false
-  return (cycle.openHours ?? []).includes(wib.getUTCHours())
+  return cycleClosedReason(cycle, date, slotTime, now) === null
+}
+
+/** Siklus sedang menerima pendaftaran di salah satu sesinya (hari ini atau sesi 00.00 kemarin) */
+function cycleOpenNow(cycle: Pick<CycleRow, 'closedDates' | 'openHours'>): boolean {
+  const today = todayWib()
+  return (cycle.openHours ?? []).some(
+    (hour) =>
+      cycleIsOpen(cycle, today, sessionTime(hour)) || (hour === 0 && cycleIsOpen(cycle, addDays(today, -1), '00:00'))
+  )
 }
 
 function cycleView(row: CycleRow): SlotCycleView {
@@ -632,20 +692,19 @@ function cycleView(row: CycleRow): SlotCycleView {
     id: row.id,
     code: row.code,
     gameMode: row.gameMode === 'CS' ? 'CS' : 'BR',
-    slotTime: row.slotTime,
     maxSlots: row.maxSlots,
     fee: row.fee,
-    closedDates: cleanDates(row.closedDates),
+    closedDates: plainDates(row.closedDates),
     openHours: cleanHours(row.openHours),
-    openNow: cycleIsOpen(row, todayWib()),
+    openNow: cycleOpenNow(row),
   }
 }
 
 /** Seri otomatis per sesi: BR satu seri per siklus per hari; CS satu seri bersama per hari */
-function autoSeriesName(cycle: Pick<CycleRow, 'code' | 'gameMode'>, date: string): string {
+function autoSeriesName(cycle: Pick<CycleRow, 'code' | 'gameMode'>, date: string, slotTime: string): string {
   const [y, m, d] = date.split('-')
   const stamp = `${d}/${m}/${y}`
-  return (cycle.gameMode === 'CS' ? `Clash Squad · ${stamp}` : `${cycle.code} · ${stamp}`).slice(0, 60)
+  return (cycle.gameMode === 'CS' ? `Clash Squad · ${stamp}` : `${slotTime} ${cycle.code} · ${stamp}`).slice(0, 60)
 }
 
 async function ensureSeries(name: string): Promise<string> {
@@ -687,24 +746,27 @@ export async function syncCycleSchedules(force = false): Promise<void> {
 async function runCycleSync(): Promise<void> {
   const cycles = await sessionDb.select().from(slotCycles)
   if (cycles.length === 0) return
+  const now = new Date()
   const date = todayWib()
-  // Jadwal hari-hari sebelumnya tidak boleh tetap BUKA
-  await sessionDb
-    .update(slotSchedules)
-    .set({ status: 'TUTUP', updatedAt: new Date() })
-    .where(and(isNotNull(slotSchedules.cycleId), lt(slotSchedules.slotDate, date), eq(slotSchedules.status, 'BUKA')))
-  // Reset hari: pendaftar hari-hari sebelumnya (termasuk yang berhasil/DITERIMA) dihapus supaya daftar tidak penuh.
-  // Yang masih MENUNGGU_VERIFIKASI dibiarkan agar bukti bayar peserta tidak hilang sebelum admin memutuskan.
-  const pastSchedules = await sessionDb
-    .select({ id: slotSchedules.id })
+  const yesterday = addDays(date, -1)
+  // Sesi yang sudah lewat harinya (sesi 00.00 baru lewat setelah tanggal esoknya berakhir)
+  const olderRows = await sessionDb
+    .select({ id: slotSchedules.id, slotDate: slotSchedules.slotDate, slotTime: slotSchedules.slotTime, status: slotSchedules.status })
     .from(slotSchedules)
     .where(and(isNotNull(slotSchedules.cycleId), lt(slotSchedules.slotDate, date)))
-  if (pastSchedules.length > 0) {
+  const pastRows = olderRows.filter((row) => sessionEndDate(row.slotDate, row.slotTime) < date)
+  const pastOpen = pastRows.filter((row) => row.status === 'BUKA').map((row) => row.id)
+  if (pastOpen.length > 0) {
+    await sessionDb.update(slotSchedules).set({ status: 'TUTUP', updatedAt: new Date() }).where(inArray(slotSchedules.id, pastOpen))
+  }
+  // Reset hari: pendaftar sesi yang sudah lewat (termasuk yang berhasil/DITERIMA) dihapus supaya daftar tidak penuh.
+  // Yang masih MENUNGGU_VERIFIKASI dibiarkan agar bukti bayar peserta tidak hilang sebelum admin memutuskan.
+  if (pastRows.length > 0) {
     await sessionDb
       .delete(slotRegistrations)
       .where(
         and(
-          inArray(slotRegistrations.scheduleId, pastSchedules.map((row) => row.id)),
+          inArray(slotRegistrations.scheduleId, pastRows.map((row) => row.id)),
           ne(slotRegistrations.status, 'MENUNGGU_VERIFIKASI')
         )
       )
@@ -712,77 +774,86 @@ async function runCycleSync(): Promise<void> {
   const existing = await sessionDb
     .select()
     .from(slotSchedules)
-    .where(and(eq(slotSchedules.slotDate, date), isNotNull(slotSchedules.cycleId)))
-  const byCycle = new Map(existing.map((row) => [row.cycleId as string, row]))
+    .where(and(isNotNull(slotSchedules.cycleId), inArray(slotSchedules.slotDate, [yesterday, date])))
+  const byKey = new Map(existing.map((row) => [`${row.cycleId}|${row.slotDate}|${row.slotTime}`, row]))
+  const hasSessionRow = new Set(byKey.keys())
   for (const cycle of cycles) {
-    const open = cycleIsOpen(cycle, date)
-    const status = open ? 'BUKA' : 'TUTUP'
-    const row = byCycle.get(cycle.id)
-    if (row) {
+    // 1) Perbarui status sesi yang sudah ada
+    for (const row of existing) {
+      if (row.cycleId !== cycle.id) continue
+      if (sessionEndDate(row.slotDate, row.slotTime) < date) continue
+      const status = cycleIsOpen(cycle, row.slotDate, row.slotTime, now) ? 'BUKA' : 'TUTUP'
       if (row.status !== status) {
         await sessionDb.update(slotSchedules).set({ status, updatedAt: new Date() }).where(eq(slotSchedules.id, row.id))
       }
-      continue
     }
-    // Tanggal tutup tanpa jadwal (mis. jadwalnya dihapus admin) tidak dibuat ulang
-    if ((cycle.closedDates ?? []).includes(date)) continue
-    const tournamentId = await ensureSeries(autoSeriesName(cycle, date))
-    await sessionDb
-      .insert(slotSchedules)
-      .values({
-        id: newId(),
-        tournamentId,
-        slotDate: date,
-        slotTime: cycle.slotTime,
-        code: cycle.code,
-        gameMode: cycle.gameMode,
-        maxSlots: cycle.maxSlots,
-        fee: cycle.fee,
-        status,
-        cycleId: cycle.id,
-      })
-      .onConflictDoNothing()
+    // 2) Buat sesi yang belum ada: hari ini, plus sesi 00.00 kemarin selama masih dalam jendelanya
+    for (const hour of cleanHours(cycle.openHours)) {
+      const slotTime = sessionTime(hour)
+      for (const d of isMidnightSession(slotTime) ? [yesterday, date] : [date]) {
+        if (hasSessionRow.has(`${cycle.id}|${d}|${slotTime}`)) continue
+        const closed = cleanDates(cycle.closedDates)
+        // Tanggal/sesi yang ditutup tanpa jadwal (mis. dihapus admin) tidak dibuat ulang
+        if (closed.includes(d) || closed.includes(`${d}@${slotTime}`)) continue
+        // Jendela pendaftaran sudah lewat: tidak perlu dibuat
+        if (minutesSince(d, now) > registrationWindow(slotTime).close) continue
+        const tournamentId = await ensureSeries(autoSeriesName(cycle, d, slotTime))
+        await sessionDb
+          .insert(slotSchedules)
+          .values({
+            id: newId(),
+            tournamentId,
+            slotDate: d,
+            slotTime,
+            code: `${slotTime} ${cycle.code}`.slice(0, 40),
+            gameMode: cycle.gameMode,
+            maxSlots: cycle.maxSlots,
+            fee: cycle.fee,
+            status: cycleIsOpen(cycle, d, slotTime, now) ? 'BUKA' : 'TUTUP',
+            cycleId: cycle.id,
+          })
+          .onConflictDoNothing()
+      }
+    }
   }
 }
 
 export interface CycleInput {
   code: string
   gameMode: 'BR' | 'CS'
-  slotTime: string
   fee: number
 }
 
 export function validateCycleInput(raw: Record<string, unknown>): { ok: true; value: CycleInput } | { ok: false; error: string } {
   const rawMode = String(raw.gameMode ?? 'BR').toUpperCase()
   if (rawMode !== 'BR' && rawMode !== 'CS') return { ok: false, error: 'Mode permainan harus BR atau CS.' }
-  const slotTime = String(raw.slotTime ?? '').trim()
   const fee = Number(raw.fee)
-  if (!isValidSlotTime(slotTime)) return { ok: false, error: 'Jam main belum benar (format JJ:MM, contoh 20:00).' }
   if (!Number.isInteger(fee) || fee < 1 || fee > 100_000_000) return { ok: false, error: 'Biaya harus 1-100.000.000 rupiah.' }
   const code = sanitizeTeamLabel(String(raw.code ?? '')).slice(0, 40)
-  return { ok: true, value: { code, gameMode: rawMode, slotTime, fee } }
+  return { ok: true, value: { code, gameMode: rawMode, fee } }
 }
 
 export async function listCycles(): Promise<SlotCycleView[]> {
-  const rows = await sessionDb.select().from(slotCycles).orderBy(asc(slotCycles.slotTime), asc(slotCycles.createdAt)).limit(100)
+  const rows = await sessionDb.select().from(slotCycles).orderBy(asc(slotCycles.createdAt)).limit(100)
   return rows.map(cycleView)
 }
 
 export async function createCycle(input: CycleInput): Promise<SlotCycleView> {
   let code = input.code
   if (!code) {
-    const same = await sessionDb.select({ id: slotCycles.id }).from(slotCycles).where(eq(slotCycles.slotTime, input.slotTime))
-    code = `${input.slotTime} C${same.length + 1}`
+    const same = await sessionDb.select({ id: slotCycles.id }).from(slotCycles).where(eq(slotCycles.gameMode, input.gameMode))
+    code = `${input.gameMode} C${same.length + 1}`
   }
   const id = newId()
   await sessionDb.insert(slotCycles).values({
     id,
     code,
     gameMode: input.gameMode,
-    slotTime: input.slotTime,
+    // Kolom lama; siklus kini mencakup semua jam main
+    slotTime: '00:00',
     maxSlots: input.gameMode === 'CS' ? 4 : 12,
     fee: input.fee,
-    // Siklus baru buka seharian (semua jam ON); admin tinggal mematikan jam/tanggal yang mau ditutup
+    // Siklus baru aktif di semua jam main (hijau); admin tinggal menutup sesi/tanggal tertentu
     openHours: Array.from({ length: 24 }, (_, hour) => hour),
   })
   await syncCycleSchedules(true)
@@ -793,7 +864,12 @@ export async function createCycle(input: CycleInput): Promise<SlotCycleView> {
 /** Ubah tanggal tutup dan/atau jam buka satu siklus */
 export async function updateCycle(id: string, patch: { closedDates?: unknown; openHours?: unknown }): Promise<SlotCycleView> {
   const set: Partial<typeof slotCycles.$inferInsert> = { updatedAt: new Date() }
-  if (patch.closedDates !== undefined) set.closedDates = cleanDates(patch.closedDates)
+  if (patch.closedDates !== undefined) {
+    // Tanggal biasa diganti sesuai kiriman admin; sesi tunggal yang dihapus (…@JJ:MM) tetap dipertahankan
+    const [current] = await sessionDb.select({ closedDates: slotCycles.closedDates }).from(slotCycles).where(eq(slotCycles.id, id))
+    const keep = cleanDates(current?.closedDates).filter((v) => v.includes('@'))
+    set.closedDates = cleanDates([...plainDates(patch.closedDates), ...keep])
+  }
   if (patch.openHours !== undefined) set.openHours = cleanHours(patch.openHours)
   const updated = await sessionDb.update(slotCycles).set(set).where(eq(slotCycles.id, id)).returning()
   if (updated.length === 0) throw new SlotError('Siklus tidak ditemukan.', 'TIDAK_ADA')

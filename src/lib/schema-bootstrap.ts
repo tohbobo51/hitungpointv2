@@ -249,7 +249,8 @@ CREATE TABLE IF NOT EXISTS "SlotCycle" (
   CONSTRAINT "SlotCycle_pkey" PRIMARY KEY ("id")
 );
 ALTER TABLE "SlotSchedule" ADD COLUMN IF NOT EXISTS "cycleId" TEXT;
-CREATE UNIQUE INDEX IF NOT EXISTS "SlotSchedule_cycleId_slotDate_key" ON "SlotSchedule"("cycleId", "slotDate");
+DROP INDEX IF EXISTS "SlotSchedule_cycleId_slotDate_key";
+CREATE UNIQUE INDEX IF NOT EXISTS "SlotSchedule_cycleId_slotDate_slotTime_key" ON "SlotSchedule"("cycleId", "slotDate", "slotTime");
 CREATE TABLE IF NOT EXISTS "SlotRegistration" (
   "id" TEXT NOT NULL,
   "scheduleId" TEXT NOT NULL,

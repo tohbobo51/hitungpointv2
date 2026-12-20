@@ -14,3 +14,6 @@ CREATE TABLE IF NOT EXISTS "SlotCycle" (
 );
 ALTER TABLE "SlotSchedule" ADD COLUMN IF NOT EXISTS "cycleId" TEXT;
 CREATE UNIQUE INDEX IF NOT EXISTS "SlotSchedule_cycleId_slotDate_key" ON "SlotSchedule"("cycleId", "slotDate");
+-- Siklus mencakup semua jam main; satu siklus punya banyak sesi per hari
+DROP INDEX IF EXISTS "SlotSchedule_cycleId_slotDate_key";
+CREATE UNIQUE INDEX IF NOT EXISTS "SlotSchedule_cycleId_slotDate_slotTime_key" ON "SlotSchedule"("cycleId", "slotDate", "slotTime");
