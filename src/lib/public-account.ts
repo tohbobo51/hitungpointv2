@@ -196,6 +196,9 @@ export function normalizeMemberWhatsapp(value: string) {
   return /^62[0-9]{8,13}$/.test(digits) ? digits : null
 }
 
+export const WA_OTP_MAX_PER_HOUR = 3
+export const WA_OTP_COOLDOWN_SECONDS = 60
+
 export async function requestWhatsappVerification(userId: string, inputPhone: string) {
   await ensurePublicAccountSchema()
   const phone = normalizeMemberWhatsapp(inputPhone)
@@ -206,9 +209,11 @@ export async function requestWhatsappVerification(userId: string, inputPhone: st
   if (relay === 'offline') throw new Error('whatsapp_bot_offline')
   if (relay === 'unreachable') throw new Error('whatsapp_relay_unreachable')
   if (relay === 'unauthorized') throw new Error('whatsapp_relay_unauthorized')
-  if (!(await allowMemberAttempt('wa-otp-account', userId, 5, 3600)) ||
-      !(await allowMemberAttempt('wa-otp-phone', phone, 5, 3600)) ||
-      !(await allowMemberAttempt('wa-otp-resend', userId, 1, 60))) throw new Error('rate_limited')
+  // Jeda 1 menit dicek lebih dulu supaya percobaan yang ditolak jeda tidak menghabiskan jatah per jam.
+  if (!(await allowMemberAttempt('wa-otp-resend', userId, 1, 60))) throw new Error('resend_cooldown')
+  // Maksimal 3 kali kirim per jam (termasuk kirim ulang) per akun dan per nomor.
+  if (!(await allowMemberAttempt('wa-otp-account', userId, WA_OTP_MAX_PER_HOUR, 3600)) ||
+      !(await allowMemberAttempt('wa-otp-phone', phone, WA_OTP_MAX_PER_HOUR, 3600))) throw new Error('rate_limited')
   const already = await pool.query('SELECT id FROM public_member.users WHERE id=$1 AND whatsapp_verified_at IS NOT NULL LIMIT 1', [userId])
   if (already.rowCount) throw new Error('whatsapp_verified_locked')
   const duplicate = await pool.query('SELECT id FROM public_member.users WHERE whatsapp=$1 AND whatsapp_verified_at IS NOT NULL AND id<>$2 LIMIT 1', [phone,userId])
@@ -221,7 +226,9 @@ export async function requestWhatsappVerification(userId: string, inputPhone: st
     await pool.query('UPDATE public_member.auth_challenges SET consumed_at=now() WHERE id=$1', [challenge.rows[0].id])
     throw error instanceof RelayError ? new Error(error.code) : error
   }
-  return { challengeId: challenge.rows[0].id }
+  const sent = await pool.query("SELECT count(*)::int AS n FROM public_member.auth_challenges WHERE user_id=$1 AND kind='WHATSAPP_OTP' AND created_at > now()-interval '1 hour'", [userId])
+  const remaining = Math.max(0, WA_OTP_MAX_PER_HOUR - Number(sent.rows[0]?.n ?? 0))
+  return { challengeId: challenge.rows[0].id, remaining, cooldownSeconds: WA_OTP_COOLDOWN_SECONDS }
 }
 
 export async function verifyMemberWhatsapp(userId: string, challengeId: string, codeInput: string) {

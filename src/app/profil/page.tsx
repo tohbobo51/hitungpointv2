@@ -74,6 +74,15 @@ function ProfileView({ user, onSaved }: { user: MemberUser; onSaved: (u: MemberU
   const [waCode, setWaCode] = useState('')
   const [waChallenge, setWaChallenge] = useState('')
   const [waBusy, setWaBusy] = useState(false)
+  const [waCooldown, setWaCooldown] = useState(0)
+  const [waRemaining, setWaRemaining] = useState<number | null>(null)
+
+  // Hitung mundur jeda kirim ulang (1 menit)
+  useEffect(() => {
+    if (waCooldown <= 0) return
+    const timer = setTimeout(() => setWaCooldown((s) => s - 1), 1000)
+    return () => clearTimeout(timer)
+  }, [waCooldown])
 
   const locked = useMemo(
     () => (user.usernameNextChangeAt && new Date(user.usernameNextChangeAt).getTime() > Date.now() ? new Date(user.usernameNextChangeAt) : null),
@@ -115,11 +124,15 @@ function ProfileView({ user, onSaved }: { user: MemberUser; onSaved: (u: MemberU
       })
       const d = await r.json()
       if (!r.ok) throw new Error(d.error || 'Verifikasi WhatsApp gagal.')
-      if (action === 'send') { setWaChallenge(d.challengeId); setMessage(d.message) }
+      if (action === 'send') {
+        setWaChallenge(d.challengeId); setWaCode(''); setMessage(d.message)
+        setWaCooldown(Number(d.cooldownSeconds) || 60)
+        setWaRemaining(typeof d.remaining === 'number' ? d.remaining : null)
+      }
       else {
         const fresh = await fetch('/api/member/me', { cache: 'no-store' }).then(x => x.json())
         if (fresh.user) { onSaved(fresh.user); setForm(f => ({ ...f, whatsapp: fresh.user.whatsapp ?? f.whatsapp })) }
-        setWaChallenge(''); setWaCode(''); setMessage(d.message)
+        setWaChallenge(''); setWaCode(''); setWaCooldown(0); setWaRemaining(null); setMessage(d.message)
       }
     } catch (e) { setError((e as Error).message) }
     finally { setWaBusy(false) }
@@ -180,6 +193,10 @@ function ProfileView({ user, onSaved }: { user: MemberUser; onSaved: (u: MemberU
             <p className="text-xs text-zinc-400">Masukkan kode 6 digit yang dikirim ke nomor tersebut. Kode berlaku 10 menit.</p>
             <input value={waCode} onChange={e => setWaCode(e.target.value.replace(/\D/g, '').slice(0, 6))} inputMode="numeric" pattern="[0-9]{6}" placeholder="Kode 6 digit" className="neon-input tracking-[0.4em]" />
             <button type="button" disabled={waBusy || waCode.length !== 6} onClick={() => whatsappAction('verify')} className="neon-btn-ghost w-full">{waBusy ? 'Memverifikasi…' : 'Verifikasi nomor WhatsApp'}</button>
+            <button type="button" disabled={waBusy || waCooldown > 0 || waRemaining === 0} onClick={() => whatsappAction('send')} className="neon-btn-ghost w-full">
+              {waBusy ? 'Mengirim kode…' : waRemaining === 0 ? 'Batas 3x per jam tercapai' : waCooldown > 0 ? `Kirim ulang kode (${waCooldown} dtk)` : 'Kirim ulang kode'}
+            </button>
+            <p className="text-center text-[11px] text-zinc-500">Jeda 1 menit tiap kirim ulang, maksimal 3 kali kirim per jam{waRemaining !== null ? ` · sisa ${waRemaining}x` : ''}.</p>
           </>}
         </div>}
         <Field label="Bio" hint={`${form.bio.length}/200`}>

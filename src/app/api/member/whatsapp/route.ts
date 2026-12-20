@@ -13,7 +13,13 @@ export async function POST(req: NextRequest) {
     if (body.action === 'send') {
       if (typeof body.phone !== 'string') return NextResponse.json({ error: 'Masukkan nomor WhatsApp.' }, { status: 400 })
       const result = await requestWhatsappVerification(user.id, body.phone)
-      return NextResponse.json({ ok: true, challengeId: result.challengeId, message: 'Kode verifikasi dikirim ke WhatsApp.' })
+      return NextResponse.json({
+        ok: true,
+        challengeId: result.challengeId,
+        remaining: result.remaining,
+        cooldownSeconds: result.cooldownSeconds,
+        message: 'Kode verifikasi dikirim ke WhatsApp.',
+      })
     }
     if (body.action === 'verify') {
       const schema = await ensureDatabaseSchema()
@@ -32,7 +38,8 @@ export async function POST(req: NextRequest) {
       invalid_code: ['Kode salah, kedaluwarsa, atau sudah mencapai batas percobaan.', 400],
       whatsapp_in_use: ['Nomor WhatsApp ini sudah terverifikasi pada akun lain.', 409],
       whatsapp_verified_locked: ['Nomor WhatsApp akun ini sudah terverifikasi dan tidak dapat diganti.', 409],
-      rate_limited: ['Batas pengiriman kode tercapai. Tunggu sebelum mencoba lagi.', 429],
+      resend_cooldown: ['Tunggu 1 menit sebelum mengirim ulang kode.', 429],
+      rate_limited: ['Batas kirim kode 3 kali per jam sudah tercapai. Coba lagi dalam 1 jam.', 429],
       whatsapp_not_configured: ['Verifikasi WhatsApp belum dikonfigurasi oleh admin.', 503],
       whatsapp_send_failed: ['WhatsApp gagal mengirim kode. Periksa nomor dan coba lagi nanti.', 502],
       whatsapp_bot_offline: ['Bot WhatsApp sedang offline, kode belum dikirim. Coba lagi beberapa menit lagi.', 503],
