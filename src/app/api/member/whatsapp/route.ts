@@ -35,6 +35,10 @@ export async function POST(req: NextRequest) {
       rate_limited: ['Batas pengiriman kode tercapai. Tunggu sebelum mencoba lagi.', 429],
       whatsapp_not_configured: ['Verifikasi WhatsApp belum dikonfigurasi oleh admin.', 503],
       whatsapp_send_failed: ['WhatsApp gagal mengirim kode. Periksa nomor dan coba lagi nanti.', 502],
+      whatsapp_bot_offline: ['Bot WhatsApp sedang offline, kode belum dikirim. Coba lagi beberapa menit lagi.', 503],
+      whatsapp_relay_unreachable: ['Server bot WhatsApp tidak dapat dihubungi dari website. Admin perlu memeriksa tunnel dan alamat relay.', 503],
+      whatsapp_relay_unauthorized: ['Bot menolak permintaan website (token atau jam server tidak cocok). Admin perlu memeriksa BOTWA_OTP_TOKEN.', 503],
+      whatsapp_not_registered: ['Nomor ini tidak terdaftar di WhatsApp. Periksa kembali nomornya.', 422],
     }
     const [errorText, status] = response[message] ?? ['Gagal memproses verifikasi WhatsApp.', 500]
     return NextResponse.json({ error: errorText }, { status })
