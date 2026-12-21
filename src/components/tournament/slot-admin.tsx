@@ -274,7 +274,7 @@ export function SlotAdmin({ onDataChanged }: SlotAdminProps) {
   const [cycleDialog, setCycleDialog] = useState(false)
   const [cMode, setCMode] = useState<'BR' | 'CS'>('BR')
   const [cCode, setCCode] = useState('')
-  const [cFormat, setCFormat] = useState('2v2')
+  const [cFormat, setCFormat] = useState('')
   const [cFee, setCFee] = useState('')
   const [creatingCycle, setCreatingCycle] = useState(false)
   const [datesTarget, setDatesTarget] = useState<CycleView | null>(null)
@@ -402,7 +402,7 @@ export function SlotAdmin({ onDataChanged }: SlotAdminProps) {
         body: JSON.stringify({
           gameMode: cMode,
           code: cCode.trim(),
-          format: cMode === 'CS' ? cFormat : undefined,
+          format: cMode === 'CS' && cFormat ? cFormat : undefined,
           fee: Number(digitsOnly(cFee) || 0),
         }),
       })
@@ -1135,12 +1135,13 @@ export function SlotAdmin({ onDataChanged }: SlotAdminProps) {
               </select>
             </Field>
             {cMode === 'CS' ? (
-              <Field label="Format Clash Squad" hint="Tiap format punya siklus sendiri, jadi jam buka 1v1/2v2/3v3/4v4 bisa diatur terpisah.">
+              <Field label="Format Clash Squad" hint="Tiap format jadi siklus sendiri dengan jam buka (hijau/merah) sendiri. Pilih Semua format untuk membuat keempatnya otomatis.">
                 <select
                   value={cFormat}
                   onChange={(e) => setCFormat(e.target.value)}
                   className={`h-9 w-full rounded-md border px-3 text-sm ${INPUT_CLASS}`}
                 >
+                  <option value="">Semua format (1v1, 2v2, 3v3, 4v4 sekaligus)</option>
                   {['1v1', '2v2', '3v3', '4v4'].map((f) => (
                     <option key={f} value={f}>{f}</option>
                   ))}

@@ -22,8 +22,13 @@ import { normalizeName, sanitizeTeamLabel } from '@/lib/roster'
 import { demoMemberIds, isDemoMember } from '@/lib/public-account'
 import { upsertRosterTx } from '@/lib/roster-service'
 import {
+  audits,
+  botBindings,
+  botChatSessions,
+  botPairings,
   duitkuPayments,
   ipaymuPayments,
+  matches,
   midtransPayments,
   newId,
   normalizeTeam,
@@ -33,6 +38,8 @@ import {
   slotFlows,
   slotRegistrations,
   slotSchedules,
+  snapshots,
+  teams,
   tournaments,
   type SessionTx,
   type SlotAdminNotice,
@@ -752,6 +759,49 @@ export async function syncCycleSchedules(force = false): Promise<void> {
   }
 }
 
+/**
+ * Sesi siklus yang sudah lebih dari 5 jam lewat jam main dan TIDAK punya riwayat match dihapus supaya daftar tidak penuh.
+ * Sesi yang punya match (atau pendaftar yang masih menunggu verifikasi admin) dibiarkan.
+ */
+async function purgeOldCycleSessions(now: Date): Promise<void> {
+  const rows = await sessionDb
+    .select({ id: slotSchedules.id, tournamentId: slotSchedules.tournamentId, slotDate: slotSchedules.slotDate, slotTime: slotSchedules.slotTime })
+    .from(slotSchedules)
+    .where(and(isNotNull(slotSchedules.cycleId), lte(slotSchedules.slotDate, todayWib())))
+  const old = rows.filter((row) => {
+    const [h = 0, m = 0] = row.slotTime.split(':').map(Number)
+    const play = isMidnightSession(row.slotTime) ? 24 * 60 : h * 60 + m
+    return minutesSince(row.slotDate, now) > play + 5 * 60
+  })
+  if (old.length === 0) return
+  const pending = await sessionDb
+    .select({ scheduleId: slotRegistrations.scheduleId })
+    .from(slotRegistrations)
+    .where(and(inArray(slotRegistrations.scheduleId, old.map((r) => r.id)), eq(slotRegistrations.status, 'MENUNGGU_VERIFIKASI')))
+  const pendingIds = new Set(pending.map((r) => r.scheduleId))
+  const seriesIds = Array.from(new Set(old.map((r) => r.tournamentId)))
+  const withMatches = await sessionDb.select({ id: matches.tournamentId }).from(matches).where(inArray(matches.tournamentId, seriesIds))
+  const hasMatches = new Set(withMatches.map((r) => r.id))
+  const doomed = old.filter((r) => !pendingIds.has(r.id) && !hasMatches.has(r.tournamentId))
+  if (doomed.length === 0) return
+  const doomedIds = doomed.map((r) => r.id)
+  await sessionDb.delete(slotRegistrations).where(inArray(slotRegistrations.scheduleId, doomedIds))
+  await sessionDb.delete(slotSchedules).where(inArray(slotSchedules.id, doomedIds))
+  // Seri otomatis yang jadi kosong (tanpa match, snapshot, atau tautan chat) ikut dihapus
+  for (const tournamentId of Array.from(new Set(doomed.map((r) => r.tournamentId)))) {
+    const [other] = await sessionDb.select({ id: slotSchedules.id }).from(slotSchedules).where(eq(slotSchedules.tournamentId, tournamentId)).limit(1)
+    if (other) continue
+    const [snap] = await sessionDb.select({ id: snapshots.id }).from(snapshots).where(eq(snapshots.tournamentId, tournamentId)).limit(1)
+    const [chat] = await sessionDb.select({ id: botChatSessions.id }).from(botChatSessions).where(eq(botChatSessions.tournamentId, tournamentId)).limit(1)
+    const [bind] = await sessionDb.select({ id: botBindings.id }).from(botBindings).where(eq(botBindings.tournamentId, tournamentId)).limit(1)
+    const [pair] = await sessionDb.select({ id: botPairings.id }).from(botPairings).where(eq(botPairings.tournamentId, tournamentId)).limit(1)
+    if (snap || chat || bind || pair) continue
+    await sessionDb.delete(teams).where(eq(teams.tournamentId, tournamentId))
+    await sessionDb.delete(audits).where(eq(audits.tournamentId, tournamentId))
+    await sessionDb.delete(tournaments).where(eq(tournaments.id, tournamentId))
+  }
+}
+
 async function runCycleSync(): Promise<void> {
   const cycles = await sessionDb.select().from(slotCycles)
   if (cycles.length === 0) return
@@ -781,6 +831,7 @@ async function runCycleSync(): Promise<void> {
         )
       )
   }
+  await purgeOldCycleSessions(now)
   const existing = await sessionDb
     .select()
     .from(slotSchedules)
@@ -854,6 +905,15 @@ export async function listCycles(): Promise<SlotCycleView[]> {
 }
 
 export async function createCycle(input: CycleInput): Promise<SlotCycleView> {
+  // Clash Squad tanpa format tertentu: otomatis membuat 1v1, 2v2, 3v3 dan 4v4 sekaligus (tiap format punya jam buka sendiri)
+  if (input.gameMode === 'CS' && !input.format && !input.code) {
+    let first: SlotCycleView | null = null
+    for (const format of ['1v1', '2v2', '3v3', '4v4']) {
+      const created = await createCycle({ ...input, format })
+      first = first ?? created
+    }
+    return first!
+  }
   let code = input.code
   if (!code) {
     const same = await sessionDb.select({ id: slotCycles.id, code: slotCycles.code }).from(slotCycles).where(eq(slotCycles.gameMode, input.gameMode))
