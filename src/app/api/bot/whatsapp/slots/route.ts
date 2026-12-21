@@ -1,5 +1,6 @@
 import { timingSafeEqual } from 'node:crypto'
 import { NextRequest, NextResponse } from 'next/server'
+import { createBotPayment } from '@/lib/bot-payment'
 import { attachProof, describeAvailability, expireStaleRegistrations, getSchedule, getSlotConfig, listMyRegistrations, listSchedules, normalizeWhatsappNumber, parseTeamInput, registerSlot, SlotError } from '@/lib/slot-service'
 import { notifyAdminsOfProof } from '@/lib/bot-slots'
 import { ensureDatabaseSchema } from '@/lib/schema-bootstrap'
@@ -78,8 +79,26 @@ export async function POST(request: NextRequest) {
         representative: parsed.value.representative,
         whatsappNumber: `+${phone}`,
       })
-      const config = await getSlotConfig()
-      return NextResponse.json({ registration: publicRegistrationView(record), holdMinutes, merchantName: config.merchantName, qrisImage: config.qrisImage }, { status: 201 })
+      // Pembayaran lewat QRIS gateway (iPaymu utama / Midtrans); QRIS manual tidak dipakai di bot
+      let payment: { gateway: string; paymentUrl: string } | null = null
+      let paymentError: string | null = null
+      if (record.fee > 0) {
+        try {
+          payment = await createBotPayment({
+            registrationId: record.id,
+            code: record.code,
+            teamName: record.teamName,
+            amount: record.fee,
+            phone,
+            origin: process.env.VERCEL_ENV === 'production' ? 'https://warungft.my.id' : new URL(request.url).origin,
+          })
+          if (!payment) paymentError = 'Gateway pembayaran belum aktif. Hubungi admin.'
+        } catch (error) {
+          console.error('Bot WA payment creation failed:', error)
+          paymentError = 'Gagal membuat tautan pembayaran. Coba lagi sebentar lagi.'
+        }
+      }
+      return NextResponse.json({ registration: publicRegistrationView(record), holdMinutes, payment, paymentError }, { status: 201 })
     }
 
     if (action === 'proof') {
