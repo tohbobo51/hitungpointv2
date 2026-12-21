@@ -42,7 +42,7 @@ export async function POST(request: NextRequest) {
         eq(slotRegistrations.userId, user.id)
       )).for('update')
       if (!registration) throw new Error('NOT_FOUND')
-      if (registration.status !== 'MENUNGGU_BUKTI' || !registration.heldUntil || registration.heldUntil.getTime() <= Date.now()) {
+      if (registration.status !== 'MENUNGGU_BUKTI') {
         throw new Error('NOT_PAYABLE')
       }
       const [schedule] = await tx.select().from(slotSchedules).where(eq(slotSchedules.id, registration.scheduleId))

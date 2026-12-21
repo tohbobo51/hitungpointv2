@@ -23,7 +23,7 @@ export async function POST(request: NextRequest) {
     pending = await sessionDb.transaction(async tx => {
       const [reg] = await tx.select().from(slotRegistrations).where(and(eq(slotRegistrations.code, code), eq(slotRegistrations.provider, 'web'), eq(slotRegistrations.chatId, user.id), eq(slotRegistrations.userId, user.id))).for('update')
       if (!reg) throw new Error('NOT_FOUND')
-      if (reg.status !== 'MENUNGGU_BUKTI' || !reg.heldUntil || reg.heldUntil.getTime() <= Date.now()) throw new Error('NOT_PAYABLE')
+      if (reg.status !== 'MENUNGGU_BUKTI') throw new Error('NOT_PAYABLE')
       const [schedule] = await tx.select().from(slotSchedules).where(eq(slotSchedules.id, reg.scheduleId))
       if (!schedule || schedule.fee <= 0) throw new Error('FREE')
       const [duit] = await tx.select().from(duitkuPayments).where(eq(duitkuPayments.registrationId, reg.id)).orderBy(desc(duitkuPayments.createdAt)).limit(1)

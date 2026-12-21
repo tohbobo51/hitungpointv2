@@ -257,14 +257,13 @@ export function SlotAdmin({ onDataChanged }: SlotAdminProps) {
   const [saved, setSaved] = useState<OverviewConfig>({
     merchantName: '',
     hasQris: false,
-    holdMinutes: 30,
+    holdMinutes: 0,
     maxPerUser: 0,
   })
   const [merchantDraft, setMerchantDraft] = useState('')
   const [qrisImage, setQrisImage] = useState<string | null>(null)
   const [qrisDraft, setQrisDraft] = useState<string | null | undefined>(undefined)
-  const [holdMinutes, setHoldMinutes] = useState('30')
-  const [maxPerUser, setMaxPerUser] = useState('0')
+    const [maxPerUser, setMaxPerUser] = useState('0')
   const [savingConfig, setSavingConfig] = useState(false)
   const [qrisBusy, setQrisBusy] = useState(false)
   const qrisInputRef = useRef<HTMLInputElement>(null)
@@ -334,7 +333,6 @@ export function SlotAdmin({ onDataChanged }: SlotAdminProps) {
         if (!primedRef.current || options.resetDrafts) {
           primedRef.current = true
           setMerchantDraft(overview.config.merchantName)
-          setHoldMinutes(String(overview.config.holdMinutes))
           setMaxPerUser(String(overview.config.maxPerUser))
         }
         if (openIdRef.current) await loadRegistrations(openIdRef.current, true)
@@ -358,7 +356,6 @@ export function SlotAdmin({ onDataChanged }: SlotAdminProps) {
 
   const configDirty =
     merchantDraft.trim() !== saved.merchantName ||
-    Number(holdMinutes) !== saved.holdMinutes ||
     Number(maxPerUser) !== saved.maxPerUser ||
     qrisDraft !== undefined
 
@@ -367,7 +364,6 @@ export function SlotAdmin({ onDataChanged }: SlotAdminProps) {
     try {
       const body: Record<string, unknown> = {
         merchantName: merchantDraft.trim(),
-        holdMinutes: Number(holdMinutes),
         maxPerUser: Number(maxPerUser),
       }
       if (qrisDraft !== undefined) body.qrisImage = qrisDraft
@@ -705,14 +701,9 @@ export function SlotAdmin({ onDataChanged }: SlotAdminProps) {
           </div>
 
           <div className="grid gap-3 sm:grid-cols-2">
-            <Field label="Waktu tahan slot (menit)" hint="Slot ditahan selama ini sambil menunggu bukti pembayaran (5–240 menit).">
-              <Input
-                value={holdMinutes}
-                onChange={(e) => setHoldMinutes(digitsOnly(e.target.value))}
-                inputMode="numeric"
-                className={INPUT_CLASS}
-              />
-            </Field>
+            <div className="rounded-xl border border-emerald-300/20 bg-emerald-300/[0.04] px-3 py-2 text-sm text-emerald-200">
+              Slot tidak ditahan sebelum pembayaran. Kuota baru dihitung saat pembayaran terverifikasi.
+            </div>
             <Field label="Batas slot aktif lintas jadwal" hint="0 = tanpa batas lintas jadwal; 1–5 = batas pendaftaran aktif per akun. Satu pendaftaran aktif per jadwal tetap berlaku.">
               <Input
                 value={maxPerUser}

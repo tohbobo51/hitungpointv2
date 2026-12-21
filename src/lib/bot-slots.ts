@@ -225,7 +225,7 @@ export async function slotListReply(ctx: BotContext, toast?: string): Promise<Bo
   lines.push(
     '',
     ctx.isPrivate
-      ? `Cara daftar: pilih jadwal → ketik NamaTeam=NickPerwakilan → bayar lewat QRIS → kirim foto bukti. Slot ditahan ${config.holdMinutes} menit setelah data tim diterima.`
+      ? `Cara daftar: pilih jadwal → ketik NamaTeam=NickPerwakilan → bayar lewat QRIS → kirim foto bukti. Slot belum memesan kuota sebelum pembayaran; bayar segera agar tidak kalah kuota.`
       : 'Tekan salah satu jadwal — bot membuka chat pribadi. Pendaftaran dan pembayaran dilakukan di chat pribadi, bukan di grup.'
   )
   if (ctx.isPrivate) keyboard.push(row(statusButton()))
@@ -272,7 +272,7 @@ async function slotPickReply(ctx: BotContext, scheduleId: string): Promise<BotRe
       `\`${TEAM_INPUT_PLACEHOLDER}\``,
       `Contoh: \`${TEAM_INPUT_EXAMPLE}\``,
       '',
-      `Slot ditahan ${config.holdMinutes} menit setelah data tim diterima.`,
+      `Slot belum memesan kuota sebelum pembayaran; bayar segera agar tidak kalah kuota.`,
     ].join('\n'),
     forceReplyPlaceholder: TEAM_INPUT_PLACEHOLDER,
     skipEdit: true,
@@ -298,7 +298,7 @@ async function registeredReply(record: SlotRegistrationRecord): Promise<BotReply
     `Kode daftar: ${record.code}`,
   ]
   if (config.merchantName) lines.push(`Merchant: ${config.merchantName}`)
-  lines.push('', `⏳ Slot kamu ditahan sampai pukul ${heldUntil} WIB.`)
+  if (r.heldUntil) lines.push('', `⏳ Slot kamu ditahan sampai pukul ${heldUntil} WIB.`)
   if (config.hasQris) {
     lines.push('💳 Segera scan QRIS di atas dan transfer sesuai nominal.', '📸 Setelah itu kirim foto bukti pembayaran di chat ini.')
   } else {

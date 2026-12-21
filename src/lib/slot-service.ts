@@ -282,7 +282,7 @@ export async function getSlotConfig(): Promise<SlotConfigView> {
     hasQris: Boolean(row?.qrisImage || row?.qrisFileId),
     qrisImage: row?.qrisImage ?? null,
     qrisFileId: row?.qrisFileId ?? null,
-    holdMinutes: clampInt(Number(row?.holdMinutes), 5, 240, 30),
+    holdMinutes: 0,
     maxPerUser: clampInt(Number(row?.maxPerUser), 0, 5, 0),
   }
 }
@@ -301,7 +301,7 @@ const QRIS_MAX_CHARS = 3_000_000
 export async function updateSlotConfig(input: SlotConfigInput): Promise<SlotConfigView> {
   const set: Partial<typeof slotConfig.$inferInsert> = { updatedAt: new Date() }
   if (input.merchantName !== undefined) set.merchantName = sanitizeTeamLabel(input.merchantName).slice(0, 40)
-  if (input.holdMinutes !== undefined) set.holdMinutes = clampInt(input.holdMinutes, 5, 240, 30)
+  if (input.holdMinutes !== undefined) set.holdMinutes = 0
   if (input.maxPerUser !== undefined) set.maxPerUser = clampInt(input.maxPerUser, 0, 5, 0)
   if (input.qrisImage !== undefined) {
     if (input.qrisImage === null || input.qrisImage === '') {
@@ -646,13 +646,13 @@ function isMidnightSession(slotTime: string): boolean {
 
 /**
  * Jendela pendaftaran satu sesi dalam menit sejak 00.00 WIB tanggal sesi itu.
- * Bergulir 24 jam: buka 15 menit setelah sesi yang sama sebelumnya berakhir (jam main kemarin + 15 mnt),
- * tutup 15 menit setelah jam main. Sesi 00.00 dihitung ujung tanggalnya (main 24.00): buka 00.15, tutup 00.15 esok harinya.
+ * Setiap sesi hanya aktif pada tanggalnya: buka 15 menit sebelum jam main dan
+ * tutup 15 menit setelah jam main. Setelah cutoff, sesi menunggu reset tanggal berikutnya.
  */
 function registrationWindow(slotTime: string): { open: number; close: number } {
   const [h = 0, m = 0] = slotTime.split(':').map(Number)
-  const play = isMidnightSession(slotTime) ? 24 * 60 : h * 60 + m
-  return { open: play - 24 * 60 + REGISTRATION_GRACE_MINUTES, close: play + REGISTRATION_GRACE_MINUTES }
+  const play = h * 60 + m
+  return { open: Math.max(0, play - 24 * 60 + REGISTRATION_GRACE_MINUTES), close: play + REGISTRATION_GRACE_MINUTES }
 }
 
 /** Menit sejak 00.00 WIB pada `date` (bisa negatif atau >1440 untuk hari lain) */
@@ -663,7 +663,7 @@ function minutesSince(date: string, now: Date): number {
 
 /** Hari terakhir sebuah sesi masih relevan (sesi 00.00 tutup esok harinya) */
 function sessionEndDate(slotDate: string, slotTime: string): string {
-  return isMidnightSession(slotTime) ? addDays(slotDate, 1) : slotDate
+  return slotDate
 }
 
 function sessionHour(slotTime: string): number {
@@ -1044,7 +1044,7 @@ async function countActive(tx: SessionTx, scheduleId: string): Promise<number> {
       and(
         eq(slotRegistrations.scheduleId, scheduleId),
         or(
-          inArray(slotRegistrations.status, ['MENUNGGU_BUKTI', 'DITERIMA']),
+          eq(slotRegistrations.status, 'DITERIMA'),
           and(eq(slotRegistrations.status, 'MENUNGGU_VERIFIKASI'), eq(slotRegistrations.overQuota, false))
         )
       )
@@ -1063,7 +1063,7 @@ async function slotNumberMap(scheduleIds: string[]): Promise<Map<string, number>
       and(
         inArray(slotRegistrations.scheduleId, scheduleIds),
         or(
-          inArray(slotRegistrations.status, ['MENUNGGU_BUKTI', 'DITERIMA']),
+          eq(slotRegistrations.status, 'DITERIMA'),
           and(eq(slotRegistrations.status, 'MENUNGGU_VERIFIKASI'), eq(slotRegistrations.overQuota, false))
         )
       )
@@ -1248,7 +1248,7 @@ export async function registerSlot(input: RegisterSlotInput): Promise<RegisterSl
   await syncCycleSchedules(true)
   const config = await getSlotConfig()
   const now = new Date()
-  const heldUntil = new Date(now.getTime() + config.holdMinutes * 60_000)
+  const heldUntil = null
   const id = await sessionDb.transaction(async (tx) => {
     const [schedule] = await tx.select().from(slotSchedules).where(eq(slotSchedules.id, input.scheduleId)).for('update')
     if (!schedule) throw new SlotError('Jadwal tidak ditemukan.', 'TIDAK_ADA')
@@ -1415,7 +1415,8 @@ export async function attachProof(
       late = true
     } else if (reg.status === 'MENUNGGU_BUKTI'
       && options.allowExpired === false
-      && (!reg.heldUntil || reg.heldUntil.getTime() <= now.getTime())) {
+      && reg.heldUntil
+      && reg.heldUntil.getTime() <= now.getTime()) {
       throw new SlotError('Waktu pembayaran pendaftaran ini sudah habis. Bukti tidak dapat dikirim.', 'TUTUP')
     } else if (reg.status !== 'MENUNGGU_BUKTI') {
       throw new SlotError(

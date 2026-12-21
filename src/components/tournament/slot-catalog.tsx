@@ -545,7 +545,7 @@ export function SlotCatalog() {
           </button>
           {r.slotNumber > 0 && <span className="text-zinc-400">Slot #{r.slotNumber}</span>}
           <span className="text-zinc-400">Rp {formatRupiah(r.fee)}</span>
-          {needProof && <Countdown until={r.heldUntil} onDone={() => load()} />}
+          {needProof && r.heldUntil && <Countdown until={r.heldUntil} onDone={() => load()} />}
         </div>
         {r.status === 'DITOLAK' && r.rejectReason && (
           <p className="mt-3 rounded-xl border border-red-300/30 bg-red-400/10 px-3 py-2 text-xs text-red-200">
@@ -676,7 +676,7 @@ export function SlotCatalog() {
         <div className="glass-deep flex flex-wrap items-center gap-x-6 gap-y-2 rounded-2xl px-5 py-3 text-xs text-zinc-400">
           <span className="inline-flex items-center gap-1.5">
             <Info className="h-4 w-4 text-amber-200/70" />
-            Slot ditahan <b className="text-zinc-200">{config.holdMinutes} menit</b> setelah mendaftar — selesaikan checkout sebelum waktunya habis.
+            Slot belum memesan kuota sebelum pembayaran — bayar segera agar tidak kalah kuota.
           </span>
           <span>
             {config.maxPerUser === 0
@@ -856,7 +856,7 @@ export function SlotCatalog() {
                 {submitting ? 'Menyimpan…' : 'Ambil Slot Sekarang'}
               </Button>
               <p className="text-center text-[11px] text-zinc-500">
-                Setelah ini slot ditahan {config?.holdMinutes ?? 30} menit dan pilihan pembayaran tersedia.
+                Setelah ini pendaftaran tersimpan dan pilihan pembayaran tersedia. Kuota dihitung saat pembayaran terverifikasi.
               </p>
             </form>
           )}
@@ -871,7 +871,7 @@ export function SlotCatalog() {
               {payment?.manualFallback ? 'Bayar & Kirim Bukti' : `Bayar via ${paymentGatewayName}`}
             </DialogTitle>
             <DialogDescription className="text-zinc-400">
-              Slot ditahan selama {payment?.holdMinutes ?? 30} menit — selesaikan checkout {paymentGatewayName} sebelum waktunya habis.
+              Slot belum memesan kuota sebelum pembayaran. Selesaikan checkout {paymentGatewayName} agar pendaftaran dapat diverifikasi.
             </DialogDescription>
           </DialogHeader>
           {payment && (
@@ -898,8 +898,8 @@ export function SlotCatalog() {
                   </p>
                 </div>
                 <div className="glass-deep rounded-xl px-4 py-3">
-                  <p className="text-xs text-zinc-400">Waktu tersisa</p>
-                  <Countdown until={payment.registration.heldUntil} onDone={() => { setPayment(null); void load() }} />
+                  <p className="text-xs text-zinc-400">Status kuota</p>
+                  <p className="font-bold text-emerald-300">Belum dipesan</p>
                 </div>
               </div>
               {payment.fee > 0 && (

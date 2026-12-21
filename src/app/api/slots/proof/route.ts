@@ -46,8 +46,8 @@ export async function POST(request: NextRequest) {
     if (row.provider !== owner.provider || row.chatId !== owner.chatId || row.userId !== owner.userId) {
       return NextResponse.json({ error: 'Pendaftaran ini bukan milik browser ini.' }, { status: 403 })
     }
-    if (row.status !== 'MENUNGGU_BUKTI' || !row.heldUntil || row.heldUntil.getTime() <= Date.now()) {
-      return NextResponse.json({ error: 'Waktu pembayaran sudah habis atau pendaftaran sudah berubah. Bukti tidak dapat dikirim.' }, { status: 409 })
+    if (row.status !== 'MENUNGGU_BUKTI') {
+      return NextResponse.json({ error: 'Pendaftaran sudah berubah dan bukti tidak dapat dikirim.' }, { status: 409 })
     }
     const gateway = getActivePaymentGateway()
     if (gateway === 'midtrans' || gateway === 'duitku') {
