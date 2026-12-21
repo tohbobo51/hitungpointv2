@@ -282,6 +282,7 @@ export function SlotAdmin({ onDataChanged }: SlotAdminProps) {
   const [dateInput, setDateInput] = useState(todayWib())
   const [savingCycle, setSavingCycle] = useState(false)
   const [deleteCycleTarget, setDeleteCycleTarget] = useState<CycleView | null>(null)
+  const [hoursDrafts, setHoursDrafts] = useState<Record<string, number[]>>({})
 
   // Pendaftar + putusan
   const [openId, setOpenId] = useState<string | null>(null)
@@ -318,7 +319,15 @@ export function SlotAdmin({ onDataChanged }: SlotAdminProps) {
           api<ConfigView>('/api/admin/slots/config'),
         ])
         setSchedules(overview.schedules)
-        setCycles(overview.cycles ?? [])
+        const nextCycles = overview.cycles ?? []
+        setCycles(nextCycles)
+        setHoursDrafts((current) => {
+          const next: Record<string, number[]> = {}
+          for (const cycle of nextCycles) {
+            next[cycle.id] = options.resetDrafts || !current[cycle.id] ? cycle.openHours : current[cycle.id]!
+          }
+          return next
+        })
         setSaved(overview.config)
         setQrisImage(config.qrisImage || null)
         // Jangan menimpa isian yang belum disimpan saat muat ulang otomatis
@@ -425,6 +434,7 @@ export function SlotAdmin({ onDataChanged }: SlotAdminProps) {
     setSavingCycle(true)
     try {
       await api<CycleView>(`/api/admin/slots/cycle/${cycle.id}`, { method: 'PATCH', body: JSON.stringify(body) })
+      if (body.openHours) setHoursDrafts((current) => ({ ...current, [cycle.id]: body.openHours! }))
       toast({ title: doneTitle, description: cycle.code })
       setDatesTarget(null)
       await load({ silent: true })
@@ -433,6 +443,24 @@ export function SlotAdmin({ onDataChanged }: SlotAdminProps) {
     } finally {
       setSavingCycle(false)
     }
+  }
+
+  function hoursFor(cycle: CycleView): number[] {
+    return hoursDrafts[cycle.id] ?? cycle.openHours
+  }
+
+  function hoursDirty(cycle: CycleView): boolean {
+    return JSON.stringify(hoursFor(cycle)) !== JSON.stringify(cycle.openHours)
+  }
+
+  function toggleHour(cycle: CycleView, hour: number) {
+    const current = hoursFor(cycle)
+    const next = current.includes(hour) ? current.filter((value) => value !== hour) : [...current, hour].sort((a, b) => a - b)
+    setHoursDrafts((drafts) => ({ ...drafts, [cycle.id]: next }))
+  }
+
+  function cancelHours(cycle: CycleView) {
+    setHoursDrafts((drafts) => ({ ...drafts, [cycle.id]: cycle.openHours }))
   }
 
   async function removeCycle() {
@@ -765,7 +793,7 @@ export function SlotAdmin({ onDataChanged }: SlotAdminProps) {
                   </p>
                   <div className="mt-2 grid grid-cols-6 gap-1.5 sm:grid-cols-8 lg:grid-cols-12">
                     {Array.from({ length: 24 }, (_, hour) => {
-                      const on = cycle.openHours.includes(hour)
+                      const on = hoursFor(cycle).includes(hour)
                       return (
                         <button
                           key={hour}
@@ -773,17 +801,7 @@ export function SlotAdmin({ onDataChanged }: SlotAdminProps) {
                           disabled={savingCycle}
                           aria-pressed={on}
                           aria-label={`Sesi ${String(hour).padStart(2, '0')}.00 ${on ? 'buka' : 'tutup'}`}
-                          onClick={() =>
-                            void patchCycle(
-                              cycle,
-                              {
-                                openHours: on
-                                  ? cycle.openHours.filter((h) => h !== hour)
-                                  : [...cycle.openHours, hour].sort((x, y) => x - y),
-                              },
-                              `Sesi ${String(hour).padStart(2, '0')}.00 ${on ? 'ditutup' : 'dibuka'}`
-                            )
-                          }
+                          onClick={() => toggleHour(cycle, hour)}
                           className={`rounded-md border px-1 py-1.5 font-mono text-xs font-bold transition disabled:opacity-60 ${
                             on
                               ? 'border-emerald-300/40 bg-emerald-500/20 text-emerald-200 hover:bg-emerald-500/30'
@@ -795,6 +813,30 @@ export function SlotAdmin({ onDataChanged }: SlotAdminProps) {
                       )
                     })}
                   </div>
+                  {hoursDirty(cycle) ? (
+                    <div className="mt-3 flex flex-wrap items-center gap-2 rounded-lg border border-amber-300/20 bg-amber-300/5 p-2">
+                      <span className="mr-auto text-xs text-amber-100">Perubahan jam belum disimpan.</span>
+                      <Button
+                        type="button"
+                        size="sm"
+                        className="btn-gold font-bold"
+                        disabled={savingCycle}
+                        onClick={() => void patchCycle(cycle, { openHours: hoursFor(cycle) }, 'Jam sesi disimpan')}
+                      >
+                        {savingCycle ? 'Menyimpan...' : 'Simpan jam'}
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={savingCycle}
+                        onClick={() => cancelHours(cycle)}
+                        className="border-white/10 bg-black/30 text-zinc-200 hover:bg-white/5 hover:text-white"
+                      >
+                        Batal
+                      </Button>
+                    </div>
+                  ) : null}
                   <div className="mt-2 flex flex-wrap items-center gap-1.5 text-xs text-zinc-500">
                     <span>Tanggal tutup: {cycle.closedDates.length === 0 ? 'tidak ada' : `${cycle.closedDates.length} tanggal`}</span>
                   </div>

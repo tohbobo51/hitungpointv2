@@ -455,12 +455,21 @@ export async function describeAvailability(schedules: SlotScheduleView[]): Promi
   const cycleById = new Map(cycles.map((c) => [c.id, c]))
   const now = new Date()
   for (const s of schedules) {
-    if (s.status === 'BUKA') {
+    const cycle = s.cycleId ? cycleById.get(s.cycleId) : undefined
+    const timeReason = cycle
+      ? cycleClosedReason(cycle, s.slotDate, s.slotTime, now)
+      : (() => {
+          const minute = minutesSince(s.slotDate, now)
+          const win = registrationWindow(s.slotTime)
+          if (minute < win.open) return 'Pendaftaran belum dibuka'
+          if (minute > win.close) return `Lewat jam main ${s.slotTime}+15 mnt, pendaftaran sudah tutup`
+          return null
+        })()
+    if (s.status === 'BUKA' && !timeReason) {
       result.set(s.id, s.remaining <= 0 ? { open: false, reason: 'Slot penuh' } : { open: true, reason: null })
       continue
     }
-    const cycle = s.cycleId ? cycleById.get(s.cycleId) : undefined
-    const reason = cycle ? cycleClosedReason(cycle, s.slotDate, s.slotTime, now) ?? 'Ditutup admin' : 'Ditutup admin'
+    const reason = timeReason ?? (cycle ? 'Ditutup admin' : 'Ditutup admin')
     result.set(s.id, { open: false, reason })
   }
   return result
@@ -1244,6 +1253,19 @@ export async function registerSlot(input: RegisterSlotInput): Promise<RegisterSl
     const [schedule] = await tx.select().from(slotSchedules).where(eq(slotSchedules.id, input.scheduleId)).for('update')
     if (!schedule) throw new SlotError('Jadwal tidak ditemukan.', 'TIDAK_ADA')
     if (schedule.status !== 'BUKA') throw new SlotError('Jadwal ini sudah ditutup.', 'TUTUP')
+    const [cycle] = schedule.cycleId
+      ? await tx.select().from(slotCycles).where(eq(slotCycles.id, schedule.cycleId)).for('update')
+      : []
+    const cutoffReason = cycle
+      ? cycleClosedReason(cycle, schedule.slotDate, schedule.slotTime, now)
+      : (() => {
+          const minute = minutesSince(schedule.slotDate, now)
+          const win = registrationWindow(schedule.slotTime)
+          if (minute < win.open) return 'Pendaftaran belum dibuka'
+          if (minute > win.close) return `Lewat jam main ${schedule.slotTime}+15 mnt, pendaftaran sudah tutup`
+          return null
+        })()
+    if (cutoffReason) throw new SlotError(cutoffReason, 'TUTUP')
     const [tournament] = await tx
       .select({ name: tournaments.name, status: tournaments.status })
       .from(tournaments)
