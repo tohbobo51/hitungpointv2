@@ -69,6 +69,7 @@ export async function POST(request: NextRequest) {
       const parsed = parseTeamInput(`${String(body.teamName ?? '')}=${String(body.representative ?? '')}`)
       if (!scheduleId) return NextResponse.json({ error: 'ID jadwal wajib diisi.' }, { status: 400 })
       if (!parsed.ok) return NextResponse.json({ error: parsed.error.replace(/\n/g, ' ') }, { status: 400 })
+      console.info('[bot-wa] register request', { phone: `${phone.slice(0, 4)}***${phone.slice(-3)}`, scheduleId, teamName: parsed.value.teamName })
       const { record, holdMinutes } = await registerSlot({
         provider: 'whatsapp',
         chatId: phone,
@@ -93,11 +94,13 @@ export async function POST(request: NextRequest) {
             origin: process.env.VERCEL_ENV === 'production' ? 'https://warungft.my.id' : new URL(request.url).origin,
           })
           if (!payment) paymentError = 'Gateway pembayaran belum aktif. Hubungi admin.'
+          else console.info('[bot-wa] payment created', { registrationId: record.id, code: record.code, gateway: payment.gateway })
         } catch (error) {
-          console.error('Bot WA payment creation failed:', error)
+          console.error('[bot-wa] payment creation failed', { registrationId: record.id, code: record.code, error })
           paymentError = 'Gagal membuat tautan pembayaran. Coba lagi sebentar lagi.'
         }
       }
+      console.info('[bot-wa] register completed', { registrationId: record.id, code: record.code, payment: Boolean(payment), paymentError })
       return NextResponse.json({ registration: publicRegistrationView(record), holdMinutes, payment, paymentError }, { status: 201 })
     }
 
