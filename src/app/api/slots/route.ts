@@ -31,7 +31,7 @@ export async function GET() {
     } catch (notifyError) {
       console.error('Notifikasi slot kedaluwarsa gagal:', notifyError)
     }
-    const [config, schedules] = await Promise.all([getSlotConfig(), listSchedules()])
+    const [config, schedules] = await Promise.all([getSlotConfig(), listSchedules({ hideEnded: true })])
     return NextResponse.json({
       config: {
         merchantName: config.merchantName,

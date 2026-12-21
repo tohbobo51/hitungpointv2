@@ -38,7 +38,7 @@ export async function GET(request: NextRequest) {
     }
     // all=1: bot menampilkan juga jadwal yang tutup/penuh beserta alasannya (sama seperti halaman Daftar Slot)
     const wantsAll = request.nextUrl.searchParams.get('all') === '1'
-    const [rawSchedules, config] = await Promise.all([listSchedules({ onlyOpen: !wantsAll }), getSlotConfig()])
+    const [rawSchedules, config] = await Promise.all([listSchedules({ onlyOpen: !wantsAll, hideEnded: true }), getSlotConfig()])
     const availability = await describeAvailability(rawSchedules)
     const schedules = rawSchedules.map((s) => ({ ...s, open: availability.get(s.id)?.open ?? false, closedReason: availability.get(s.id)?.reason ?? null }))
     const registrations = owner ? await listMyRegistrations('whatsapp', owner) : []
