@@ -1434,6 +1434,8 @@ export async function decideRegistration(
             cycleId: schedule?.cycleId ?? null,
             slotDate: record.slotDate,
             slotTime: record.slotTime,
+            /** Kode sesi (mis. "09:00 BR C2"), dipakai bot sebagai nama grup otomatis untuk C2 dan seterusnya */
+            scheduleCode: record.scheduleCode,
             /** Terisi bila pendaftar dipindah otomatis dari sesi yang sudah penuh */
             movedFrom: options.movedFromLabel ?? null,
             scheduleLabel: `${record.gameMode} · ${record.scheduleCode} · ${record.slotDate} ${record.slotTime}`,
