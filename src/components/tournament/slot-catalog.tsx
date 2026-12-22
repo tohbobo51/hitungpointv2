@@ -133,6 +133,10 @@ function formatWibDate(slotDate: string): string {
   }).format(d)
 }
 
+function scheduleWhen(gameMode: 'BR' | 'CS', slotDate: string, slotTime: string): string {
+  return gameMode === 'CS' ? formatWibDate(slotDate) : `${formatWibDate(slotDate)} · ${slotTime} WIB`
+}
+
 function statusBadge(status: string) {
   return (
     <Badge variant="outline" className={`text-[11px] ${STATUS_STYLE[status] ?? ''}`}>
@@ -484,7 +488,7 @@ export function SlotCatalog() {
         </div>
         <p className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-zinc-300">
           <span className="inline-flex items-center gap-1.5">
-            <CalendarDays className="h-4 w-4 text-amber-200/70" /> {formatWibDate(s.slotDate)} · {s.slotTime} WIB
+            <CalendarDays className="h-4 w-4 text-amber-200/70" /> {scheduleWhen(s.gameMode, s.slotDate, s.slotTime)}
           </span>
         </p>
         <div className="flex items-baseline gap-2">
@@ -529,7 +533,7 @@ export function SlotCatalog() {
           <div className="min-w-0">
             <p className="text-gold font-display text-base font-black">{r.teamName}</p>
             <p className="mt-0.5 text-xs text-zinc-400">
-              {r.scheduleCode} · {formatWibDate(r.slotDate)} · {r.slotTime} WIB · {r.tournamentName}
+              {r.scheduleCode} · {scheduleWhen(r.gameMode, r.slotDate, r.slotTime)} · {r.tournamentName}
             </p>
           </div>
           {statusBadge(r.status)}
@@ -746,7 +750,7 @@ export function SlotCatalog() {
               Daftar — {picked?.code}
             </DialogTitle>
             <DialogDescription className="text-zinc-400">
-              {picked?.tournamentName} · {picked ? formatWibDate(picked.slotDate) : ''} · {picked?.slotTime} WIB
+              {picked?.tournamentName} · {picked ? scheduleWhen(picked.gameMode, picked.slotDate, picked.slotTime) : ''}
             </DialogDescription>
           </DialogHeader>
           {picked && (
@@ -998,7 +1002,7 @@ export function SlotCatalog() {
                   {statusBadge(checkResult.status)}
                 </div>
                 <p className="mt-1 text-xs text-zinc-400">
-                  {checkResult.scheduleCode} · {formatWibDate(checkResult.slotDate)} · {checkResult.slotTime} WIB · {checkResult.tournamentName}
+                  {checkResult.scheduleCode} · {scheduleWhen(checkResult.gameMode, checkResult.slotDate, checkResult.slotTime)} · {checkResult.tournamentName}
                 </p>
                 <p className="mt-2 text-xs text-zinc-400">
                   Mode {checkResult.gameMode === 'BR' ? 'Battle Royal' : 'Clash Squad'} · perwakilan: <b className="text-zinc-200">{checkResult.representative}</b> · Rp {formatRupiah(checkResult.fee)}

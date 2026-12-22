@@ -298,7 +298,7 @@ async function registeredReply(record: SlotRegistrationRecord): Promise<BotReply
     `Kode daftar: ${record.code}`,
   ]
   if (config.merchantName) lines.push(`Merchant: ${config.merchantName}`)
-  if (r.heldUntil) lines.push('', `⏳ Slot kamu ditahan sampai pukul ${heldUntil} WIB.`)
+  if (record.heldUntil) lines.push('', `⏳ Slot kamu ditahan sampai pukul ${heldUntil} WIB.`)
   if (config.hasQris) {
     lines.push('💳 Segera scan QRIS di atas dan transfer sesuai nominal.', '📸 Setelah itu kirim foto bukti pembayaran di chat ini.')
   } else {

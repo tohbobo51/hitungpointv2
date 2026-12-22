@@ -763,7 +763,7 @@ export function SlotAdmin({ onDataChanged }: SlotAdminProps) {
                       </p>
                       <p className="truncate text-base font-bold text-zinc-100">{cycle.code}</p>
                       <p className="text-xs text-zinc-400">
-                        Aktif di semua jam main · {rupiah(cycle.fee)} · {cycle.maxSlots} tim
+                        {cycle.gameMode === 'CS' ? 'Batch harian C1, C2, C3, ...' : 'Aktif di semua jam main'} · {rupiah(cycle.fee)} · {cycle.maxSlots} tim
                       </p>
                     </div>
                     <Badge
@@ -777,13 +777,15 @@ export function SlotAdmin({ onDataChanged }: SlotAdminProps) {
                       {cycle.openNow ? 'BUKA SEKARANG' : 'TUTUP SEKARANG'}
                     </Badge>
                   </div>
-                  <p className="mt-3 text-xs font-semibold text-zinc-300">Jam buka tiap sesi</p>
+                  <p className="mt-3 text-xs font-semibold text-zinc-300">{cycle.gameMode === 'CS' ? 'Status pendaftaran CS' : 'Jam buka tiap sesi'}</p>
                   <p className="text-[11px] text-zinc-500">
-                    Hijau = sesi buka, merah = sesi tutup (tidak bisa daftar). Daftar mengikuti jam main: buka 00.00, berhenti 15
-                    menit setelah jam main. Sesi 00.00 dihitung ujung tanggalnya: daftar 00.15 sampai 00.15 esok harinya.
+                    {cycle.gameMode === 'CS'
+                      ? 'CS tidak memakai jam. ON membuka antrean batch C1/C2/... untuk hari ini; OFF menutup pendaftaran CS.'
+                      : 'Hijau = sesi buka, merah = sesi tutup. BR mengikuti jam main dan berhenti 15 menit setelah jam main.'}
                   </p>
                   <div className="mt-2 grid grid-cols-6 gap-1.5 sm:grid-cols-8 lg:grid-cols-12">
-                    {Array.from({ length: 24 }, (_, hour) => {
+                    {Array.from({ length: cycle.gameMode === 'CS' ? 1 : 24 }, (_, index) => {
+                      const hour = cycle.gameMode === 'CS' ? 0 : index
                       const on = hoursFor(cycle).includes(hour)
                       return (
                         <button
@@ -791,7 +793,7 @@ export function SlotAdmin({ onDataChanged }: SlotAdminProps) {
                           type="button"
                           disabled={savingCycle}
                           aria-pressed={on}
-                          aria-label={`Sesi ${String(hour).padStart(2, '0')}.00 ${on ? 'buka' : 'tutup'}`}
+                          aria-label={cycle.gameMode === 'CS' ? `CS ${on ? 'buka' : 'tutup'}` : `Sesi ${String(hour).padStart(2, '0')}.00 ${on ? 'buka' : 'tutup'}`}
                           onClick={() => toggleHour(cycle, hour)}
                           className={`rounded-md border px-1 py-1.5 font-mono text-xs font-bold transition disabled:opacity-60 ${
                             on
@@ -799,7 +801,7 @@ export function SlotAdmin({ onDataChanged }: SlotAdminProps) {
                               : 'border-red-300/30 bg-red-500/10 text-red-300 hover:bg-red-500/20'
                           }`}
                         >
-                          {String(hour).padStart(2, '0')}.00
+                          {cycle.gameMode === 'CS' ? (on ? 'CS ON' : 'CS OFF') : `${String(hour).padStart(2, '0')}.00`}
                         </button>
                       )
                     })}
@@ -814,7 +816,7 @@ export function SlotAdmin({ onDataChanged }: SlotAdminProps) {
                         disabled={savingCycle}
                         onClick={() => void patchCycle(cycle, { openHours: hoursFor(cycle) }, 'Jam sesi disimpan')}
                       >
-                        {savingCycle ? 'Menyimpan...' : 'Simpan jam'}
+                        {savingCycle ? 'Menyimpan...' : cycle.gameMode === 'CS' ? 'Simpan status CS' : 'Simpan jam'}
                       </Button>
                       <Button
                         type="button"
@@ -1168,7 +1170,7 @@ export function SlotAdmin({ onDataChanged }: SlotAdminProps) {
               </select>
             </Field>
             {cMode === 'CS' ? (
-              <Field label="Format Clash Squad" hint="Tiap format jadi siklus sendiri dengan jam buka (hijau/merah) sendiri. Pilih Semua format untuk membuat keempatnya otomatis.">
+              <Field label="Format Clash Squad" hint="Tiap format menjadi antrean CS sendiri dengan kontrol ON/OFF. Pilih Semua format untuk membuat 1v1, 2v2, 3v3, dan 4v4 otomatis.">
                 <select
                   value={cFormat}
                   onChange={(e) => setCFormat(e.target.value)}

@@ -457,7 +457,7 @@ export async function describeAvailability(schedules: SlotScheduleView[]): Promi
   for (const s of schedules) {
     const cycle = s.cycleId ? cycleById.get(s.cycleId) : undefined
     const timeReason = cycle
-      ? cycleClosedReason(cycle, s.slotDate, s.slotTime, now)
+      ? (cycle.gameMode === 'CS' ? csClosedReason(cycle, s.slotDate) : cycleClosedReason(cycle, s.slotDate, s.slotTime, now))
       : (() => {
           const minute = minutesSince(s.slotDate, now)
           const win = registrationWindow(s.slotTime)
@@ -520,10 +520,14 @@ export async function listSchedules(
     .limit(200)
   const now = new Date()
   const visible = options.hideEnded
-    ? rows.filter((row) => !row.cycleId || minutesSince(row.slotDate, now) <= registrationWindow(row.slotTime).close)
+    ? rows.filter((row) => row.gameMode === 'CS'
+      ? row.slotDate >= todayWib() && /^C\d+\b/i.test(row.code)
+      : !row.cycleId || minutesSince(row.slotDate, now) <= registrationWindow(row.slotTime).close)
     : rows
-  // Sesi 00.00 dihitung ujung tanggalnya, jadi diurutkan setelah 23.00
-  const key = (row: { slotDate: string; slotTime: string }) => `${row.slotDate} ${isMidnightSession(row.slotTime) ? '24:00' : row.slotTime}`
+  // BR diurutkan berdasarkan jam; CS diurutkan berdasarkan nomor batch C.
+  const key = (row: { slotDate: string; slotTime: string; gameMode: string; code: string }) => row.gameMode === 'CS'
+    ? `${row.slotDate} CS ${String(csBatchNumber(row.code)).padStart(6, '0')}`
+    : `${row.slotDate} ${isMidnightSession(row.slotTime) ? '24:00' : row.slotTime}`
   visible.sort((a, b) => key(a).localeCompare(key(b)))
   return scheduleViews(visible)
 }
@@ -701,9 +705,31 @@ function cycleIsOpen(
   return cycleClosedReason(cycle, date, slotTime, now) === null
 }
 
-/** Siklus sedang menerima pendaftaran di salah satu sesinya (hari ini atau sesi 00.00 kemarin) */
-function cycleOpenNow(cycle: Pick<CycleRow, 'closedDates' | 'openHours'>): boolean {
+function csFormatOf(code: string): string {
+  const match = /\b([1-4])\s*v(?:s)?\s*([1-4])\b/i.exec(code)
+  return match ? `${match[1]}v${match[2]}` : 'CS'
+}
+
+function csBatchNumber(code: string): number {
+  const match = /\bC(\d+)\b/i.exec(code)
+  return match ? Number(match[1]) : 0
+}
+
+function csClosedReason(
+  cycle: Pick<CycleRow, 'closedDates' | 'openHours'>,
+  date: string,
+): string | null {
+  const closed = cleanDates(cycle.closedDates)
+  if (closed.includes(date)) return 'Tanggal ini ditutup admin'
+  if (closed.includes(`${date}@CS`)) return 'Sesi CS ini ditutup admin'
+  if (!(cycle.openHours ?? []).length) return 'CS sedang ditutup admin'
+  return null
+}
+
+/** CS tidak memakai jam: satu hari memiliki antrean C1, C2, C3, dan seterusnya. */
+function cycleOpenNow(cycle: Pick<CycleRow, 'code' | 'gameMode' | 'closedDates' | 'openHours'>): boolean {
   const today = todayWib()
+  if (cycle.gameMode === 'CS') return csClosedReason(cycle, today) === null
   return (cycle.openHours ?? []).some(
     (hour) =>
       cycleIsOpen(cycle, today, sessionTime(hour)) || (hour === 0 && cycleIsOpen(cycle, addDays(today, -1), '00:00'))
@@ -848,7 +874,44 @@ async function runCycleSync(): Promise<void> {
   const byKey = new Map(existing.map((row) => [`${row.cycleId}|${row.slotDate}|${row.slotTime}`, row]))
   const hasSessionRow = new Set(byKey.keys())
   for (const cycle of cycles) {
-    // 1) Perbarui status sesi yang sudah ada
+    if (cycle.gameMode === 'CS') {
+      // CS tidak memakai jam. Hanya satu antrean harian per format; batch berikutnya
+      // dibuat saat batch terakhir mencapai kapasitas 4 tim.
+      const dayRows = existing.filter((row) => row.cycleId === cycle.id && row.slotDate === date)
+      const legacyRows = dayRows.filter((row) => !/^C\d+\b/i.test(row.code))
+      if (legacyRows.length) {
+        await sessionDb.update(slotSchedules).set({ status: 'TUTUP', updatedAt: new Date() }).where(inArray(slotSchedules.id, legacyRows.map((row) => row.id)))
+      }
+      const batches = dayRows.filter((row) => /^C\d+\b/i.test(row.code)).sort((a, b) => csBatchNumber(a.code) - csBatchNumber(b.code))
+      const closedReason = csClosedReason(cycle, date)
+      if (!batches.length) {
+        const tournamentId = await ensureSeries(autoSeriesName(cycle, date, '00:00'))
+        await sessionDb.insert(slotSchedules).values({
+          id: newId(), tournamentId, slotDate: date, slotTime: '00:00',
+          code: `C1 ${csFormatOf(cycle.code)}`.slice(0, 40), gameMode: 'CS', maxSlots: cycle.maxSlots,
+          fee: cycle.fee, status: closedReason ? 'TUTUP' : 'BUKA', cycleId: cycle.id,
+        }).onConflictDoNothing()
+      } else {
+        const last = batches[batches.length - 1]!
+        const [{ n }] = await sessionDb.select({ n: sql<number>`count(*)::int` }).from(slotRegistrations).where(and(
+          eq(slotRegistrations.scheduleId, last.id),
+          inArray(slotRegistrations.status, ['MENUNGGU_BUKTI', 'MENUNGGU_VERIFIKASI', 'DITERIMA'])
+        ))
+        const desiredStatus = closedReason ? 'TUTUP' : 'BUKA'
+        if (last.status !== desiredStatus) await sessionDb.update(slotSchedules).set({ status: desiredStatus, updatedAt: new Date() }).where(eq(slotSchedules.id, last.id))
+        if (!closedReason && Number(n ?? 0) >= last.maxSlots) {
+          const nextNumber = csBatchNumber(last.code) + 1
+          const tournamentId = last.tournamentId
+          await sessionDb.insert(slotSchedules).values({
+            id: newId(), tournamentId, slotDate: date, slotTime: '00:00',
+            code: `C${nextNumber} ${csFormatOf(cycle.code)}`.slice(0, 40), gameMode: 'CS', maxSlots: cycle.maxSlots,
+            fee: cycle.fee, status: 'BUKA', cycleId: cycle.id,
+          }).onConflictDoNothing()
+        }
+      }
+      continue
+    }
+    // BR: perbarui status sesi berbasis jam seperti sebelumnya.
     for (const row of existing) {
       if (row.cycleId !== cycle.id) continue
       if (sessionEndDate(row.slotDate, row.slotTime) < date) continue
@@ -1250,14 +1313,39 @@ export async function registerSlot(input: RegisterSlotInput): Promise<RegisterSl
   const now = new Date()
   const heldUntil = null
   const id = await sessionDb.transaction(async (tx) => {
-    const [schedule] = await tx.select().from(slotSchedules).where(eq(slotSchedules.id, input.scheduleId)).for('update')
+    let [schedule] = await tx.select().from(slotSchedules).where(eq(slotSchedules.id, input.scheduleId)).for('update')
     if (!schedule) throw new SlotError('Jadwal tidak ditemukan.', 'TIDAK_ADA')
     if (schedule.status !== 'BUKA') throw new SlotError('Jadwal ini sudah ditutup.', 'TUTUP')
     const [cycle] = schedule.cycleId
       ? await tx.select().from(slotCycles).where(eq(slotCycles.id, schedule.cycleId)).for('update')
       : []
+    // CS adalah antrean batch, bukan jadwal jam. Bila batch terpilih sudah penuh
+    // oleh pendaftar sebelumnya, arahkan pendaftar ini ke C berikutnya.
+    if (schedule.gameMode === 'CS' && cycle) {
+      const [{ n }] = await tx.select({ n: sql<number>`count(*)::int` }).from(slotRegistrations).where(and(
+        eq(slotRegistrations.scheduleId, schedule.id),
+        inArray(slotRegistrations.status, ['MENUNGGU_BUKTI', 'MENUNGGU_VERIFIKASI', 'DITERIMA'])
+      ))
+      if (Number(n ?? 0) >= schedule.maxSlots) {
+        const candidates = await tx.select().from(slotSchedules).where(and(
+          eq(slotSchedules.cycleId, cycle.id), eq(slotSchedules.slotDate, schedule.slotDate), eq(slotSchedules.gameMode, 'CS')
+        ))
+        const nextNumber = Math.max(0, ...candidates.map((row) => csBatchNumber(row.code))) + 1
+        let next = candidates.find((row) => csBatchNumber(row.code) === nextNumber)
+        if (!next) {
+          const id = newId()
+          await tx.insert(slotSchedules).values({
+            id, tournamentId: schedule.tournamentId, slotDate: schedule.slotDate, slotTime: '00:00',
+            code: `C${nextNumber} ${csFormatOf(cycle.code)}`.slice(0, 40), gameMode: 'CS', maxSlots: cycle.maxSlots,
+            fee: cycle.fee, status: 'BUKA', cycleId: cycle.id,
+          }).onConflictDoNothing()
+          ;[next] = await tx.select().from(slotSchedules).where(eq(slotSchedules.id, id))
+        }
+        if (next) schedule = next
+      }
+    }
     const cutoffReason = cycle
-      ? cycleClosedReason(cycle, schedule.slotDate, schedule.slotTime, now)
+      ? (schedule.gameMode === 'CS' ? csClosedReason(cycle, schedule.slotDate) : cycleClosedReason(cycle, schedule.slotDate, schedule.slotTime, now))
       : (() => {
           const minute = minutesSince(schedule.slotDate, now)
           const win = registrationWindow(schedule.slotTime)
