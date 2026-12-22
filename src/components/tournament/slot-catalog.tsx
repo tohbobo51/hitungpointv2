@@ -469,11 +469,11 @@ export function SlotCatalog() {
     const pending = Math.max(0, s.taken - s.accepted)
     const pct = s.maxSlots > 0 ? Math.min(100, Math.round((s.accepted / s.maxSlots) * 100)) : 0
     return (
-      <article key={s.id} className="glass flex flex-col gap-3 rounded-2xl p-5">
+      <article key={s.id} className="glass flex min-w-0 max-w-full flex-col gap-3 overflow-hidden rounded-2xl p-5">
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0">
             <p className="truncate text-xs font-bold uppercase tracking-widest text-amber-200/80">{s.gameMode === 'BR' ? 'Battle Royal' : 'Clash Squad'} · {s.tournamentName}</p>
-            <p className="text-gold font-display text-lg font-black uppercase">{s.code}</p>
+            <p className="break-words text-gold font-display text-lg font-black uppercase">{s.code}</p>
           </div>
           <Badge
             variant="outline"
@@ -487,7 +487,7 @@ export function SlotCatalog() {
           </Badge>
         </div>
         <p className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-zinc-300">
-          <span className="inline-flex items-center gap-1.5">
+          <span className="inline-flex min-w-0 max-w-full items-start gap-1.5 break-words">
             <CalendarDays className="h-4 w-4 text-amber-200/70" /> {scheduleWhen(s.gameMode, s.slotDate, s.slotTime)}
           </span>
         </p>
@@ -632,7 +632,7 @@ export function SlotCatalog() {
   }
 
   return (
-    <div className="space-y-8">
+    <div className="min-w-0 max-w-full space-y-8 overflow-x-hidden">
       {/* Satu input file untuk semua tombol "Kirim Bukti" di halaman ini */}
       <input
         ref={fileRef}
@@ -678,7 +678,7 @@ export function SlotCatalog() {
       {/* Info tahan slot & batas */}
       {config && (
         <div className="glass-deep flex flex-wrap items-center gap-x-6 gap-y-2 rounded-2xl px-5 py-3 text-xs text-zinc-400">
-          <span className="inline-flex items-center gap-1.5">
+          <span className="inline-flex min-w-0 max-w-full items-start gap-1.5 break-words">
             <Info className="h-4 w-4 text-amber-200/70" />
             Slot belum memesan kuota sebelum pembayaran — bayar segera agar tidak kalah kuota.
           </span>
@@ -741,7 +741,7 @@ export function SlotCatalog() {
 
       {/* Dialog: form pendaftaran */}
       <Dialog open={picked !== null} onOpenChange={(open) => { if (!open) { setPicked(null); setUseGroupNumber(false); setGroupNumber('') } }}>
-        <DialogContent showCloseButton={false} className="max-h-[90vh] overflow-y-auto border-white/10 bg-[#0b0d13]/95 backdrop-blur-xl sm:max-w-md">
+        <DialogContent showCloseButton={false} className="w-[calc(100vw-2rem)] max-w-md overflow-x-hidden overflow-y-auto border-white/10 bg-[#0b0d13]/95 backdrop-blur-xl">
           <DialogClose aria-label="Tutup" className="absolute right-3 top-3 z-10 flex h-9 w-9 items-center justify-center rounded-full border border-white/15 bg-white/10 text-zinc-100 transition-colors hover:bg-white/20 focus:outline-none focus:ring-2 focus:ring-amber-300/50">
             <X className="h-5 w-5" />
           </DialogClose>
@@ -761,7 +761,7 @@ export function SlotCatalog() {
               }}
               className="space-y-4"
             >
-              <div className="glass-deep rounded-xl px-4 py-3 text-sm">
+              <div className="glass-deep min-w-0 rounded-xl px-4 py-3 text-sm break-words">
                 Mode: <b className="text-amber-200">{picked.gameMode === 'BR' ? 'Battle Royal' : 'Clash Squad'}</b> · kapasitas {picked.maxSlots} tim<br />
                 Biaya pendaftaran:{' '}
                 <b className="text-amber-200">
@@ -869,7 +869,7 @@ export function SlotCatalog() {
 
       {/* Dialog: pembayaran + kirim bukti */}
       <Dialog open={payment !== null} onOpenChange={(open) => !open && setPayment(null)}>
-        <DialogContent className="max-h-[90vh] overflow-y-auto border-white/10 bg-[#0b0d13]/95 backdrop-blur-xl sm:max-w-md">
+        <DialogContent className="w-[calc(100vw-2rem)] max-w-md overflow-x-hidden overflow-y-auto border-white/10 bg-[#0b0d13]/95 backdrop-blur-xl">
           <DialogHeader>
             <DialogTitle className="text-gold font-display uppercase tracking-wide">
               {payment?.manualFallback ? 'Bayar & Kirim Bukti' : `Bayar via ${paymentGatewayName}`}
@@ -880,10 +880,10 @@ export function SlotCatalog() {
           </DialogHeader>
           {payment && (
             <div className="space-y-4">
-              <div className="glass-deep flex items-center justify-between gap-3 rounded-xl px-4 py-3">
+              <div className="glass-deep flex min-w-0 items-center justify-between gap-3 overflow-hidden rounded-xl px-4 py-3">
                 <div>
                   <p className="text-xs text-zinc-400">Kode pendaftaran</p>
-                  <p className="font-mono text-xl font-black tracking-widest text-amber-200">{payment.registration.code}</p>
+                  <p className="break-all font-mono text-xl font-black tracking-widest text-amber-200">{payment.registration.code}</p>
                 </div>
                 <Button
                   size="sm"
@@ -894,7 +894,7 @@ export function SlotCatalog() {
                   <Copy className="mr-1 h-3.5 w-3.5" /> Salin
                 </Button>
               </div>
-              <div className="grid grid-cols-2 gap-3 text-sm">
+              <div className="grid min-w-0 grid-cols-1 gap-3 text-sm sm:grid-cols-2">
                 <div className="glass-deep rounded-xl px-4 py-3">
                   <p className="text-xs text-zinc-400">Total bayar</p>
                   <p className="font-black text-amber-200">
@@ -927,7 +927,7 @@ export function SlotCatalog() {
                   <img
                     src={payment.qrisImage}
                     alt="QRIS pembayaran"
-                    className="mx-auto max-h-72 w-auto rounded-xl border border-white/10 bg-white p-2"
+                    className="mx-auto max-h-72 max-w-full rounded-xl border border-white/10 bg-white p-2"
                   />
                   <p className="text-xs text-zinc-400">
                     Scan QRIS di atas{payment.merchantName ? ` (a/n ${payment.merchantName})` : ''} — nominal{" "}
@@ -972,7 +972,7 @@ export function SlotCatalog() {
 
       {/* Dialog: cek status lewat kode */}
       <Dialog open={checkOpen} onOpenChange={(open) => !open && setCheckOpen(false)}>
-        <DialogContent className="border-white/10 bg-[#0b0d13]/95 backdrop-blur-xl sm:max-w-md">
+        <DialogContent className="w-[calc(100vw-2rem)] max-w-md overflow-x-hidden border-white/10 bg-[#0b0d13]/95 backdrop-blur-xl">
           <DialogHeader>
             <DialogTitle className="text-gold font-display uppercase tracking-wide">Cek Status Slot</DialogTitle>
             <DialogDescription className="text-zinc-400">
@@ -980,13 +980,13 @@ export function SlotCatalog() {
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-3">
-            <div className="flex gap-2">
+            <div className="flex min-w-0 gap-2">
               <Input
                 value={checkCode}
                 onChange={(e) => setCheckCode(e.target.value.toUpperCase())}
                 placeholder="Contoh: H7KM2P"
                 maxLength={10}
-                className="border-white/10 bg-black/40 font-mono uppercase tracking-widest text-zinc-100 placeholder:text-zinc-600 focus-visible:ring-amber-300/40"
+                className="min-w-0 flex-1 border-white/10 bg-black/40 font-mono uppercase tracking-widest text-zinc-100 placeholder:text-zinc-600 focus-visible:ring-amber-300/40"
               />
               <Button onClick={checkStatus} disabled={checking || checkCode.trim().length < 4} className="btn-gold shrink-0 rounded-full border-0 font-black">
                 {checking ? '…' : 'Cek'}
