@@ -1,9 +1,10 @@
 import { randomBytes } from 'node:crypto'
-import { eq } from 'drizzle-orm'
+import { desc, eq } from 'drizzle-orm'
+import { createBinderPayPayment } from '@/lib/binderpay'
 import { createIpaymuPayment } from '@/lib/ipaymu'
 import { createMidtransSnap } from '@/lib/midtrans'
 import { getActivePaymentGateway } from '@/lib/payment-gateway'
-import { ipaymuPayments, midtransPayments, newId, sessionDb } from '@/lib/session-db'
+import { binderpayPayments, ipaymuPayments, midtransPayments, newId, sessionDb } from '@/lib/session-db'
 
 export interface BotPaymentInput {
   registrationId: string
@@ -15,24 +16,76 @@ export interface BotPaymentInput {
 }
 
 export interface BotPaymentResult {
-  gateway: 'ipaymu' | 'midtrans'
+  gateway: 'binderpay' | 'ipaymu' | 'midtrans'
   paymentUrl: string
 }
 
-/** Email cadangan untuk invoice bila peserta WhatsApp tidak punya akun (gateway mewajibkan alamat email) */
+/** Email cadangan untuk invoice bila peserta WhatsApp tidak punya akun. */
 function invoiceEmail(phone: string): string {
   return `wa${phone.replace(/\D/g, '')}@mail.warungft.my.id`
 }
 
 /**
- * Tautan pembayaran QRIS dari gateway aktif untuk pendaftaran lewat bot WhatsApp.
- * QRIS manual tidak dipakai. Bila gateway aktif bukan iPaymu/Midtrans, mengembalikan null.
- * Pelunasan diproses callback gateway yang sama dengan pendaftaran lewat web (otomatis diterima).
+ * Membuat checkout gateway aktif untuk pendaftaran dari bot WhatsApp.
+ * Pembayaran baru dianggap lunas setelah callback gateway terverifikasi.
  */
 export async function createBotPayment(input: BotPaymentInput): Promise<BotPaymentResult | null> {
   const gateway = getActivePaymentGateway()
   const email = invoiceEmail(input.phone)
   const reference = `HP${input.code}${Date.now().toString(36).toUpperCase()}${randomBytes(3).toString('hex').toUpperCase()}`
+  const productionOrigin = process.env.PUBLIC_APP_URL?.trim().replace(/\/$/, '') || 'https://warungft.my.id'
+  const origin = process.env.VERCEL_ENV === 'production' ? productionOrigin : input.origin
+
+  if (gateway === 'binderpay') {
+    if (input.amount < 1_000) throw new Error('Nominal pembayaran minimal Rp1.000 untuk checkout BinderPay.')
+    const [latest] = await sessionDb.select().from(binderpayPayments)
+      .where(eq(binderpayPayments.registrationId, input.registrationId))
+      .orderBy(desc(binderpayPayments.createdAt)).limit(1)
+    if (latest?.status === 'PAID') throw new Error('Pembayaran pendaftaran ini sudah berhasil.')
+    if (latest?.status === 'PENDING' && latest.paymentUrl && Date.now() - latest.createdAt.getTime() < 12 * 60_000) {
+      return { gateway: 'binderpay', paymentUrl: latest.paymentUrl }
+    }
+    if (latest?.status === 'CREATING' && Date.now() - latest.createdAt.getTime() < 2 * 60_000) {
+      throw new Error('Invoice sedang dibuat. Tunggu sebentar lalu coba lagi.')
+    }
+    const id = newId()
+    await sessionDb.insert(binderpayPayments).values({
+      id,
+      registrationId: input.registrationId,
+      externalId: reference,
+      email,
+      amount: input.amount,
+      status: 'CREATING',
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    })
+    try {
+      const result = await createBinderPayPayment({
+        externalId: reference,
+        title: `Pendaftaran slot ${input.code}`,
+        description: `Pembayaran tim ${input.teamName}`,
+        amount: input.amount,
+        name: input.teamName,
+        email,
+        phone: input.phone,
+        redirectUrl: `${origin}/daftar`,
+        callbackUrl: `${productionOrigin}/api/binderpay/callback`,
+        expiryMinutes: 720,
+      })
+      await sessionDb.update(binderpayPayments).set({
+        linkId: result.linkId,
+        paymentUrl: result.paymentUrl,
+        status: 'PENDING',
+        updatedAt: new Date(),
+      }).where(eq(binderpayPayments.id, id))
+      return { gateway: 'binderpay', paymentUrl: result.paymentUrl }
+    } catch (error) {
+      await sessionDb.update(binderpayPayments).set({ status: 'FAILED', updatedAt: new Date() })
+        .where(eq(binderpayPayments.id, id)).catch(() => undefined)
+      throw error
+    }
+  }
+
   if (gateway === 'ipaymu') {
     const id = newId()
     await sessionDb.insert(ipaymuPayments).values({ id, registrationId: input.registrationId, referenceId: reference, email, amount: input.amount, status: 'CREATING' })
@@ -43,9 +96,9 @@ export async function createBotPayment(input: BotPaymentInput): Promise<BotPayme
         teamName: input.teamName,
         email,
         phone: input.phone,
-        returnUrl: `${input.origin}/api/ipaymu/return?code=${input.code}`,
-        cancelUrl: `${input.origin}/api/ipaymu/return?code=${input.code}`,
-        notifyUrl: `${input.origin}/api/ipaymu/callback`,
+        returnUrl: `${origin}/api/ipaymu/return?code=${input.code}`,
+        cancelUrl: `${origin}/api/ipaymu/return?code=${input.code}`,
+        notifyUrl: `${productionOrigin}/api/ipaymu/callback`,
       })
       await sessionDb.update(ipaymuPayments).set({ sessionId: result.sessionId, paymentUrl: result.url, status: 'PENDING', updatedAt: new Date() }).where(eq(ipaymuPayments.id, id))
       return { gateway: 'ipaymu', paymentUrl: result.url }
@@ -54,18 +107,18 @@ export async function createBotPayment(input: BotPaymentInput): Promise<BotPayme
       throw error
     }
   }
+
   if (gateway === 'midtrans') {
     const id = newId()
     await sessionDb.insert(midtransPayments).values({ id, registrationId: input.registrationId, orderId: reference, email, amount: input.amount, status: 'CREATING', createdAt: new Date(), updatedAt: new Date() })
     try {
-      const notificationOrigin = process.env.VERCEL_ENV === 'production' ? 'https://warungft.my.id' : input.origin
       const snap = await createMidtransSnap({
         amount: input.amount,
         orderId: reference,
         teamName: input.teamName,
         email,
-        notificationUrl: `${notificationOrigin}/api/midtrans/notification`,
-        finishUrl: `${input.origin}/daftar`,
+        notificationUrl: `${productionOrigin}/api/midtrans/notification`,
+        finishUrl: `${origin}/daftar`,
       })
       await sessionDb.update(midtransPayments).set({ snapToken: snap.token, paymentUrl: snap.redirect_url, status: 'PENDING', updatedAt: new Date() }).where(eq(midtransPayments.id, id))
       return { gateway: 'midtrans', paymentUrl: snap.redirect_url }
@@ -74,5 +127,7 @@ export async function createBotPayment(input: BotPaymentInput): Promise<BotPayme
       throw error
     }
   }
+
+  // Duitku belum didukung untuk penerbitan invoice dari bot WhatsApp.
   return null
 }

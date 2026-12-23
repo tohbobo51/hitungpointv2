@@ -1,7 +1,8 @@
-export type PaymentGateway = 'midtrans' | 'duitku' | 'ipaymu'
+export type PaymentGateway = 'binderpay' | 'midtrans' | 'duitku' | 'ipaymu'
 
-/** Midtrans menjadi gateway baru secara default; PAYMENT_GATEWAY=duitku mengaktifkan kembali Duitku. */
+/** BinderPay menjadi gateway utama; provider lama tetap bisa dipilih lewat PAYMENT_GATEWAY. */
 export function getActivePaymentGateway(): PaymentGateway {
   const gateway = process.env.PAYMENT_GATEWAY?.trim().toLowerCase()
-  return gateway === 'duitku' || gateway === 'ipaymu' ? gateway : 'midtrans'
+  if (gateway === 'midtrans' || gateway === 'duitku' || gateway === 'ipaymu' || gateway === 'binderpay') return gateway
+  return 'binderpay'
 }

@@ -80,7 +80,7 @@ export async function POST(request: NextRequest) {
         representative: parsed.value.representative,
         whatsappNumber: `+${phone}`,
       })
-      // Pembayaran lewat QRIS gateway (iPaymu utama / Midtrans); QRIS manual tidak dipakai di bot
+      // Pembayaran bot memakai checkout otomatis dari gateway aktif; QRIS manual tidak dipakai di bot.
       let payment: { gateway: string; paymentUrl: string } | null = null
       let paymentError: string | null = null
       if (record.fee > 0) {

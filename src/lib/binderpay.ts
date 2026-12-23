@@ -1,0 +1,128 @@
+import { createHash, createSign, createVerify, randomUUID, timingSafeEqual } from 'crypto'
+
+const OFFICIAL_PUBLIC_KEY = `-----BEGIN PUBLIC KEY-----\nMIGeMA0GCSqGSIb3DQEBAQUAA4GMADCBiAKBgFrwP/Z0jbvKf3UA+t5fEktQ7GCu\nR9mnE1PMhArtYfSFUMXSxPwOARXBASzaDVf8tDReLtvvhFIS34GKERYnT2h7Sn78\ndpGqdFMVc/RABtXJTO7fKjV9xD84/JQwCTg8MZOiUtak8ddZiTGFmrGs4hFrQP2P\nGM43qkTjMClXhLZ1AgMBAAE=\n-----END PUBLIC KEY-----`
+
+export interface BinderPayConfig {
+  partnerId: string
+  privateKey: string
+  publicKey: string
+  channelId: string
+  callbackPath: string
+  apiBase: string
+}
+
+function pem(value: string): string {
+  return value.replace(/\\n/g, '\n').trim()
+}
+
+export function getBinderPayConfig(): BinderPayConfig {
+  const partnerId = process.env.BINDERPAY_PARTNER_ID?.trim()
+  const privateKey = process.env.BINDERPAY_PRIVATE_KEY
+  if (!partnerId || !privateKey) throw new Error('BinderPay partner ID and private key are required')
+  const mode = process.env.BINDERPAY_MODE?.trim().toLowerCase()
+  return {
+    partnerId,
+    privateKey: pem(privateKey),
+    publicKey: pem(process.env.BINDERPAY_PUBLIC_KEY || OFFICIAL_PUBLIC_KEY),
+    channelId: process.env.BINDERPAY_CHANNEL_ID?.trim() || 'WEB',
+    callbackPath: process.env.BINDERPAY_CALLBACK_PATH?.trim() || '/v1.0/payment-links',
+    apiBase: mode === 'sandbox' ? 'https://api-sandbox.binderpay.id' : 'https://api.binderpay.id',
+  }
+}
+
+function sha256Hex(value: string): string {
+  return createHash('sha256').update(value, 'utf8').digest('hex')
+}
+function signValue(value: string, privateKey: string): string {
+  const signer = createSign('RSA-SHA256')
+  signer.update(value, 'utf8')
+  signer.end()
+  return signer.sign(privateKey, 'base64')
+}
+function safeEqual(a: string, b: string): boolean {
+  const left = Buffer.from(a)
+  const right = Buffer.from(b)
+  return left.length === right.length && timingSafeEqual(left, right)
+}
+
+export interface CreateBinderPayPaymentInput {
+  externalId: string
+  title: string
+  description: string
+  amount: number
+  name: string
+  email?: string
+  phone?: string
+  redirectUrl: string
+  callbackUrl: string
+  expiryMinutes?: number
+}
+
+export async function createBinderPayPayment(input: CreateBinderPayPaymentInput): Promise<{ linkId: string; paymentUrl: string; status?: string }> {
+  const config = getBinderPayConfig()
+  if (!Number.isSafeInteger(input.amount) || input.amount <= 0) throw new Error('BinderPay amount must be a positive integer')
+  const body: Record<string, unknown> = {
+    external_id: input.externalId || randomUUID(),
+    title: input.title,
+    description: input.description,
+    amount: input.amount,
+    fee_customer: 0,
+    customer: {
+      name: input.name,
+      ...(input.email ? { email: input.email } : {}),
+      ...(input.phone ? { phone: input.phone } : {}),
+    },
+    expiry_minutes: input.expiryMinutes ?? 30,
+    redirect_url: input.redirectUrl,
+    callback_url: input.callbackUrl,
+  }
+  const bodyRaw = JSON.stringify(body)
+  const timestamp = new Date().toISOString()
+  const path = '/v1.0/payment-links'
+  const signature = signValue(`POST:${path}:${sha256Hex(bodyRaw)}:${timestamp}`, config.privateKey)
+  const response = await fetch(`${config.apiBase}${path}`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-TIMESTAMP': timestamp,
+      'X-SIGNATURE': signature,
+      'X-PARTNER-ID': config.partnerId,
+      'X-EXTERNAL-ID': body.external_id as string,
+      'CHANNEL-ID': config.channelId,
+    },
+    body: bodyRaw,
+  })
+  const result = await response.json().catch(() => null) as {
+    responseCode?: string
+    responseMessage?: string
+    data?: { link_id?: unknown; external_id?: unknown; status?: unknown; payment_url?: unknown; expired_at?: unknown }
+  } | null
+  if (!response.ok || result?.responseCode !== '2006000' || !result.data) {
+    throw new Error(`BinderPay link creation failed (${response.status}${result?.responseCode ? `/${result.responseCode}` : ''})`)
+  }
+  const linkId = typeof result.data.link_id === 'string' ? result.data.link_id : ''
+  const paymentUrl = typeof result.data.payment_url === 'string' ? result.data.payment_url : ''
+  let checkout: URL
+  try { checkout = new URL(paymentUrl) } catch { throw new Error('BinderPay returned an invalid checkout URL') }
+  if (checkout.protocol !== 'https:' || !['binderpay.id', 'www.binderpay.id'].includes(checkout.hostname.toLowerCase())) {
+    throw new Error('BinderPay returned an untrusted checkout URL')
+  }
+  if (!linkId) throw new Error('BinderPay response did not contain a link ID')
+  return { linkId, paymentUrl, ...(typeof result.data.status === 'string' ? { status: result.data.status } : {}) }
+}
+
+export function verifyBinderPayCallback(rawBody: string, headers: { timestamp: string; signature: string; partnerId: string; externalId: string }, config: BinderPayConfig = getBinderPayConfig(), nowMs = Date.now()): boolean {
+  if (!headers.timestamp || !headers.signature || !headers.partnerId || !headers.externalId) return false
+  if (!safeEqual(headers.partnerId, config.partnerId)) return false
+  const parsed = Date.parse(headers.timestamp)
+  if (!Number.isFinite(parsed) || Math.abs(nowMs - parsed) > 300_000) return false
+  const signed = `POST:${config.callbackPath}:${sha256Hex(rawBody)}:${headers.timestamp}`
+  try {
+    const verifier = createVerify('RSA-SHA256')
+    verifier.update(signed, 'utf8')
+    verifier.end()
+    return verifier.verify(config.publicKey, headers.signature, 'base64')
+  } catch {
+    return false
+  }
+}

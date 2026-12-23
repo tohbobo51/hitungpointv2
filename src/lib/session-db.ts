@@ -179,6 +179,20 @@ export const ipaymuPayments = pgTable('IpaymuPayment', {
   id: text('id').primaryKey(), registrationId: text('registrationId').notNull(), referenceId: text('referenceId').notNull(),
   sessionId: text('sessionId'), email: text('email').notNull(), amount: integer('amount').notNull(), paymentUrl: text('paymentUrl'), status: text('status').notNull().default('CREATING'), createdAt: timestamp('createdAt').notNull().defaultNow(), updatedAt: timestamp('updatedAt').notNull().defaultNow(),
 })
+/** Hosted payment-link attempt for a web registration. */
+export const binderpayPayments = pgTable('BinderPayPayment', {
+  id: text('id').primaryKey(),
+  registrationId: text('registrationId').notNull(),
+  externalId: text('externalId').notNull(),
+  linkId: text('linkId'),
+  email: text('email').notNull(),
+  amount: integer('amount').notNull(),
+  paymentUrl: text('paymentUrl'),
+  status: text('status').notNull().default('CREATING'),
+  callbackExternalId: text('callbackExternalId'),
+  createdAt: timestamp('createdAt').notNull().defaultNow(),
+  updatedAt: timestamp('updatedAt').notNull().defaultNow(),
+})
 export const slotFlows = pgTable('SlotFlow', {
   provider: text('provider').primaryKey(),
   chatId: text('chatId').primaryKey(),

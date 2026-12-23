@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { and, desc, eq } from 'drizzle-orm'
 import { cancelMidtransTransaction, MidtransCancellationError } from '@/lib/midtrans'
 import { cancelRegistration, SlotError } from '@/lib/slot-service'
-import { duitkuPayments, midtransPayments, sessionDb, slotRegistrations } from '@/lib/session-db'
+import { binderpayPayments, duitkuPayments, midtransPayments, sessionDb, slotRegistrations } from '@/lib/session-db'
 import { ensureDatabaseSchema } from '@/lib/schema-bootstrap'
 import { publicRegistrationView, webOwner } from '../_shared'
 import { memberSession } from '@/lib/public-account'
@@ -49,6 +49,18 @@ export async function POST(request: NextRequest) {
         .where(eq(midtransPayments.registrationId, row.id))
         .orderBy(desc(midtransPayments.createdAt)).limit(1),
     ])
+    const [latestBinderPay] = await sessionDb.select().from(binderpayPayments)
+      .where(eq(binderpayPayments.registrationId, row.id))
+      .orderBy(desc(binderpayPayments.createdAt)).limit(1)
+    if (latestBinderPay?.status === 'PENDING') {
+      const ageMs = Date.now() - latestBinderPay.createdAt.getTime()
+      // BinderPay link disetel berlaku 12 jam. Jangan melepas slot saat link masih bisa dibayar.
+      if (ageMs < (12 * 60 + 5) * 60_000) {
+        return NextResponse.json({ error: 'Invoice BinderPay masih dapat dibayar hingga masa berlakunya habis. Selesaikan pembayaran atau tunggu invoice kedaluwarsa sebelum membatalkan.' }, { status: 409 })
+      }
+      await sessionDb.update(binderpayPayments).set({ status: 'EXPIRED', updatedAt: new Date() })
+        .where(eq(binderpayPayments.id, latestBinderPay.id))
+    }
     const activePayment = [latestDuitku, latestMidtrans]
       .filter((payment) => payment?.status === 'PENDING')
       .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())[0]

@@ -50,8 +50,8 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Pendaftaran sudah berubah dan bukti tidak dapat dikirim.' }, { status: 409 })
     }
     const gateway = getActivePaymentGateway()
-    if (gateway === 'midtrans' || gateway === 'duitku') {
-      const gatewayName = gateway === 'duitku' ? 'Duitku' : 'Midtrans'
+    if (gateway === 'binderpay' || gateway === 'midtrans' || gateway === 'duitku') {
+      const gatewayName = gateway === 'binderpay' ? 'BinderPay' : gateway === 'duitku' ? 'Duitku' : 'Midtrans'
       return NextResponse.json({
         error: `Pendaftaran memakai checkout otomatis ${gatewayName}. Bukti transfer manual tidak diterima. Gunakan tombol Bayar via ${gatewayName}.`,
       }, { status: 409 })

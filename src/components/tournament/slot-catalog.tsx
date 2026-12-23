@@ -99,7 +99,7 @@ interface SlotConfigLite {
   hasQris: boolean
   holdMinutes: number
   maxPerUser: number
-  paymentGateway: 'midtrans' | 'duitku' | 'ipaymu'
+  paymentGateway: 'binderpay' | 'midtrans' | 'duitku' | 'ipaymu'
 }
 
 async function api<T>(path: string, init?: RequestInit): Promise<T> {
@@ -228,7 +228,7 @@ export function SlotCatalog() {
   const [uploading, setUploading] = useState(false)
   const [creatingPayment, setCreatingPayment] = useState(false)
   const [checkingPaymentCode, setCheckingPaymentCode] = useState<string | null>(null)
-  const paymentGatewayName = config?.paymentGateway === 'duitku' ? 'Duitku' : config?.paymentGateway === 'ipaymu' ? 'iPaymu' : 'Midtrans'
+  const paymentGatewayName = config?.paymentGateway === 'binderpay' ? 'BinderPay' : config?.paymentGateway === 'duitku' ? 'Duitku' : config?.paymentGateway === 'ipaymu' ? 'iPaymu' : 'Midtrans'
   const automaticGatewayActive = Boolean(config?.paymentGateway)
   /** Kode pendaftaran yang sedang menunggu file bukti dipilih (ref, bukan state, agar tidak race) */
   const uploadTargetRef = useRef<string | null>(null)
@@ -315,7 +315,7 @@ export function SlotCatalog() {
         fee: number
         merchantName: string
         qrisImage: string | null
-        paymentGateway: 'midtrans' | 'duitku' | 'ipaymu'
+        paymentGateway: 'binderpay' | 'midtrans' | 'duitku' | 'ipaymu'
       }>('/api/slots', {
         method: 'POST',
         body: JSON.stringify({
@@ -377,7 +377,7 @@ export function SlotCatalog() {
 
   async function payWithGateway() {
     const gateway = config?.paymentGateway ?? 'midtrans'
-    const gatewayName = gateway === 'duitku' ? 'Duitku' : gateway === 'ipaymu' ? 'iPaymu' : 'Midtrans'
+    const gatewayName = gateway === 'binderpay' ? 'BinderPay' : gateway === 'duitku' ? 'Duitku' : gateway === 'ipaymu' ? 'iPaymu' : 'Midtrans'
     if (!payment) return
     setCreatingPayment(true)
     try {

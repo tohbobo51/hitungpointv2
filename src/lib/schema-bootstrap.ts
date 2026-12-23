@@ -334,6 +334,23 @@ CREATE TABLE IF NOT EXISTS "IpaymuPayment" (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS "IpaymuPayment_referenceId_key" ON "IpaymuPayment"("referenceId");
 CREATE INDEX IF NOT EXISTS "IpaymuPayment_registrationId_createdAt_idx" ON "IpaymuPayment"("registrationId", "createdAt");
+CREATE TABLE IF NOT EXISTS "BinderPayPayment" (
+  "id" TEXT NOT NULL,
+  "registrationId" TEXT NOT NULL,
+  "externalId" TEXT NOT NULL,
+  "linkId" TEXT,
+  "email" TEXT NOT NULL,
+  "amount" INTEGER NOT NULL,
+  "paymentUrl" TEXT,
+  "status" TEXT NOT NULL DEFAULT 'CREATING',
+  "callbackExternalId" TEXT,
+  "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  "updatedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT "BinderPayPayment_pkey" PRIMARY KEY ("id")
+);
+CREATE UNIQUE INDEX IF NOT EXISTS "BinderPayPayment_externalId_key" ON "BinderPayPayment"("externalId");
+CREATE INDEX IF NOT EXISTS "BinderPayPayment_registrationId_idx" ON "BinderPayPayment"("registrationId");
+CREATE INDEX IF NOT EXISTS "BinderPayPayment_createdAt_idx" ON "BinderPayPayment"("createdAt");
 CREATE TABLE IF NOT EXISTS "SlotFlow" (
   "provider" TEXT NOT NULL,
   "chatId" TEXT NOT NULL,
