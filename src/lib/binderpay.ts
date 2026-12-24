@@ -32,6 +32,11 @@ export function getBinderPayConfig(): BinderPayConfig {
   }
 }
 
+/** Format persis seperti contoh dokumentasi BinderPay: ISO8601 tanpa milidetik, offset +00:00. */
+export function binderPayTimestamp(date = new Date()): string {
+  return date.toISOString().replace(/\.\d{3}Z$/, '+00:00')
+}
+
 function sha256Hex(value: string): string {
   return createHash('sha256').update(value, 'utf8').digest('hex')
 }
@@ -79,7 +84,7 @@ export async function createBinderPayPayment(input: CreateBinderPayPaymentInput)
     callback_url: input.callbackUrl,
   }
   const bodyRaw = JSON.stringify(body)
-  const timestamp = new Date().toISOString()
+  const timestamp = binderPayTimestamp()
   const path = '/v1.0/payment-links'
   const signature = signValue(`POST:${path}:${sha256Hex(bodyRaw)}:${timestamp}`, config.privateKey)
   const response = await fetch(`${config.apiBase}${path}`, {
@@ -147,7 +152,7 @@ export async function fetchBinderPayLinkStatus(linkId: string): Promise<BinderPa
   try {
     const config = getBinderPayConfig()
     const path = `/v1.0/payment-links/${encodeURIComponent(linkId)}`
-    const timestamp = new Date().toISOString()
+    const timestamp = binderPayTimestamp()
     const signature = signValue(`GET:${path}:${sha256Hex('')}:${timestamp}`, config.privateKey)
     const response = await fetch(`${config.apiBase}${path}`, {
       method: 'GET',
