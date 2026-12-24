@@ -2,6 +2,8 @@ import { createHash, createSign, createVerify, randomUUID, timingSafeEqual } fro
 
 const OFFICIAL_PUBLIC_KEY = `-----BEGIN PUBLIC KEY-----\nMIGeMA0GCSqGSIb3DQEBAQUAA4GMADCBiAKBgFrwP/Z0jbvKf3UA+t5fEktQ7GCu\nR9mnE1PMhArtYfSFUMXSxPwOARXBASzaDVf8tDReLtvvhFIS34GKERYnT2h7Sn78\ndpGqdFMVc/RABtXJTO7fKjV9xD84/JQwCTg8MZOiUtak8ddZiTGFmrGs4hFrQP2P\nGM43qkTjMClXhLZ1AgMBAAE=\n-----END PUBLIC KEY-----`
 
+export const BINDERPAY_PAYMENT_EXPIRY_MINUTES = 5
+
 export interface BinderPayConfig {
   partnerId: string
   privateKey: string
@@ -72,7 +74,7 @@ export async function createBinderPayPayment(input: CreateBinderPayPaymentInput)
       ...(input.email ? { email: input.email } : {}),
       ...(input.phone ? { phone: input.phone } : {}),
     },
-    expiry_minutes: input.expiryMinutes ?? 30,
+    expiry_minutes: input.expiryMinutes ?? BINDERPAY_PAYMENT_EXPIRY_MINUTES,
     redirect_url: input.redirectUrl,
     callback_url: input.callbackUrl,
   }
@@ -98,7 +100,10 @@ export async function createBinderPayPayment(input: CreateBinderPayPaymentInput)
     data?: { link_id?: unknown; external_id?: unknown; status?: unknown; payment_url?: unknown; expired_at?: unknown }
   } | null
   if (!response.ok || result?.responseCode !== '2006000' || !result.data) {
-    throw new Error(`BinderPay link creation failed (${response.status}${result?.responseCode ? `/${result.responseCode}` : ''})`)
+    const responseMessage = typeof result?.responseMessage === 'string'
+      ? result.responseMessage.replace(/[\r\n]+/g, ' ').slice(0, 200)
+      : ''
+    throw new Error(`BinderPay link creation failed (${response.status}${result?.responseCode ? `/${result.responseCode}` : ''})${responseMessage ? `: ${responseMessage}` : ''}`)
   }
   const linkId = typeof result.data.link_id === 'string' ? result.data.link_id : ''
   const paymentUrl = typeof result.data.payment_url === 'string' ? result.data.payment_url : ''

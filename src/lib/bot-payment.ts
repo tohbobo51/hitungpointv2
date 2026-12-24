@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto'
 import { desc, eq } from 'drizzle-orm'
-import { createBinderPayPayment } from '@/lib/binderpay'
+import { BINDERPAY_PAYMENT_EXPIRY_MINUTES, createBinderPayPayment } from '@/lib/binderpay'
 import { createIpaymuPayment } from '@/lib/ipaymu'
 import { createMidtransSnap } from '@/lib/midtrans'
 import { getActivePaymentGateway } from '@/lib/payment-gateway'
@@ -42,7 +42,7 @@ export async function createBotPayment(input: BotPaymentInput): Promise<BotPayme
       .where(eq(binderpayPayments.registrationId, input.registrationId))
       .orderBy(desc(binderpayPayments.createdAt)).limit(1)
     if (latest?.status === 'PAID') throw new Error('Pembayaran pendaftaran ini sudah berhasil.')
-    if (latest?.status === 'PENDING' && latest.paymentUrl && Date.now() - latest.createdAt.getTime() < 12 * 60_000) {
+    if (latest?.status === 'PENDING' && latest.paymentUrl && Date.now() - latest.createdAt.getTime() < BINDERPAY_PAYMENT_EXPIRY_MINUTES * 60_000) {
       return { gateway: 'binderpay', paymentUrl: latest.paymentUrl }
     }
     if (latest?.status === 'CREATING' && Date.now() - latest.createdAt.getTime() < 2 * 60_000) {
@@ -70,7 +70,7 @@ export async function createBotPayment(input: BotPaymentInput): Promise<BotPayme
         phone: input.phone,
         redirectUrl: `${origin}/daftar`,
         callbackUrl: `${productionOrigin}/api/binderpay/callback`,
-        expiryMinutes: 720,
+        expiryMinutes: BINDERPAY_PAYMENT_EXPIRY_MINUTES,
       })
       await sessionDb.update(binderpayPayments).set({
         linkId: result.linkId,

@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import { and, desc, eq } from 'drizzle-orm'
 import { NextRequest, NextResponse } from 'next/server'
-import { createBinderPayPayment, getBinderPayConfig } from '@/lib/binderpay'
+import { BINDERPAY_PAYMENT_EXPIRY_MINUTES, createBinderPayPayment, getBinderPayConfig } from '@/lib/binderpay'
 import { getActivePaymentGateway } from '@/lib/payment-gateway'
 import { ensureDatabaseSchema } from '@/lib/schema-bootstrap'
 import { binderpayPayments, duitkuPayments, ipaymuPayments, midtransPayments, newId, sessionDb, slotRegistrations, slotSchedules } from '@/lib/session-db'
@@ -75,7 +75,7 @@ export async function POST(request: NextRequest) {
       }
 
       const ageMs = latestBinderPay ? now - latestBinderPay.createdAt.getTime() : 0
-      if (latestBinderPay?.status === 'PENDING' && latestBinderPay.paymentUrl && ageMs < 12 * 60_000) {
+      if (latestBinderPay?.status === 'PENDING' && latestBinderPay.paymentUrl && ageMs < BINDERPAY_PAYMENT_EXPIRY_MINUTES * 60_000) {
         return { id: latestBinderPay.id, externalId: latestBinderPay.externalId, amount: latestBinderPay.amount, teamName: registration.teamName, phone: registration.whatsappNumber, paymentUrl: latestBinderPay.paymentUrl }
       }
       if (latestBinderPay?.status === 'CREATING' && ageMs < 2 * 60_000) throw new Error('CREATING')
@@ -124,7 +124,7 @@ export async function POST(request: NextRequest) {
       phone: pending.phone ?? undefined,
       redirectUrl: `${origin}/daftar`,
       callbackUrl: `${publicOrigin}/api/binderpay/callback`,
-      expiryMinutes: 720,
+      expiryMinutes: BINDERPAY_PAYMENT_EXPIRY_MINUTES,
     })
     await sessionDb.update(binderpayPayments).set({
       linkId: result.linkId,
