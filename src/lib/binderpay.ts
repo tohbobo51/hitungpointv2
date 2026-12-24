@@ -131,3 +131,53 @@ export function verifyBinderPayCallback(rawBody: string, headers: { timestamp: s
     return false
   }
 }
+
+export interface BinderPayLinkStatus {
+  linkId: string
+  externalId: string
+  status: string
+  amount: number | null
+}
+
+/**
+ * Cek aktif status payment link (GET /v1.0/payment-links/{link_id}).
+ * Dipakai sebagai cadangan bila callback tidak sampai. Gagal = null (tidak pernah melempar).
+ */
+export async function fetchBinderPayLinkStatus(linkId: string): Promise<BinderPayLinkStatus | null> {
+  try {
+    const config = getBinderPayConfig()
+    const path = `/v1.0/payment-links/${encodeURIComponent(linkId)}`
+    const timestamp = new Date().toISOString()
+    const signature = signValue(`GET:${path}:${sha256Hex('')}:${timestamp}`, config.privateKey)
+    const response = await fetch(`${config.apiBase}${path}`, {
+      method: 'GET',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-TIMESTAMP': timestamp,
+        'X-SIGNATURE': signature,
+        'X-PARTNER-ID': config.partnerId,
+        'X-EXTERNAL-ID': randomUUID(),
+        'CHANNEL-ID': config.channelId,
+      },
+      cache: 'no-store',
+      signal: AbortSignal.timeout(8_000),
+    })
+    const result = await response.json().catch(() => null) as { data?: Record<string, unknown> } | null
+    if (!response.ok || !result?.data) {
+      console.warn(`BinderPay status check failed (HTTP ${response.status})`)
+      return null
+    }
+    const data = result.data
+    const rawAmount = data.amount ?? data.total_amount
+    const amount = typeof rawAmount === 'number' ? rawAmount : typeof rawAmount === 'string' && /^\d+(?:\.0+)?$/.test(rawAmount) ? Number(rawAmount) : null
+    return {
+      linkId,
+      externalId: typeof data.external_id === 'string' ? data.external_id : '',
+      status: typeof data.status === 'string' ? data.status.toLowerCase() : '',
+      amount,
+    }
+  } catch (error) {
+    console.warn('BinderPay status check error:', error instanceof Error ? error.message : 'unknown')
+    return null
+  }
+}

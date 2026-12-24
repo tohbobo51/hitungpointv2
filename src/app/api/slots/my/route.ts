@@ -3,6 +3,8 @@ import { getSlotConfig, listMyRegistrations } from '@/lib/slot-service'
 import { publicRegistrationView } from '../_shared'
 import { ensureDatabaseSchema } from '@/lib/schema-bootstrap'
 import { memberSession } from '@/lib/public-account'
+import { reconcileBinderPayForUser } from '@/lib/binderpay-reconcile'
+import { getActivePaymentGateway } from '@/lib/payment-gateway'
 
 export const dynamic = 'force-dynamic'
 
@@ -18,6 +20,7 @@ export async function GET(_request: NextRequest) {
   const user = await memberSession()
   if (!user) return NextResponse.json({ error: 'Silakan masuk ke akun anggota.' }, { status: 401 })
   try {
+    if (getActivePaymentGateway() === 'binderpay') await reconcileBinderPayForUser(user.id)
     const [records, config] = await Promise.all([
       listMyRegistrations('web', user.id),
       getSlotConfig(),

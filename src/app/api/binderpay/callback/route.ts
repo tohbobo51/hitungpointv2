@@ -1,9 +1,8 @@
-import { eq } from 'drizzle-orm'
 import { NextRequest, NextResponse } from 'next/server'
 import { getBinderPayConfig, verifyBinderPayCallback } from '@/lib/binderpay'
 import { ensureDatabaseSchema } from '@/lib/schema-bootstrap'
-import { binderpayPayments, sessionDb, slotRegistrations } from '@/lib/session-db'
-import { autoMoveAndApprove, decideRegistration } from '@/lib/slot-service'
+import { mapBinderPayStatus, settleBinderPayment } from '@/lib/binderpay-settle'
+import { confirmBinderPayByExternalId } from '@/lib/binderpay-reconcile'
 
 export const dynamic = 'force-dynamic'
 
@@ -44,63 +43,26 @@ export async function POST(request: NextRequest) {
   }
 
   const rawStatus = stringField(payload.status ?? body.status ?? payload.event ?? body.event).toLowerCase()
-  const nextStatus: 'PAID' | 'PENDING' | 'EXPIRED' | 'FAILED' | null =
-    ['paid', 'success', 'successful', 'settlement', 'settled'].includes(rawStatus) ? 'PAID'
-      : rawStatus === 'pending' ? 'PENDING'
-        : rawStatus === 'expired' ? 'EXPIRED'
-          : ['cancelled', 'canceled', 'failed'].includes(rawStatus) ? 'FAILED' : null
+  const nextStatus = mapBinderPayStatus(rawStatus)
+  const currency = payload.currency ?? body.currency
+  if (currency !== undefined && currency !== 'IDR') return NextResponse.json({ error: 'Mata uang transaksi tidak valid.' }, { status: 400 })
+  if (!nextStatus) return NextResponse.json({ status: 'IGNORED' }, { status: 200 })
+  const callbackAmount = payload.amount !== undefined ? amountValue(payload.amount)
+    : payload.total_amount !== undefined ? amountValue(payload.total_amount) : NaN
 
   try {
-    const outcome = await sessionDb.transaction(async (tx) => {
-      const [payment] = await tx.select().from(binderpayPayments)
-        .where(eq(binderpayPayments.externalId, externalId)).for('update')
-      if (!payment) return { notFound: true as const }
-      const callbackAmount = payload.amount !== undefined ? amountValue(payload.amount)
-        : payload.total_amount !== undefined ? amountValue(payload.total_amount) : NaN
-      if (!Number.isSafeInteger(callbackAmount) || callbackAmount !== payment.amount) return { amountMismatch: true as const }
-      const currency = payload.currency ?? body.currency
-      if (currency !== undefined && currency !== 'IDR') return { currencyMismatch: true as const }
-      if (!nextStatus) return { ignored: true as const }
-
-      // Do not let delayed non-payment events reopen any terminal state.
-      if (['PAID', 'EXPIRED', 'FAILED'].includes(payment.status) && nextStatus !== 'PAID') return { ok: true as const }
-      if (payment.status === 'PAID') return { ok: true as const }
-      await tx.update(binderpayPayments).set({
-        status: nextStatus,
-        callbackExternalId: headers.externalId,
-        updatedAt: new Date(),
-      }).where(eq(binderpayPayments.id, payment.id))
-      if (nextStatus !== 'PAID') return { ok: true as const }
-
-      const [registration] = await tx.select().from(slotRegistrations)
-        .where(eq(slotRegistrations.id, payment.registrationId)).for('update')
-      if (!registration || registration.status === 'DITERIMA') return { ok: true as const }
-      if (registration.status === 'MENUNGGU_BUKTI' || registration.status === 'KEDALUWARSA') {
-        const now = new Date()
-        const slotStillHeld = registration.status === 'MENUNGGU_BUKTI'
-          && registration.heldUntil !== null
-          && registration.heldUntil.getTime() > now.getTime()
-        await tx.update(slotRegistrations).set({
-          status: 'MENUNGGU_VERIFIKASI', heldUntil: null, overQuota: !slotStillHeld,
-          proofSentAt: now, updatedAt: now,
-        }).where(eq(slotRegistrations.id, registration.id))
-        return { ok: true as const, autoApprove: slotStillHeld, overQuotaPaid: !slotStillHeld, registrationId: registration.id }
-      }
-      if (registration.status === 'MENUNGGU_VERIFIKASI') return { ok: true as const, autoApprove: true, registrationId: registration.id }
-      return { ok: true as const }
-    })
-
-    if ('notFound' in outcome) return NextResponse.json({ error: 'Pembayaran tidak ditemukan.' }, { status: 404 })
-    if ('amountMismatch' in outcome) return NextResponse.json({ error: 'Nominal transaksi tidak cocok.' }, { status: 400 })
-    if ('currencyMismatch' in outcome) return NextResponse.json({ error: 'Mata uang transaksi tidak valid.' }, { status: 400 })
-    if ('ignored' in outcome) return NextResponse.json({ status: 'IGNORED' }, { status: 200 })
-    if ('autoApprove' in outcome && outcome.autoApprove && outcome.registrationId) {
-      try { await decideRegistration(outcome.registrationId, 'TERIMA', 'binderpay-callback') }
-      catch (error) { console.error('BinderPay paid; registration approval requires retry:', error) }
+    let finalStatus = nextStatus
+    let finalAmount: number | null = Number.isFinite(callbackAmount) ? callbackAmount : null
+    if (finalAmount === null && nextStatus === 'PAID') {
+      // Webhook payment link tidak membawa nominal: konfirmasi status & nominal langsung ke API BinderPay.
+      const confirmed = await confirmBinderPayByExternalId(externalId)
+      if (!confirmed || confirmed.status !== 'PAID') return NextResponse.json({ error: 'Status pembayaran belum dapat dikonfirmasi.' }, { status: 503 })
+      finalStatus = 'PAID'
+      finalAmount = confirmed.amount
     }
-    if ('overQuotaPaid' in outcome && outcome.overQuotaPaid && outcome.registrationId) {
-      await autoMoveAndApprove(outcome.registrationId, 'binderpay-callback')
-    }
+    const result = await settleBinderPayment(externalId, finalStatus, finalAmount, headers.externalId, 'binderpay-callback')
+    if (result.kind === 'notFound') return NextResponse.json({ error: 'Pembayaran tidak ditemukan.' }, { status: 404 })
+    if (result.kind === 'amountMismatch') return NextResponse.json({ error: 'Nominal transaksi tidak cocok.' }, { status: 400 })
     return NextResponse.json({ status: 'OK' }, { status: 200 })
   } catch (error) {
     console.error('BinderPay callback processing failed:', error)
