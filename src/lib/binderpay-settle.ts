@@ -1,6 +1,6 @@
 import { eq } from 'drizzle-orm'
 import { binderpayPayments, sessionDb, slotRegistrations } from '@/lib/session-db'
-import { autoMoveAndApprove, decideRegistration } from '@/lib/slot-service'
+import { autoMoveAndApprove, decideRegistration, scheduleHasRoom } from '@/lib/slot-service'
 
 export type BinderPayNextStatus = 'PAID' | 'PENDING' | 'EXPIRED' | 'FAILED'
 
@@ -24,7 +24,7 @@ export async function settleBinderPayment(
     const [payment] = await tx.select().from(binderpayPayments)
       .where(eq(binderpayPayments.externalId, externalId)).for('update')
     if (!payment) return { notFound: true as const }
-    if (amount === null || !Number.isSafeInteger(amount) || amount !== payment.amount) return { amountMismatch: true as const }
+    if (amount === null || !Number.isSafeInteger(amount) || (amount !== payment.amount && amount !== payment.payableAmount)) return { amountMismatch: true as const }
 
     if (['PAID', 'EXPIRED', 'FAILED'].includes(payment.status) && nextStatus !== 'PAID') return { ok: true as const, paid: payment.status === 'PAID' }
     if (payment.status === 'PAID') return { ok: true as const, paid: true }
@@ -40,9 +40,8 @@ export async function settleBinderPayment(
     if (!registration || registration.status === 'DITERIMA') return { ok: true as const, paid: true }
     if (registration.status === 'MENUNGGU_BUKTI' || registration.status === 'KEDALUWARSA') {
       const now = new Date()
-      const slotStillHeld = registration.status === 'MENUNGGU_BUKTI'
-        && registration.heldUntil !== null
-        && registration.heldUntil.getTime() > now.getTime()
+      // Slot tidak ditahan sebelum bayar: yang menentukan adalah apakah jadwal masih punya tempat saat uang masuk.
+      const slotStillHeld = await scheduleHasRoom(tx, registration.scheduleId)
       await tx.update(slotRegistrations).set({
         status: 'MENUNGGU_VERIFIKASI', heldUntil: null, overQuota: !slotStillHeld,
         proofSentAt: now, updatedAt: now,

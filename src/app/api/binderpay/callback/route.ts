@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { getBinderPayConfig, verifyBinderPayCallback } from '@/lib/binderpay'
+import { getBinderPayConfig, mapQrisStatus, rupiahFrom, verifyBinderPayCallback } from '@/lib/binderpay'
 import { ensureDatabaseSchema } from '@/lib/schema-bootstrap'
 import { mapBinderPayStatus, settleBinderPayment } from '@/lib/binderpay-settle'
 import { confirmBinderPayByExternalId } from '@/lib/binderpay-reconcile'
@@ -24,7 +24,9 @@ export async function POST(request: NextRequest) {
     partnerId: request.headers.get('x-partner-id') ?? '',
     externalId: request.headers.get('x-external-id') ?? '',
   }
-  if (!verifyBinderPayCallback(raw, headers, config)) return NextResponse.json({ error: 'Signature tidak valid.' }, { status: 401 })
+  const QRIS_PATH = '/v1.0/qr/qr-mpm-notify'
+  const isQrisSignature = verifyBinderPayCallback(raw, headers, config, Date.now(), QRIS_PATH)
+  if (!isQrisSignature && !verifyBinderPayCallback(raw, headers, config)) return NextResponse.json({ error: 'Signature tidak valid.' }, { status: 401 })
 
   let body: Record<string, unknown>
   try {
@@ -33,6 +35,23 @@ export async function POST(request: NextRequest) {
     body = parsed as Record<string, unknown>
   } catch {
     return NextResponse.json({ error: 'Payload JSON tidak valid.' }, { status: 400 })
+  }
+  if (isQrisSignature && typeof body.originalPartnerReferenceNo === 'string') {
+    // Notifikasi QRIS (SNAP). Balasan wajib HTTP 200 + responseCode 2005200 agar tidak dikirim ulang.
+    const qrisReply = { responseCode: '2005200', responseMessage: 'success' }
+    const qrisExternalId = body.originalPartnerReferenceNo.trim()
+    const qrisStatus = mapQrisStatus(stringField(body.latestTransactionStatus))
+    if (!qrisExternalId || !headers.externalId) return NextResponse.json({ error: 'External ID tidak valid.' }, { status: 400 })
+    if (qrisStatus === 'PENDING') return NextResponse.json(qrisReply, { status: 200 })
+    try {
+      const result = await settleBinderPayment(qrisExternalId, qrisStatus, rupiahFrom(body.amount), headers.externalId, 'binderpay-qris-callback')
+      if (result.kind === 'notFound') return NextResponse.json({ error: 'Pembayaran tidak ditemukan.' }, { status: 404 })
+      if (result.kind === 'amountMismatch') return NextResponse.json({ error: 'Nominal transaksi tidak cocok.' }, { status: 400 })
+      return NextResponse.json(qrisReply, { status: 200 })
+    } catch (error) {
+      console.error('BinderPay QRIS callback processing failed:', error)
+      return NextResponse.json({ error: 'Callback belum dapat diproses.' }, { status: 500 })
+    }
   }
   const payload = body.data && typeof body.data === 'object' && !Array.isArray(body.data)
     ? body.data as Record<string, unknown> : body

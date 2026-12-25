@@ -228,6 +228,8 @@ export function SlotCatalog() {
   const [uploading, setUploading] = useState(false)
   const [creatingPayment, setCreatingPayment] = useState(false)
   const [checkingPaymentCode, setCheckingPaymentCode] = useState<string | null>(null)
+  const [qr, setQr] = useState<{ url: string; content: string; total: number; fee: number; expiresAt: string; code: string } | null>(null)
+  const [creatingQr, setCreatingQr] = useState(false)
   const paymentGatewayName = config?.paymentGateway === 'binderpay' ? 'BinderPay' : config?.paymentGateway === 'duitku' ? 'Duitku' : config?.paymentGateway === 'ipaymu' ? 'iPaymu' : 'Midtrans'
   const automaticGatewayActive = Boolean(config?.paymentGateway)
   /** Kode pendaftaran yang sedang menunggu file bukti dipilih (ref, bukan state, agar tidak race) */
@@ -395,6 +397,44 @@ export function SlotCatalog() {
       setCreatingPayment(false)
     }
   }
+
+  async function payWithQris() {
+    if (!payment) return
+    setCreatingQr(true)
+    try {
+      const result = await api<{ qr: { url: string; content: string; total: number; fee: number; expiresAt: string } }>('/api/slots/binderpay', {
+        method: 'POST',
+        body: JSON.stringify({ code: payment.registration.code, method: 'qris' }),
+      })
+      setQr({ ...result.qr, code: payment.registration.code })
+    } catch (error) {
+      toast({ title: 'QRIS belum bisa dibuat', description: error instanceof Error ? error.message : 'Coba lagi.' })
+    } finally {
+      setCreatingQr(false)
+    }
+  }
+
+  // Selama QRIS tampil: cek status tiap 5 detik (endpoint ini juga mengonfirmasi ke BinderPay).
+  useEffect(() => {
+    if (!qr) return
+    let stopped = false
+    const timer = setInterval(async () => {
+      try {
+        const my = await api<{ registrations: SlotRegView[] }>('/api/slots/my')
+        if (stopped) return
+        const reg = my.registrations.find((item) => item.code === qr.code)
+        if (reg && reg.status !== 'MENUNGGU_BUKTI') {
+          stopped = true
+          setQr(null)
+          setPayment(null)
+          setMine(my.registrations)
+          toast({ title: 'Pembayaran berhasil', description: 'Pendaftaran kamu sedang diproses. Cek status di Daftar Saya.' })
+          load()
+        }
+      } catch { /* abaikan, coba lagi 5 detik lagi */ }
+    }, 5000)
+    return () => { stopped = true; clearInterval(timer) }
+  }, [qr, load, toast])
 
   async function checkMidtransPayment(code: string) {
     if (checkingPaymentCode) return
@@ -868,7 +908,7 @@ export function SlotCatalog() {
       </Dialog>
 
       {/* Dialog: pembayaran + kirim bukti */}
-      <Dialog open={payment !== null} onOpenChange={(open) => !open && setPayment(null)}>
+      <Dialog open={payment !== null} onOpenChange={(open) => { if (!open) { setPayment(null); setQr(null) } }}>
         <DialogContent className="w-[calc(100vw-2rem)] max-w-md overflow-x-hidden overflow-y-auto border-white/10 bg-[#0b0d13]/95 backdrop-blur-xl">
           <DialogHeader>
             <DialogTitle className="text-gold font-display uppercase tracking-wide">
@@ -916,6 +956,32 @@ export function SlotCatalog() {
                     <CreditCard className="mr-1.5 h-4 w-4" />
                     {creatingPayment ? 'Membuat invoice…' : `Bayar via ${paymentGatewayName}`}
                   </Button>
+                  {config?.paymentGateway === 'binderpay' && !qr && (
+                    <Button
+                      onClick={payWithQris}
+                      disabled={creatingQr}
+                      variant="outline"
+                      className="w-full rounded-full border-amber-200/30 bg-transparent font-bold text-amber-100 hover:bg-amber-200/10"
+                    >
+                      {creatingQr ? 'Membuat QRIS…' : 'Bayar QRIS (tampil di sini)'}
+                    </Button>
+                  )}
+                  {qr && (
+                    <div className="space-y-2 rounded-xl border border-white/10 bg-white/[0.03] p-3 text-center">
+                      {qr.url ? (
+                        <img src={qr.url} alt="QRIS pembayaran" className="mx-auto max-h-64 max-w-full rounded-xl bg-white p-2" />
+                      ) : (
+                        <p className="text-xs text-zinc-300">QR belum bisa ditampilkan. Pakai tombol &quot;Bayar via BinderPay&quot; di atas.</p>
+                      )}
+                      <p className="text-xs text-zinc-300">
+                        Scan dengan e-wallet/m-banking. Nominal tepat{' '}
+                        <b className="text-amber-200">Rp {formatRupiah(qr.total)}</b>
+                        {qr.fee > 0 ? ` (sudah termasuk biaya Rp ${formatRupiah(qr.fee)})` : ''}.
+                      </p>
+                      <p className="text-xs text-zinc-400">Berlaku: <Countdown until={qr.expiresAt} onDone={() => setQr(null)} /></p>
+                      <p className="text-[11px] text-zinc-500">Halaman ini otomatis menutup setelah pembayaran terdeteksi.</p>
+                    </div>
+                  )}
                   <p className="text-center text-[11px] text-zinc-500">
                     Checkout {paymentGatewayName} menampilkan metode pembayaran yang diaktifkan merchant, seperti QRIS, bank, atau e-wallet.
                     {config?.paymentGateway === 'midtrans' ? '' : ' Email akun kamu dipakai otomatis untuk detail pembayaran.'}

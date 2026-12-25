@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import { and, desc, eq } from 'drizzle-orm'
 import { NextRequest, NextResponse } from 'next/server'
-import { BINDERPAY_PAYMENT_EXPIRY_MINUTES, createBinderPayPayment, getBinderPayConfig } from '@/lib/binderpay'
+import { BINDERPAY_PAYMENT_EXPIRY_MINUTES, createBinderPayPayment, createBinderPayQris, getBinderPayConfig } from '@/lib/binderpay'
 import { getActivePaymentGateway } from '@/lib/payment-gateway'
 import { ensureDatabaseSchema } from '@/lib/schema-bootstrap'
 import { binderpayPayments, duitkuPayments, ipaymuPayments, midtransPayments, newId, sessionDb, slotRegistrations, slotSchedules } from '@/lib/session-db'
@@ -12,6 +12,8 @@ export const dynamic = 'force-dynamic'
 function validEmail(value: unknown): value is string {
   return typeof value === 'string' && value.length <= 255 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.trim())
 }
+
+interface QrPayload { url: string; content: string; total: number; fee: number; expiresAt: string }
 
 export async function POST(request: NextRequest) {
   if (getActivePaymentGateway() !== 'binderpay') {
@@ -26,7 +28,8 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: 'Database pembayaran belum siap. Hubungi admin.' }, { status: 503 })
   }
 
-  const body = await request.json().catch(() => null) as { code?: unknown; email?: unknown } | null
+  const body = await request.json().catch(() => null) as { code?: unknown; email?: unknown; method?: unknown } | null
+  const isQris = body?.method === 'qris'
   const code = typeof body?.code === 'string' ? body.code.trim().toUpperCase() : ''
   const email = typeof body?.email === 'string' ? body.email.trim() : ''
   if (!/^[A-HJ-NP-Z2-9]{6}$/.test(code)) return NextResponse.json({ error: 'Kode pendaftaran tidak valid.' }, { status: 400 })
@@ -40,7 +43,7 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: 'BinderPay belum dikonfigurasi. Admin perlu mengisi kredensial BinderPay di environment Vercel.' }, { status: 503 })
   }
 
-  let pending: { id: string; externalId: string; amount: number; teamName: string; phone: string | null; paymentUrl?: string | null }
+  let pending: { id: string; externalId: string; amount: number; teamName: string; phone: string | null; paymentUrl?: string | null; qr?: QrPayload }
   try {
     pending = await sessionDb.transaction(async (tx) => {
       const [registration] = await tx.select().from(slotRegistrations).where(and(
@@ -75,7 +78,10 @@ export async function POST(request: NextRequest) {
       }
 
       const ageMs = latestBinderPay ? now - latestBinderPay.createdAt.getTime() : 0
-      if (latestBinderPay?.status === 'PENDING' && latestBinderPay.paymentUrl && ageMs < BINDERPAY_PAYMENT_EXPIRY_MINUTES * 60_000) {
+      if (isQris && latestBinderPay?.status === 'PENDING' && latestBinderPay.kind === 'QRIS' && (latestBinderPay.qrContent || latestBinderPay.qrUrl) && latestBinderPay.expiredAt && latestBinderPay.expiredAt.getTime() > now + 15_000) {
+        return { id: latestBinderPay.id, externalId: latestBinderPay.externalId, amount: latestBinderPay.amount, teamName: registration.teamName, phone: registration.whatsappNumber, qr: { url: latestBinderPay.qrUrl ?? '', content: latestBinderPay.qrContent ?? '', total: latestBinderPay.payableAmount ?? latestBinderPay.amount, fee: latestBinderPay.feeAmount ?? 0, expiresAt: latestBinderPay.expiredAt.toISOString() } }
+      }
+      if (!isQris && latestBinderPay?.status === 'PENDING' && latestBinderPay.kind !== 'QRIS' && latestBinderPay.paymentUrl && ageMs < BINDERPAY_PAYMENT_EXPIRY_MINUTES * 60_000) {
         return { id: latestBinderPay.id, externalId: latestBinderPay.externalId, amount: latestBinderPay.amount, teamName: registration.teamName, phone: registration.whatsappNumber, paymentUrl: latestBinderPay.paymentUrl }
       }
       if (latestBinderPay?.status === 'CREATING' && ageMs < 2 * 60_000) throw new Error('CREATING')
@@ -91,6 +97,7 @@ export async function POST(request: NextRequest) {
         email: email || '',
         amount: schedule.fee,
         status: 'CREATING',
+        kind: isQris ? 'QRIS' : 'LINK',
         createdAt: new Date(),
         updatedAt: new Date(),
       })
@@ -109,7 +116,38 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: 'Gagal menyiapkan invoice BinderPay. Coba lagi.' }, { status: 500 })
   }
 
+  if (pending.qr) return NextResponse.json({ qr: pending.qr, externalId: pending.externalId })
   if (pending.paymentUrl) return NextResponse.json({ paymentUrl: pending.paymentUrl, externalId: pending.externalId })
+
+  if (isQris) {
+    try {
+      const qris = await createBinderPayQris({
+        externalId: pending.externalId,
+        amount: pending.amount,
+        description: `Pendaftaran slot ${code} - ${pending.teamName}`,
+        validityMinutes: BINDERPAY_PAYMENT_EXPIRY_MINUTES,
+      })
+      await sessionDb.update(binderpayPayments).set({
+        status: 'PENDING',
+        qrContent: qris.qrContent || null,
+        qrUrl: qris.qrUrl || null,
+        contractId: qris.contractId,
+        payableAmount: qris.totalAmount,
+        feeAmount: qris.feeAmount,
+        expiredAt: qris.expiredAt,
+        updatedAt: new Date(),
+      }).where(eq(binderpayPayments.id, pending.id))
+      return NextResponse.json({
+        qr: { url: qris.qrUrl, content: qris.qrContent, total: qris.totalAmount, fee: qris.feeAmount, expiresAt: qris.expiredAt.toISOString() },
+        externalId: pending.externalId,
+      })
+    } catch (error) {
+      await sessionDb.update(binderpayPayments).set({ status: 'FAILED', updatedAt: new Date() })
+        .where(eq(binderpayPayments.id, pending.id)).catch(() => undefined)
+      console.error('BinderPay QRIS error:', error instanceof Error ? error.message : 'unknown')
+      return NextResponse.json({ error: 'QRIS belum bisa dibuat. Coba lagi atau pakai tombol bayar biasa.' }, { status: 502 })
+    }
+  }
 
   const publicOrigin = process.env.PUBLIC_APP_URL?.trim().replace(/\/$/, '') || 'https://warungft.my.id'
   try {

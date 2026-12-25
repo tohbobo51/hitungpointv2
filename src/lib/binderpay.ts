@@ -121,12 +121,12 @@ export async function createBinderPayPayment(input: CreateBinderPayPaymentInput)
   return { linkId, paymentUrl, ...(typeof result.data.status === 'string' ? { status: result.data.status } : {}) }
 }
 
-export function verifyBinderPayCallback(rawBody: string, headers: { timestamp: string; signature: string; partnerId: string; externalId: string }, config: BinderPayConfig = getBinderPayConfig(), nowMs = Date.now()): boolean {
+export function verifyBinderPayCallback(rawBody: string, headers: { timestamp: string; signature: string; partnerId: string; externalId: string }, config: BinderPayConfig = getBinderPayConfig(), nowMs = Date.now(), path: string = config.callbackPath): boolean {
   if (!headers.timestamp || !headers.signature || !headers.partnerId || !headers.externalId) return false
   if (!safeEqual(headers.partnerId, config.partnerId)) return false
   const parsed = Date.parse(headers.timestamp)
   if (!Number.isFinite(parsed) || Math.abs(nowMs - parsed) > 300_000) return false
-  const signed = `POST:${config.callbackPath}:${sha256Hex(rawBody)}:${headers.timestamp}`
+  const signed = `POST:${path}:${sha256Hex(rawBody)}:${headers.timestamp}`
   try {
     const verifier = createVerify('RSA-SHA256')
     verifier.update(signed, 'utf8')
@@ -185,4 +185,122 @@ export async function fetchBinderPayLinkStatus(linkId: string): Promise<BinderPa
     console.warn('BinderPay status check error:', error instanceof Error ? error.message : 'unknown')
     return null
   }
+}
+
+// ---------------------------------------------------------------------------
+// QRIS dinamis (SNAP): tampil langsung di web tanpa membuka halaman BinderPay
+// ---------------------------------------------------------------------------
+
+/** Cari nilai pertama dengan nama kunci tertentu di objek bersarang. */
+function pickDeep(source: unknown, key: string, depth = 0): unknown {
+  if (!source || typeof source !== 'object' || depth > 4) return undefined
+  const record = source as Record<string, unknown>
+  if (key in record && record[key] !== undefined && record[key] !== null) return record[key]
+  for (const value of Object.values(record)) {
+    const found = pickDeep(value, key, depth + 1)
+    if (found !== undefined) return found
+  }
+  return undefined
+}
+
+/** "3000.00" | 3000 | { value: "3000.00" } -> 3000 */
+export function rupiahFrom(value: unknown): number | null {
+  const raw = value && typeof value === 'object' ? (value as Record<string, unknown>).value : value
+  const parsed = typeof raw === 'number' ? raw : typeof raw === 'string' && /^\d+(?:\.\d+)?$/.test(raw) ? Number(raw) : NaN
+  return Number.isFinite(parsed) ? Math.round(parsed) : null
+}
+
+function jakartaIso(date: Date): string {
+  return new Date(date.getTime() + 7 * 3600_000).toISOString().replace(/\.\d{3}Z$/, '+07:00')
+}
+
+async function signedPost(path: string, body: Record<string, unknown>): Promise<{ status: number; json: Record<string, unknown> | null }> {
+  const config = getBinderPayConfig()
+  const bodyRaw = JSON.stringify(body)
+  const timestamp = binderPayTimestamp()
+  const response = await fetch(`${config.apiBase}${path}`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-TIMESTAMP': timestamp,
+      'X-SIGNATURE': signValue(`POST:${path}:${sha256Hex(bodyRaw)}:${timestamp}`, config.privateKey),
+      'X-PARTNER-ID': config.partnerId,
+      'X-EXTERNAL-ID': randomUUID(),
+      'CHANNEL-ID': config.channelId,
+    },
+    body: bodyRaw,
+    cache: 'no-store',
+    signal: AbortSignal.timeout(12_000),
+  })
+  return { status: response.status, json: await response.json().catch(() => null) as Record<string, unknown> | null }
+}
+
+export interface BinderPayQris {
+  qrUrl: string
+  qrContent: string
+  totalAmount: number
+  feeAmount: number
+  expiredAt: Date
+  contractId: string | null
+}
+
+export async function createBinderPayQris(input: { externalId: string; amount: number; description: string; validityMinutes: number }): Promise<BinderPayQris> {
+  if (!Number.isSafeInteger(input.amount) || input.amount < 100) throw new Error('Nominal QRIS minimal Rp100')
+  const expiresAt = new Date(Date.now() + input.validityMinutes * 60_000)
+  const { status, json } = await signedPost('/v1.0/qr/qr-mpm-generate', {
+    partnerReferenceNo: input.externalId,
+    amount: { value: `${input.amount}.00`, currency: 'IDR' },
+    validityPeriod: jakartaIso(expiresAt),
+    additionalInfo: { isStatic: false, description: input.description.slice(0, 255) },
+  })
+  const code = typeof json?.responseCode === 'string' ? json.responseCode : ''
+  if (status !== 200 || code !== '2004700') {
+    const message = typeof json?.responseMessage === 'string' ? json.responseMessage.replace(/[\r\n]+/g, ' ').slice(0, 200) : ''
+    throw new Error(`BinderPay QRIS creation failed (${status}${code ? `/${code}` : ''})${message ? `: ${message}` : ''}`)
+  }
+  const qrUrl = typeof pickDeep(json, 'qrUrl') === 'string' ? pickDeep(json, 'qrUrl') as string : ''
+  const qrContent = typeof pickDeep(json, 'qrContent') === 'string' ? pickDeep(json, 'qrContent') as string : ''
+  if (!qrContent && !qrUrl) throw new Error('BinderPay QRIS response did not contain a QR')
+  if (qrUrl) {
+    let parsed: URL
+    try { parsed = new URL(qrUrl) } catch { throw new Error('BinderPay returned an invalid QR URL') }
+    if (parsed.protocol !== 'https:' || !(parsed.hostname === 'binderpay.id' || parsed.hostname.endsWith('.binderpay.id'))) throw new Error('BinderPay returned an untrusted QR URL')
+  }
+  const fee = rupiahFrom(pickDeep(json, 'feeAmount')) ?? 0
+  const total = rupiahFrom(json?.amount) ?? input.amount
+  const expiredRaw = pickDeep(json, 'expiredAt')
+  const parsedExpiry = typeof expiredRaw === 'string' ? new Date(expiredRaw) : null
+  const contract = pickDeep(json, 'contractId')
+  return {
+    qrUrl, qrContent,
+    totalAmount: total,
+    feeAmount: fee,
+    expiredAt: parsedExpiry && Number.isFinite(parsedExpiry.getTime()) ? parsedExpiry : expiresAt,
+    contractId: typeof contract === 'string' ? contract : null,
+  }
+}
+
+/** Cek status QRIS. Mengembalikan null bila tidak bisa dipastikan (tidak pernah melempar). */
+export async function queryBinderPayQris(externalId: string, contractId: string | null): Promise<{ statusCode: string; amount: number | null } | null> {
+  try {
+    const { status, json } = await signedPost('/v1.0/qr/qr-mpm-query', {
+      originalPartnerReferenceNo: externalId,
+      serviceCode: '47',
+      additionalInfo: contractId ? { contractId } : {},
+    })
+    if (status !== 200 || !json) { console.warn(`BinderPay QRIS query failed (HTTP ${status})`); return null }
+    const code = pickDeep(json, 'latestTransactionStatus')
+    if (typeof code !== 'string') return null
+    return { statusCode: code, amount: rupiahFrom(json.amount ?? pickDeep(json, 'paidAmount')) }
+  } catch (error) {
+    console.warn('BinderPay QRIS query error:', error instanceof Error ? error.message : 'unknown')
+    return null
+  }
+}
+
+/** 00 sukses -> PAID; 05 batal/06 gagal -> FAILED; lainnya masih menunggu. */
+export function mapQrisStatus(code: string): 'PAID' | 'FAILED' | 'PENDING' {
+  if (code === '00') return 'PAID'
+  if (code === '05' || code === '06') return 'FAILED'
+  return 'PENDING'
 }

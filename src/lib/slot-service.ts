@@ -16,6 +16,7 @@
 //    melihat status pendaftarannya sendiri.
 // ============================================================
 
+import { getActivePaymentGateway } from '@/lib/payment-gateway'
 import { randomInt } from 'crypto'
 import { and, asc, desc, eq, gt, gte, inArray, isNotNull, lt, lte, ne, or, sql, type SQL } from 'drizzle-orm'
 import { normalizeName, sanitizeTeamLabel } from '@/lib/roster'
@@ -1115,6 +1116,16 @@ async function countActive(tx: SessionTx, scheduleId: string): Promise<number> {
   return Number(n ?? 0)
 }
 
+/**
+ * Dipakai saat pembayaran masuk: apakah jadwal masih punya tempat? (pendaftaran ini sendiri belum dihitung
+ * karena statusnya masih MENUNGGU_BUKTI/KEDALUWARSA). Tidak ada penahanan slot sebelum bayar.
+ */
+export async function scheduleHasRoom(tx: SessionTx, scheduleId: string): Promise<boolean> {
+  const [schedule] = await tx.select().from(slotSchedules).where(eq(slotSchedules.id, scheduleId)).for('update')
+  if (!schedule) return false
+  return (await countActive(tx, scheduleId)) < schedule.maxSlots
+}
+
 /** Nomor slot berdasarkan urutan waktu daftar di antara pendaftaran yang dihitung */
 async function slotNumberMap(scheduleIds: string[]): Promise<Map<string, number>> {
   const out = new Map<string, number>()
@@ -1829,7 +1840,49 @@ export async function purgeStaleRegistrations(now: Date = new Date()): Promise<n
   return removed.length
 }
 
+/** Pendaftaran belum bayar dilepas setelah link BinderPay habis (5 menit) + 1 menit toleransi. */
+export const UNPAID_REGISTRATION_TTL_MS = 6 * 60 * 1000
+
 async function expireStaleRegistrationsInner(now: Date): Promise<ExpiredSlot[]> {
+  if (getActivePaymentGateway() === 'binderpay') {
+    const cutoff = new Date(now.getTime() - UNPAID_REGISTRATION_TTL_MS)
+    const expired = await sessionDb
+      .update(slotRegistrations)
+      .set({ status: 'KEDALUWARSA', updatedAt: now })
+      .where(
+        and(
+          eq(slotRegistrations.status, 'MENUNGGU_BUKTI'),
+          lt(slotRegistrations.createdAt, cutoff),
+          // Jangan lepas bila masih ada invoice BinderPay yang baru dibuat / masih berlaku.
+          sql`NOT EXISTS (SELECT 1 FROM "BinderPayPayment" b WHERE b."registrationId" = ${slotRegistrations.id} AND b.status IN ('CREATING','PENDING') AND b."createdAt" > ${cutoff})`
+        )
+      )
+      .returning({
+        id: slotRegistrations.id,
+        provider: slotRegistrations.provider,
+        chatId: slotRegistrations.chatId,
+        teamName: slotRegistrations.teamName,
+        code: slotRegistrations.code,
+        scheduleId: slotRegistrations.scheduleId,
+      })
+    if (expired.length) {
+      const schedules = await sessionDb.select().from(slotSchedules)
+        .where(inArray(slotSchedules.id, Array.from(new Set(expired.map((r) => r.scheduleId)))))
+      const byId = new Map(schedules.map((row) => [row.id, row]))
+      const mapped = expired.map((r) => ({
+        id: r.id, provider: r.provider, chatId: r.chatId, teamName: r.teamName, code: r.code,
+        scheduleCode: byId.get(r.scheduleId)?.code ?? '-',
+        slotDate: byId.get(r.scheduleId)?.slotDate ?? '',
+        slotTime: byId.get(r.scheduleId)?.slotTime ?? '',
+      }))
+      const legacy = await expireByHeldUntil(now)
+      return [...mapped, ...legacy]
+    }
+  }
+  return expireByHeldUntil(now)
+}
+
+async function expireByHeldUntil(now: Date): Promise<ExpiredSlot[]> {
   const rows = await sessionDb
     .update(slotRegistrations)
     .set({ status: 'KEDALUWARSA', updatedAt: now })

@@ -1,5 +1,5 @@
 import { and, desc, eq, inArray, lt } from 'drizzle-orm'
-import { fetchBinderPayLinkStatus } from '@/lib/binderpay'
+import { fetchBinderPayLinkStatus, mapQrisStatus, queryBinderPayQris } from '@/lib/binderpay'
 import { mapBinderPayStatus, settleBinderPayment } from '@/lib/binderpay-settle'
 import { binderpayPayments, sessionDb, slotRegistrations } from '@/lib/session-db'
 
@@ -21,10 +21,19 @@ export async function reconcileBinderPayForUser(userId: string): Promise<void> {
       .where(and(inArray(binderpayPayments.registrationId, regs.map((r) => r.id)), eq(binderpayPayments.status, 'PENDING'), lt(binderpayPayments.updatedAt, cutoff)))
       .orderBy(desc(binderpayPayments.createdAt)).limit(MAX_PER_CALL)
     for (const payment of pending) {
-      if (!payment.linkId) continue
+      if (payment.kind !== 'QRIS' && !payment.linkId) continue
       // Tandai waktu cek lebih dulu supaya refresh berulang tidak membanjiri BinderPay.
       await sessionDb.update(binderpayPayments).set({ updatedAt: new Date() }).where(eq(binderpayPayments.id, payment.id))
-      const remote = await fetchBinderPayLinkStatus(payment.linkId)
+      if (payment.kind === 'QRIS') {
+        const qr = await queryBinderPayQris(payment.externalId, payment.contractId)
+        if (!qr) continue
+        const nextQr = mapQrisStatus(qr.statusCode)
+        if (nextQr === 'PENDING') continue
+        const outcome = await settleBinderPayment(payment.externalId, nextQr, qr.amount ?? payment.payableAmount ?? payment.amount, null, 'binderpay-cek-qris')
+        if (outcome.kind === 'amountMismatch') console.warn('BinderPay QRIS check: nominal tidak cocok', payment.externalId)
+        continue
+      }
+      const remote = await fetchBinderPayLinkStatus(payment.linkId as string)
       if (!remote) continue
       if (remote.externalId && remote.externalId !== payment.externalId) continue
       const next = mapBinderPayStatus(remote.status)

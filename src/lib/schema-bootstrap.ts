@@ -351,6 +351,13 @@ CREATE TABLE IF NOT EXISTS "BinderPayPayment" (
 CREATE UNIQUE INDEX IF NOT EXISTS "BinderPayPayment_externalId_key" ON "BinderPayPayment"("externalId");
 CREATE INDEX IF NOT EXISTS "BinderPayPayment_registrationId_idx" ON "BinderPayPayment"("registrationId");
 CREATE INDEX IF NOT EXISTS "BinderPayPayment_createdAt_idx" ON "BinderPayPayment"("createdAt");
+ALTER TABLE "BinderPayPayment" ADD COLUMN IF NOT EXISTS "kind" TEXT NOT NULL DEFAULT 'LINK';
+ALTER TABLE "BinderPayPayment" ADD COLUMN IF NOT EXISTS "qrContent" TEXT;
+ALTER TABLE "BinderPayPayment" ADD COLUMN IF NOT EXISTS "qrUrl" TEXT;
+ALTER TABLE "BinderPayPayment" ADD COLUMN IF NOT EXISTS "contractId" TEXT;
+ALTER TABLE "BinderPayPayment" ADD COLUMN IF NOT EXISTS "payableAmount" INTEGER;
+ALTER TABLE "BinderPayPayment" ADD COLUMN IF NOT EXISTS "feeAmount" INTEGER;
+ALTER TABLE "BinderPayPayment" ADD COLUMN IF NOT EXISTS "expiredAt" TIMESTAMP(3);
 CREATE TABLE IF NOT EXISTS "SlotFlow" (
   "provider" TEXT NOT NULL,
   "chatId" TEXT NOT NULL,

@@ -190,6 +190,13 @@ export const binderpayPayments = pgTable('BinderPayPayment', {
   paymentUrl: text('paymentUrl'),
   status: text('status').notNull().default('CREATING'),
   callbackExternalId: text('callbackExternalId'),
+  kind: text('kind').notNull().default('LINK'),
+  qrContent: text('qrContent'),
+  qrUrl: text('qrUrl'),
+  contractId: text('contractId'),
+  payableAmount: integer('payableAmount'),
+  feeAmount: integer('feeAmount'),
+  expiredAt: timestamp('expiredAt'),
   createdAt: timestamp('createdAt').notNull().defaultNow(),
   updatedAt: timestamp('updatedAt').notNull().defaultNow(),
 })
