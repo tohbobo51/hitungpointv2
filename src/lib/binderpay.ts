@@ -270,12 +270,13 @@ export async function createBinderPayQris(input: { externalId: string; amount: n
   const total = rupiahFrom(json?.amount) ?? input.amount
   const expiredRaw = pickDeep(json, 'expiredAt')
   const parsedExpiry = typeof expiredRaw === 'string' ? new Date(expiredRaw) : null
+  const providerExpiry = parsedExpiry && Number.isFinite(parsedExpiry.getTime()) ? parsedExpiry.getTime() : expiresAt.getTime()
   const contract = pickDeep(json, 'contractId')
   return {
     qrUrl, qrContent,
     totalAmount: total,
     feeAmount: fee,
-    expiredAt: parsedExpiry && Number.isFinite(parsedExpiry.getTime()) ? parsedExpiry : expiresAt,
+    expiredAt: new Date(Math.min(providerExpiry, expiresAt.getTime())),
     contractId: typeof contract === 'string' ? contract : null,
   }
 }

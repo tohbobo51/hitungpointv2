@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto'
 import { desc, eq } from 'drizzle-orm'
-import { BINDERPAY_PAYMENT_EXPIRY_MINUTES, createBinderPayPayment } from '@/lib/binderpay'
+import { BINDERPAY_PAYMENT_EXPIRY_MINUTES, createBinderPayQris } from '@/lib/binderpay'
 import { createIpaymuPayment } from '@/lib/ipaymu'
 import { createMidtransSnap } from '@/lib/midtrans'
 import { getActivePaymentGateway } from '@/lib/payment-gateway'
@@ -17,7 +17,8 @@ export interface BotPaymentInput {
 
 export interface BotPaymentResult {
   gateway: 'binderpay' | 'ipaymu' | 'midtrans'
-  paymentUrl: string
+  paymentUrl?: string
+  qr?: { url: string; content: string; total: number; fee: number; expiresAt: string }
 }
 
 /** Email cadangan untuk invoice bila peserta WhatsApp tidak punya akun. */
@@ -26,7 +27,7 @@ function invoiceEmail(phone: string): string {
 }
 
 /**
- * Membuat checkout gateway aktif untuk pendaftaran dari bot WhatsApp.
+ * Membuat invoice gateway aktif untuk pendaftaran dari bot WhatsApp.
  * Pembayaran baru dianggap lunas setelah callback gateway terverifikasi.
  */
 export async function createBotPayment(input: BotPaymentInput): Promise<BotPaymentResult | null> {
@@ -37,16 +38,19 @@ export async function createBotPayment(input: BotPaymentInput): Promise<BotPayme
   const origin = process.env.VERCEL_ENV === 'production' ? productionOrigin : input.origin
 
   if (gateway === 'binderpay') {
-    if (input.amount < 1_000) throw new Error('Nominal pembayaran minimal Rp1.000 untuk checkout BinderPay.')
+    if (input.amount < 100) throw new Error('Nominal pembayaran minimal Rp100 untuk QRIS BinderPay.')
     const [latest] = await sessionDb.select().from(binderpayPayments)
       .where(eq(binderpayPayments.registrationId, input.registrationId))
       .orderBy(desc(binderpayPayments.createdAt)).limit(1)
     if (latest?.status === 'PAID') throw new Error('Pembayaran pendaftaran ini sudah berhasil.')
-    if (latest?.status === 'PENDING' && latest.paymentUrl && Date.now() - latest.createdAt.getTime() < BINDERPAY_PAYMENT_EXPIRY_MINUTES * 60_000) {
-      return { gateway: 'binderpay', paymentUrl: latest.paymentUrl }
+    if (latest?.status === 'PENDING' && latest.kind === 'QRIS' && (latest.qrUrl || latest.qrContent) && latest.expiredAt && latest.expiredAt.getTime() > Date.now() + 15_000) {
+      return { gateway: 'binderpay', qr: { url: latest.qrUrl ?? '', content: latest.qrContent ?? '', total: latest.payableAmount ?? latest.amount, fee: latest.feeAmount ?? 0, expiresAt: latest.expiredAt.toISOString() } }
     }
     if (latest?.status === 'CREATING' && Date.now() - latest.createdAt.getTime() < 2 * 60_000) {
       throw new Error('Invoice sedang dibuat. Tunggu sebentar lalu coba lagi.')
+    }
+    if (latest && ['CREATING', 'PENDING'].includes(latest.status)) {
+      await sessionDb.update(binderpayPayments).set({ status: 'EXPIRED', updatedAt: new Date() }).where(eq(binderpayPayments.id, latest.id))
     }
     const id = newId()
     await sessionDb.insert(binderpayPayments).values({
@@ -56,29 +60,28 @@ export async function createBotPayment(input: BotPaymentInput): Promise<BotPayme
       email,
       amount: input.amount,
       status: 'CREATING',
+      kind: 'QRIS',
       createdAt: new Date(),
       updatedAt: new Date(),
     })
     try {
-      const result = await createBinderPayPayment({
+      const result = await createBinderPayQris({
         externalId: reference,
-        title: `Pendaftaran slot ${input.code}`,
-        description: `Pembayaran tim ${input.teamName}`,
         amount: input.amount,
-        name: input.teamName,
-        email,
-        phone: input.phone,
-        redirectUrl: `${origin}/daftar`,
-        callbackUrl: `${productionOrigin}/api/binderpay/callback`,
-        expiryMinutes: BINDERPAY_PAYMENT_EXPIRY_MINUTES,
+        description: `Pendaftaran slot ${input.code} - ${input.teamName}`,
+        validityMinutes: BINDERPAY_PAYMENT_EXPIRY_MINUTES,
       })
       await sessionDb.update(binderpayPayments).set({
-        linkId: result.linkId,
-        paymentUrl: result.paymentUrl,
+        qrUrl: result.qrUrl || null,
+        qrContent: result.qrContent || null,
+        contractId: result.contractId,
+        payableAmount: result.totalAmount,
+        feeAmount: result.feeAmount,
+        expiredAt: result.expiredAt,
         status: 'PENDING',
         updatedAt: new Date(),
       }).where(eq(binderpayPayments.id, id))
-      return { gateway: 'binderpay', paymentUrl: result.paymentUrl }
+      return { gateway: 'binderpay', qr: { url: result.qrUrl, content: result.qrContent, total: result.totalAmount, fee: result.feeAmount, expiresAt: result.expiredAt.toISOString() } }
     } catch (error) {
       await sessionDb.update(binderpayPayments).set({ status: 'FAILED', updatedAt: new Date() })
         .where(eq(binderpayPayments.id, id)).catch(() => undefined)

@@ -10,13 +10,13 @@ const MAX_PER_CALL = 3
  * Cadangan callback: cek status payment link BinderPay milik pendaftaran yang masih menunggu bayar.
  * Dipanggil saat pengguna membuka/menyegarkan daftar pendaftaran. Tidak pernah melempar error.
  */
-export async function reconcileBinderPayForUser(userId: string): Promise<void> {
+export async function reconcileBinderPayForUser(userId: string, force = false): Promise<void> {
   try {
     const regs = await sessionDb.select({ id: slotRegistrations.id }).from(slotRegistrations)
       .where(and(eq(slotRegistrations.userId, userId), inArray(slotRegistrations.status, ['MENUNGGU_BUKTI', 'KEDALUWARSA'])))
       .orderBy(desc(slotRegistrations.createdAt)).limit(10)
     if (!regs.length) return
-    const cutoff = new Date(Date.now() - MIN_INTERVAL_MS)
+    const cutoff = new Date(Date.now() - (force ? 0 : MIN_INTERVAL_MS))
     const pending = await sessionDb.select().from(binderpayPayments)
       .where(and(inArray(binderpayPayments.registrationId, regs.map((r) => r.id)), eq(binderpayPayments.status, 'PENDING'), lt(binderpayPayments.updatedAt, cutoff)))
       .orderBy(desc(binderpayPayments.createdAt)).limit(MAX_PER_CALL)

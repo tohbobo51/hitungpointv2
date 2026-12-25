@@ -5,6 +5,7 @@ import { attachProof, describeAvailability, expireStaleRegistrations, getSchedul
 import { notifyAdminsOfProof } from '@/lib/bot-slots'
 import { ensureDatabaseSchema } from '@/lib/schema-bootstrap'
 import { publicRegistrationView } from '@/app/api/slots/_shared'
+import { reconcileBinderPayForUser } from '@/lib/binderpay-reconcile'
 
 export const dynamic = 'force-dynamic'
 
@@ -38,6 +39,7 @@ export async function GET(request: NextRequest) {
     }
     // all=1: bot menampilkan juga jadwal yang tutup/penuh beserta alasannya (sama seperti halaman Daftar Slot)
     const wantsAll = request.nextUrl.searchParams.get('all') === '1'
+    if (owner) await reconcileBinderPayForUser(owner)
     const [rawSchedules, config] = await Promise.all([listSchedules({ onlyOpen: !wantsAll, hideEnded: true }), getSlotConfig()])
     const availability = await describeAvailability(rawSchedules)
     const schedules = rawSchedules.map((s) => ({ ...s, open: availability.get(s.id)?.open ?? false, closedReason: availability.get(s.id)?.reason ?? null }))
@@ -80,8 +82,8 @@ export async function POST(request: NextRequest) {
         representative: parsed.value.representative,
         whatsappNumber: `+${phone}`,
       })
-      // Pembayaran bot memakai checkout otomatis dari gateway aktif; QRIS manual tidak dipakai di bot.
-      let payment: { gateway: string; paymentUrl: string } | null = null
+      // BinderPay bot mengirim QRIS dinamis langsung; gateway lain tetap memakai paymentUrl.
+      let payment: Awaited<ReturnType<typeof createBotPayment>> = null
       let paymentError: string | null = null
       if (record.fee > 0) {
         try {
@@ -97,7 +99,7 @@ export async function POST(request: NextRequest) {
           else console.info('[bot-wa] payment created', { registrationId: record.id, code: record.code, gateway: payment.gateway })
         } catch (error) {
           console.error('[bot-wa] payment creation failed', { registrationId: record.id, code: record.code, error })
-          paymentError = 'Gagal membuat tautan pembayaran. Coba lagi sebentar lagi.'
+          paymentError = 'Gagal membuat QRIS atau invoice. Coba lagi sebentar lagi.'
         }
       }
       console.info('[bot-wa] register completed', { registrationId: record.id, code: record.code, payment: Boolean(payment), paymentError })
@@ -121,6 +123,7 @@ export async function POST(request: NextRequest) {
     }
 
     if (action === 'status') {
+      await reconcileBinderPayForUser(phone, true)
       const registrations = await listMyRegistrations('whatsapp', phone)
       return NextResponse.json({ registrations: registrations.map(publicRegistrationView) })
     }
