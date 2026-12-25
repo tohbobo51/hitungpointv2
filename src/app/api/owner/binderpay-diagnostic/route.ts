@@ -54,12 +54,16 @@ export async function GET() {
     }
   }
 
-  const results = await Promise.all(variants.map(async (variant) => {
+  const hosts = ['https://api.binderpay.id', 'https://api-sandbox.binderpay.id']
+  const jobs = hosts.flatMap((host) => variants
+    .filter((variant) => variant.name.startsWith('utc+00:00') && variant.name.includes('| path |'))
+    .map((variant) => ({ host, variant })))
+  const results = await Promise.all(jobs.map(async ({ host, variant }) => {
     try {
       const signer = createSign('RSA-SHA256')
       signer.update(`GET:${variant.signPath}:${sha256Hex(variant.bodyForHash)}:${variant.ts}`, 'utf8')
       signer.end()
-      const response = await fetch(`${config.apiBase}${base}${query}`, {
+      const response = await fetch(`${host}${base}${query}`, {
         method: 'GET',
         headers: {
           'Content-Type': 'application/json',
@@ -73,9 +77,9 @@ export async function GET() {
         signal: AbortSignal.timeout(10_000),
       })
       const body = await response.json().catch(() => null) as { responseCode?: string; responseMessage?: string } | null
-      return { variant: variant.name, http: response.status, code: body?.responseCode ?? null, message: body?.responseMessage ?? null }
+      return { host, variant: variant.name, http: response.status, code: body?.responseCode ?? null, message: body?.responseMessage ?? null }
     } catch (error) {
-      return { variant: variant.name, error: error instanceof Error ? error.message : 'gagal' }
+      return { host, variant: variant.name, error: error instanceof Error ? error.message : 'gagal' }
     }
   }))
 
@@ -86,7 +90,7 @@ export async function GET() {
     channelId: config.channelId,
     callbackPath: config.callbackPath,
     key: keyInfo,
-    accepted: results.filter((r) => 'http' in r && r.http === 200).map((r) => r.variant),
+    accepted: results.filter((r) => 'http' in r && r.http === 200).map((r) => `${r.host} | ${r.variant}`),
     results,
   }, { headers: { 'Cache-Control': 'no-store' } })
 }
